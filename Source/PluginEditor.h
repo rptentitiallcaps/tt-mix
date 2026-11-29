@@ -29,6 +29,7 @@ private:
 
     TTMixProcessor& processor;
     ui::TTLookAndFeel lookAndFeel;
+    ui::DefaultLookAndFeelScope lookAndFeelScope { lookAndFeel };
     juce::TooltipWindow tooltips { this, 600 };
 
     // Header

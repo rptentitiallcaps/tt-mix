@@ -2,21 +2,53 @@
 
 namespace ttmix::ui
 {
+namespace
+{
+// Segmented LED-style bar, lit from the bottom (or from the top).
+void drawSegments (juce::Graphics& g, juce::Rectangle<float> bar, float proportion, bool fromTop,
+                   const std::function<juce::Colour (float)>& colourAt)
+{
+    const float segH = 4.0f, gap = 2.0f;
+    const int count = juce::jmax (1, (int) (bar.getHeight() / (segH + gap)));
+    const int lit = juce::roundToInt (juce::jlimit (0.0f, 1.0f, proportion) * (float) count);
+
+    for (int i = 0; i < count; ++i)
+    {
+        const float t = (float) i / (float) count;
+        const float y = fromTop ? bar.getY() + (float) i * (segH + gap)
+                                : bar.getBottom() - (float) (i + 1) * (segH + gap) + gap;
+        const auto seg = juce::Rectangle<float> (bar.getX(), y, bar.getWidth(), segH);
+        if (i < lit)
+        {
+            const auto c = colourAt (t);
+            g.setColour (c.withAlpha (0.25f));
+            g.fillRect (seg.expanded (1.5f, 1.0f));
+            g.setColour (c);
+        }
+        else
+        {
+            g.setColour (colours::grid.brighter (0.15f));
+        }
+        g.fillRect (seg);
+    }
+}
+} // namespace
+
 // ---- Knob ---------------------------------------------------------------------------
 
 Knob::Knob (APVTS& state, const juce::String& paramId, const juce::String& caption)
     : attachment (state, paramId, slider)
 {
     slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 72, 16);
+    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 80, 16);
     slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     slider.setDoubleClickReturnValue (true, (double) state.getParameterRange (paramId)
                                                 .convertFrom0to1 (state.getParameter (paramId)->getDefaultValue()));
     addAndMakeVisible (slider);
 
-    label.setText (caption, juce::dontSendNotification);
+    label.setText (caption.toUpperCase(), juce::dontSendNotification);
     label.setJustificationType (juce::Justification::centred);
-    label.setFont (juce::FontOptions (12.0f));
+    label.setFont (hudFont (11.0f));
     label.setColour (juce::Label::textColourId, colours::textDim);
     label.setInterceptsMouseClicks (false, false);
     addAndMakeVisible (label);
@@ -25,7 +57,7 @@ Knob::Knob (APVTS& state, const juce::String& paramId, const juce::String& capti
 void Knob::resized()
 {
     auto area = getLocalBounds();
-    label.setBounds (area.removeFromTop (16));
+    label.setBounds (area.removeFromTop (15));
     slider.setBounds (area);
 }
 
@@ -72,34 +104,34 @@ void LevelMeter::paint (juce::Graphics& g)
     using namespace juce;
     auto bounds = getLocalBounds().toFloat();
     auto captionArea = bounds.removeFromBottom (16.0f);
-    auto readout = bounds.removeFromTop (16.0f);
-    auto bar = bounds.reduced (bounds.getWidth() * 0.25f, 2.0f);
+    auto readout = bounds.removeFromTop (18.0f);
+    auto bar = bounds.reduced (bounds.getWidth() * 0.32f, 4.0f).translated (6.0f, 0.0f);
 
-    g.setColour (colours::panelLight);
-    g.fillRoundedRectangle (bar, 3.0f);
+    const auto toT = [] (float db) { return jmap (db, minDb, maxDb, 0.0f, 1.0f); };
+    const float tWarn = toT (-6.0f), tHot = toT (0.0f);
+    drawSegments (g, bar, toT (displayDb), false, [=] (float t)
+    {
+        return t >= tHot ? colours::hot : t >= tWarn ? colours::warn : colours::accent;
+    });
 
-    const float zeroY = yForDb (0.0f, bar);
-    const float level = yForDb (displayDb, bar);
-    auto fill = bar.withTop (level);
-
-    ColourGradient grad (colours::good, 0.0f, bar.getBottom(), colours::hot, 0.0f, bar.getY(), false);
-    grad.addColour (jmap (-12.0f, minDb, maxDb, 0.0f, 1.0f), colours::good);
-    grad.addColour (jmap (-3.0f, minDb, maxDb, 0.0f, 1.0f), colours::warn);
-    g.setGradientFill (grad);
-    g.fillRoundedRectangle (fill, 3.0f);
-
-    g.setColour (colours::text.withAlpha (0.5f));
-    g.drawHorizontalLine ((int) zeroY, bar.getX() - 3.0f, bar.getRight() + 3.0f);
+    g.setFont (hudFont (9.0f));
+    for (float db : { 0.0f, -12.0f, -24.0f, -48.0f })
+    {
+        const float y = yForDb (db, bar);
+        g.setColour (colours::textDim);
+        g.drawText (String ((int) db), Rectangle<float> (bar.getX() - 28.0f, y - 5.0f, 24.0f, 10.0f), Justification::centredRight);
+    }
 
     if (holdDb > minDb)
     {
         g.setColour (holdDb > 0.0f ? colours::hot : colours::text);
-        g.fillRect (bar.getX(), yForDb (holdDb, bar) - 1.0f, bar.getWidth(), 2.0f);
+        g.fillRect (bar.getX() - 2.0f, yForDb (holdDb, bar) - 1.0f, bar.getWidth() + 4.0f, 1.5f);
     }
 
-    g.setFont (FontOptions (11.0f));
-    g.setColour (holdDb > 0.0f ? colours::hot : colours::text);
-    g.drawText (holdDb <= minDb ? String ("-inf") : String (holdDb, 1), readout, Justification::centred);
+    g.setFont (hudFont (12.0f, true));
+    g.setColour (holdDb > 0.0f ? colours::hot : colours::accent);
+    g.drawText (holdDb <= minDb ? String ("-INF") : String (holdDb, 1), readout, Justification::centred);
+    g.setFont (hudFont (11.0f));
     g.setColour (colours::textDim);
     g.drawText (caption, captionArea, Justification::centred);
 }
@@ -118,21 +150,17 @@ void GainReductionMeter::paint (juce::Graphics& g)
     using namespace juce;
     auto bounds = getLocalBounds().toFloat();
     auto captionArea = bounds.removeFromBottom (16.0f);
-    auto readout = bounds.removeFromTop (16.0f);
-    auto bar = bounds.reduced (bounds.getWidth() * 0.3f, 2.0f);
+    auto readout = bounds.removeFromTop (18.0f);
+    auto bar = bounds.reduced (bounds.getWidth() * 0.32f, 4.0f);
 
-    g.setColour (colours::panelLight);
-    g.fillRoundedRectangle (bar, 3.0f);
+    drawSegments (g, bar, displayDb / 24.0f, true, [] (float t) { return t > 0.5f ? colours::warn : colours::accent; });
 
-    const float h = bar.getHeight() * displayDb / 24.0f;
+    g.setFont (hudFont (12.0f, true));
     g.setColour (colours::accent);
-    g.fillRoundedRectangle (bar.withHeight (h), 3.0f);
-
-    g.setFont (FontOptions (11.0f));
-    g.setColour (colours::text);
     g.drawText (String (-displayDb, 1), readout, Justification::centred);
+    g.setFont (hudFont (11.0f));
     g.setColour (colours::textDim);
-    g.drawText ("GR", captionArea, Justification::centred);
+    g.drawText ("GR dB", captionArea, Justification::centred);
 }
 
 // ---- LoudnessDisplay ----------------------------------------------------------------
@@ -162,7 +190,7 @@ void LoudnessDisplay::setValues (float momentary, float shortTerm, float integra
 
 void LoudnessDisplay::resized()
 {
-    resetButton.setBounds (getLocalBounds().removeFromBottom (22).reduced (20, 0));
+    resetButton.setBounds (getLocalBounds().removeFromBottom (22).reduced (30, 0));
 }
 
 void LoudnessDisplay::paint (juce::Graphics& g)
@@ -172,25 +200,73 @@ void LoudnessDisplay::paint (juce::Graphics& g)
     area.removeFromBottom (28.0f);
 
     g.setColour (colours::textDim);
-    g.setFont (FontOptions (12.0f));
-    g.drawText ("LOUDNESS", area.removeFromTop (18.0f), Justification::centredLeft);
+    g.setFont (hudFont (11.0f));
+    g.drawText ("// LOUDNESS", area.removeFromTop (16.0f), Justification::centredLeft);
 
-    const char* names[4] = { "Momentary", "Short-term", "Integrated", "True peak" };
-    const char* units[4] = { "LUFS", "LUFS", "LUFS", "dBTP" };
-    const float rowH = area.getHeight() / 4.0f;
+    // Radial gauge: short-term loudness on the arc, momentary as a needle, integrated in the centre.
+    auto gaugeArea = area.removeFromTop (area.getHeight() * 0.64f);
+    const float r = jmin (gaugeArea.getWidth(), gaugeArea.getHeight()) * 0.5f - 10.0f;
+    const auto c = gaugeArea.getCentre();
+    const float start = -MathConstants<float>::pi * 0.75f, end = MathConstants<float>::pi * 0.75f;
+    const float lo = -36.0f, hi = 0.0f;
+    const auto angleFor = [&] (float lufs) { return jmap (jlimit (lo, hi, lufs), lo, hi, start, end); };
 
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i <= 36; ++i)
+    {
+        const float a = jmap ((float) i, 0.0f, 36.0f, start, end);
+        const bool major = i % 6 == 0;
+        g.setColour (major ? colours::textDim : colours::outline);
+        const float r1 = r + 4.0f, r2 = r + (major ? 10.0f : 7.0f);
+        g.drawLine (c.x + r1 * std::sin (a), c.y - r1 * std::cos (a), c.x + r2 * std::sin (a), c.y - r2 * std::cos (a), 1.0f);
+    }
+
+    Path track;
+    track.addCentredArc (c.x, c.y, r, r, 0.0f, start, end, true);
+    g.setColour (colours::grid.brighter (0.25f));
+    g.strokePath (track, PathStrokeType (3.0f));
+
+    if (values[1] > -99.0f)
+    {
+        Path st;
+        st.addCentredArc (c.x, c.y, r, r, 0.0f, start, angleFor (values[1]), true);
+        strokeGlow (g, st, values[1] > -9.0f ? colours::warn : colours::accent, 3.0f, 0.3f);
+    }
+
+    if (values[0] > -99.0f)
+    {
+        const float a = angleFor (values[0]);
+        g.setColour (colours::text);
+        g.drawLine (c.x + (r - 8.0f) * std::sin (a), c.y - (r - 8.0f) * std::cos (a),
+                    c.x + (r + 4.0f) * std::sin (a), c.y - (r + 4.0f) * std::cos (a), 2.0f);
+    }
+
+    const bool hasInt = values[2] > -99.0f;
+    g.setColour (hasInt ? colours::accent : colours::textDim);
+    g.setFont (hudFont (jmax (12.0f, r * 0.42f), true));
+    g.drawText (hasInt ? String (values[2], 1) : String ("--"),
+                Rectangle<float> (r * 2.0f, r * 0.5f).withCentre (c.translated (0.0f, -2.0f)), Justification::centred);
+    g.setColour (colours::textDim);
+    g.setFont (hudFont (10.0f));
+    g.drawText ("LUFS-I", Rectangle<float> (r * 2.0f, 12.0f).withCentre (c.translated (0.0f, r * 0.34f)), Justification::centred);
+
+    const char* names[3] = { "MOMENTARY", "SHORT-TERM", "TRUE PEAK" };
+    const int index[3] = { 0, 1, 3 };
+    const char* units[3] = { "LUFS", "LUFS", "dBTP" };
+    const float rowH = area.getHeight() / 3.0f;
+
+    for (int k = 0; k < 3; ++k)
     {
         auto row = area.removeFromTop (rowH);
+        const float v = values[index[k]];
         g.setColour (colours::textDim);
-        g.setFont (FontOptions (12.0f));
-        g.drawText (names[i], row.removeFromLeft (row.getWidth() * 0.5f), Justification::centredLeft);
+        g.setFont (hudFont (10.5f));
+        g.drawText (names[k], row.removeFromLeft (row.getWidth() * 0.5f), Justification::centredLeft);
 
-        const bool silent = values[i] <= -99.0f;
-        const bool over = i == 3 && values[i] > -1.0f;
-        g.setColour (over ? colours::hot : (i == 2 ? colours::accent : colours::text));
-        g.setFont (FontOptions (i == 2 ? 17.0f : 14.0f, Font::bold));
-        g.drawText ((silent ? String ("--") : String (values[i], 1)) + " " + units[i], row, Justification::centredRight);
+        const bool silent = v <= -99.0f;
+        const bool over = index[k] == 3 && v > -1.0f;
+        g.setColour (over ? colours::hot : colours::text);
+        g.setFont (hudFont (12.5f, true));
+        g.drawText ((silent ? String ("--") : String (v, 1)) + " " + units[k], row, Justification::centredRight);
     }
 }
 } // namespace ttmix::ui

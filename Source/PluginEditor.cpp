@@ -8,27 +8,25 @@ juce::String utf8 (const char* s) { return juce::String::fromUTF8 (s); }
 
 constexpr int headerHeight = 52;
 constexpr int stripHeight = 64;
-constexpr int sidebarWidth = 220;
+constexpr int sidebarWidth = 240;
 } // namespace
 
 TTMixEditor::TTMixEditor (TTMixProcessor& p)
     : AudioProcessorEditor (p),
       processor (p),
-      bypass (p.getApvts(), ids::bypass, "Bypass"),
+      bypass (p.getApvts(), ids::bypass, "BYPASS"),
       strip (p),
       eqPanel (p),
       compPanel (p),
       limPanel (p),
       inGain (p.getApvts(), ids::inGain, "Input"),
       outGain (p.getApvts(), ids::outGain, "Output"),
-      phase (p.getApvts(), ids::phaseInvert, utf8 ("\xc4\x90\xe1\xba\xa3o pha")),
-      mono (p.getApvts(), ids::mono, "Mono")
+      phase (p.getApvts(), ids::phaseInvert, utf8 ("\xc4\x90\xe1\xba\xa2O PHA")),
+      mono (p.getApvts(), ids::mono, "MONO")
 {
     setLookAndFeel (&lookAndFeel);
 
-    title.setText ("TT MIX", juce::dontSendNotification);
-    title.setFont (juce::FontOptions (22.0f, juce::Font::bold));
-    title.setColour (juce::Label::textColourId, ui::colours::accent);
+    title.setInterceptsMouseClicks (false, false);
     addAndMakeVisible (title);
 
     roleBox.addItemList (roleNames(), 1);
@@ -213,24 +211,41 @@ void TTMixEditor::timerCallback()
 
 void TTMixEditor::paint (juce::Graphics& g)
 {
-    g.fillAll (ui::colours::background);
+    using namespace ui;
+    drawHudBackground (g, getLocalBounds().toFloat());
 
     auto area = getLocalBounds();
     auto header = area.removeFromTop (headerHeight);
-    g.setColour (ui::colours::panel);
+
+    // Header bar with a glowing baseline.
+    g.setColour (colours::panel.withAlpha (0.9f));
     g.fillRect (header);
-    g.setColour (ui::colours::outline);
-    g.drawHorizontalLine (header.getBottom() - 1, 0.0f, (float) getWidth());
+    juce::Path base;
+    base.startNewSubPath (0.0f, (float) header.getBottom() - 1.0f);
+    base.lineTo ((float) getWidth(), (float) header.getBottom() - 1.0f);
+    strokeGlow (g, base, colours::accentDim, 1.0f, 0.2f);
+
+    // Logo: ring mark + wordmark.
+    const auto logo = title.getBounds().toFloat();
+    const auto ringC = juce::Point<float> (logo.getX() + 16.0f, logo.getCentreY());
+    juce::Path ring;
+    ring.addCentredArc (ringC.x, ringC.y, 11.0f, 11.0f, 0.0f, 0.4f, juce::MathConstants<float>::twoPi - 0.4f, true);
+    strokeGlow (g, ring, colours::accent, 1.6f, 0.35f);
+    g.setColour (colours::accent);
+    g.fillEllipse (juce::Rectangle<float> (6.0f, 6.0f).withCentre (ringC));
+
+    g.setColour (colours::text);
+    g.setFont (hudFont (19.0f, true));
+    g.drawText ("TT MIX", logo.withTrimmedLeft (34.0f).withTrimmedBottom (12.0f), juce::Justification::bottomLeft);
+    g.setColour (colours::textDim);
+    g.setFont (hudFont (9.5f));
+    g.drawText ("// MIX CORE 0.1", logo.withTrimmedLeft (35.0f).withTrimmedTop (21.0f), juce::Justification::topLeft);
 
     auto side = area.removeFromRight (sidebarWidth);
-    g.setColour (ui::colours::panel);
-    g.fillRect (side);
-    g.setColour (ui::colours::outline);
-    g.drawVerticalLine (side.getX(), (float) side.getY(), (float) side.getBottom());
+    drawHudPanel (g, side.reduced (6, 8).toFloat(), false, 12.0f);
 
     area.removeFromTop (stripHeight);
-    g.setColour (ui::colours::panel);
-    g.fillRoundedRectangle (area.reduced (10).toFloat(), 8.0f);
+    drawHudPanel (g, area.reduced (10).toFloat(), false, 14.0f);
 }
 
 void TTMixEditor::resized()
@@ -238,7 +253,7 @@ void TTMixEditor::resized()
     auto area = getLocalBounds();
 
     auto header = area.removeFromTop (headerHeight).reduced (10, 10);
-    title.setBounds (header.removeFromLeft (100));
+    title.setBounds (header.removeFromLeft (150));
     roleBox.setBounds (header.removeFromLeft (120));
     header.removeFromLeft (16);
     prevPreset.setBounds (header.removeFromLeft (28));
@@ -257,14 +272,14 @@ void TTMixEditor::resized()
     header.removeFromRight (2);
     abA.setBounds (header.removeFromRight (32));
 
-    auto side = area.removeFromRight (sidebarWidth).reduced (12);
-    auto meterRow = side.removeFromTop (juce::jmax (180, side.getHeight() / 3));
+    auto side = area.removeFromRight (sidebarWidth).reduced (16, 18);
+    auto meterRow = side.removeFromTop (juce::jmax (150, side.getHeight() / 4));
     inMeter.setBounds (meterRow.removeFromLeft (meterRow.getWidth() / 2));
     outMeter.setBounds (meterRow);
     side.removeFromTop (10);
-    loudness.setBounds (side.removeFromTop (170));
+    loudness.setBounds (side.removeFromTop (juce::jmax (230, side.getHeight() - 162)));
     side.removeFromTop (8);
-    auto knobs = side.removeFromTop (100);
+    auto knobs = side.removeFromTop (92);
     inGain.setBounds (knobs.removeFromLeft (knobs.getWidth() / 2));
     outGain.setBounds (knobs);
     side.removeFromTop (6);

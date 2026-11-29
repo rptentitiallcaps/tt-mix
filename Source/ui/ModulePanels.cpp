@@ -46,27 +46,27 @@ void EqCurve::paint (juce::Graphics& g)
 {
     using namespace juce;
     auto area = getLocalBounds().toFloat();
-    g.setColour (colours::panelLight.darker (0.3f));
-    g.fillRoundedRectangle (area, 6.0f);
+    drawHudPanel (g, area, false, 8.0f);
 
     const float w = area.getWidth(), h = area.getHeight();
-    auto yForDb = [h] (double db) { return (float) jmap (db, curveRangeDb, -curveRangeDb, 8.0, (double) h - 8.0); };
+    auto yForDb = [h] (double db) { return (float) jmap (db, curveRangeDb, -curveRangeDb, 10.0, (double) h - 18.0); };
 
-    g.setFont (FontOptions (10.0f));
+    g.setFont (hudFont (9.5f));
     for (double f : { 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0 })
     {
         const float x = xForFreq (f, w);
-        g.setColour (colours::outline.withAlpha (0.6f));
-        g.drawVerticalLine ((int) x, 0.0f, h);
+        g.setColour (colours::grid.brighter (0.3f));
+        g.drawVerticalLine ((int) x, 4.0f, h - 16.0f);
         g.setColour (colours::textDim);
-        g.drawText (f >= 1000.0 ? String ((int) (f / 1000.0)) + "k" : String ((int) f), (int) x + 3, (int) h - 14, 30, 12, Justification::left);
+        g.drawText (f >= 1000.0 ? String ((int) (f / 1000.0)) + "K" : String ((int) f), (int) x - 15, (int) h - 15, 30, 12, Justification::centred);
     }
     for (double db : { -12.0, -6.0, 0.0, 6.0, 12.0 })
     {
-        g.setColour (juce::exactlyEqual (db, 0.0) ? colours::outline.brighter (0.3f) : colours::outline.withAlpha (0.6f));
+        const bool zero = exactlyEqual (db, 0.0);
+        g.setColour (zero ? colours::accentDim : colours::grid.brighter (0.3f));
         g.drawHorizontalLine ((int) yForDb (db), 0.0f, w);
         g.setColour (colours::textDim);
-        g.drawText ((db > 0 ? "+" : "") + String ((int) db), 4, (int) yForDb (db) - 12, 30, 12, Justification::left);
+        g.drawText ((db > 0 ? "+" : "") + String ((int) db), 6, (int) yForDb (db) - 12, 30, 12, Justification::left);
     }
 
     const double sr = processor.getSampleRate() > 0.0 ? processor.getSampleRate() : 48000.0;
@@ -88,12 +88,17 @@ void EqCurve::paint (juce::Graphics& g)
     fill.lineTo (w, yForDb (0.0));
     fill.lineTo (0.0f, yForDb (0.0));
     fill.closeSubPath();
-    g.setColour (colours::accent.withAlpha (eqOn ? 0.12f : 0.04f));
+    g.setGradientFill (ColourGradient (colours::accent.withAlpha (eqOn ? 0.18f : 0.04f), 0.0f, yForDb (curveRangeDb),
+                                       colours::accent.withAlpha (0.0f), 0.0f, yForDb (0.0), false));
     g.fillPath (fill);
-    g.setColour (eqOn ? colours::accent : colours::textDim);
-    g.strokePath (curve, PathStrokeType (2.0f));
 
-    // Band handles.
+    {
+        Graphics::ScopedSaveState save (g);
+        g.reduceClipRegion (getLocalBounds().reduced (2));
+        strokeGlow (g, curve, eqOn ? colours::accent : colours::textDim, 1.8f, eqOn ? 0.3f : 0.1f);
+    }
+
+    // Band handles: target rings with a crosshair.
     for (int b = 0; b < dsp::EqModule::numBands; ++b)
     {
         const auto& band = shown[(size_t) b];
@@ -101,12 +106,19 @@ void EqCurve::paint (juce::Graphics& g)
             continue;
         const float x = xForFreq (band.freq, w);
         const float y = dsp::EqModule::bandHasGain (b) ? yForDb (band.gainDb) : yForDb (0.0);
-        g.setColour (colours::background);
-        g.fillEllipse (x - 8.0f, y - 8.0f, 16.0f, 16.0f);
-        g.setColour (eqOn ? colours::accent : colours::textDim);
-        g.drawEllipse (x - 8.0f, y - 8.0f, 16.0f, 16.0f, 1.5f);
+        const auto col = eqOn ? colours::accent : colours::textDim;
+        g.setColour (colours::background.withAlpha (0.8f));
+        g.fillEllipse (x - 9.0f, y - 9.0f, 18.0f, 18.0f);
+        g.setColour (col);
+        g.drawEllipse (x - 9.0f, y - 9.0f, 18.0f, 18.0f, 1.2f);
+        g.setColour (col.withAlpha (0.5f));
+        g.drawLine (x - 13.0f, y, x - 10.0f, y, 1.0f);
+        g.drawLine (x + 10.0f, y, x + 13.0f, y, 1.0f);
+        g.drawLine (x, y - 13.0f, x, y - 10.0f, 1.0f);
+        g.drawLine (x, y + 10.0f, x, y + 13.0f, 1.0f);
         g.setColour (colours::text);
-        g.drawText (eqBandDefaults[b].shortName, Rectangle<float> (x - 8.0f, y - 8.0f, 16.0f, 16.0f), Justification::centred);
+        g.setFont (hudFont (9.0f, true));
+        g.drawText (eqBandDefaults[b].shortName, Rectangle<float> (x - 9.0f, y - 9.0f, 18.0f, 18.0f), Justification::centred);
     }
 }
 
@@ -123,7 +135,7 @@ EqPanel::EqPanel (TTMixProcessor& p) : curve (p)
         col.name = std::make_unique<juce::Label> (juce::String(), eqBandDefaults[b].shortName);
         col.name->setJustificationType (juce::Justification::centred);
         col.name->setColour (juce::Label::textColourId, colours::accent);
-        col.name->setFont (juce::FontOptions (13.0f, juce::Font::bold));
+        col.name->setFont (hudFont (13.0f, true));
         col.on = std::make_unique<Switch> (state, ids::eqBand (b, "on"), juce::String());
         col.freq = std::make_unique<Knob> (state, ids::eqBand (b, "freq"), "Freq");
         col.gain = std::make_unique<Knob> (state, ids::eqBand (b, "gain"), "Gain");
@@ -140,10 +152,11 @@ EqPanel::EqPanel (TTMixProcessor& p) : curve (p)
 
 void EqPanel::paint (juce::Graphics& g)
 {
-    g.setColour (colours::outline);
+    g.setColour (colours::outline.withAlpha (0.6f));
     const float w = (float) getWidth() / (float) dsp::EqModule::numBands;
     for (int b = 1; b < dsp::EqModule::numBands; ++b)
-        g.drawVerticalLine ((int) (w * (float) b), (float) curve.getBottom() + 8.0f, (float) getHeight() - 4.0f);
+        for (float y = (float) curve.getBottom() + 10.0f; y < (float) getHeight() - 4.0f; y += 6.0f)
+            g.drawVerticalLine ((int) (w * (float) b), y, y + 3.0f);
 }
 
 void EqPanel::resized()
@@ -213,7 +226,7 @@ LimiterPanel::LimiterPanel (TTMixProcessor& p)
                         "Ceiling l\xc3\xa0 m\xe1\xbb\xa9" "c \xc4\x91\xe1\xbb\x89nh t\xe1\xbb\x91i \xc4\x91" "a."),
                   juce::dontSendNotification);
     note.setColour (juce::Label::textColourId, colours::textDim);
-    note.setFont (juce::FontOptions (12.0f));
+    note.setFont (hudFont (11.5f));
     note.setJustificationType (juce::Justification::centredLeft);
 }
 
@@ -259,20 +272,22 @@ void ModuleSlot::setSelected (bool s)
 void ModuleSlot::paint (juce::Graphics& g)
 {
     auto area = getLocalBounds().toFloat().reduced (1.0f);
-    g.setColour (selected ? colours::panelLight : colours::panel);
-    g.fillRoundedRectangle (area, 6.0f);
-    g.setColour (dragOver ? colours::text : (selected ? colours::accent : colours::outline));
-    g.drawRoundedRectangle (area, 6.0f, selected || dragOver ? 2.0f : 1.0f);
+    drawHudPanel (g, area, selected || dragOver, 8.0f);
 
     const bool on = power.getButton().getToggleState();
-    g.setColour (on ? colours::text : colours::textDim);
-    g.setFont (juce::FontOptions (15.0f, juce::Font::bold));
-    g.drawText (moduleName (moduleId), area.reduced (12.0f, 0.0f).withTrimmedRight (50.0f), juce::Justification::centredLeft);
+    auto textArea = area.reduced (12.0f, 6.0f).withTrimmedRight (50.0f);
 
+    g.setColour (on ? colours::text : colours::textDim);
+    g.setFont (hudFont (15.0f, true));
+    g.drawText (moduleName (moduleId).toUpperCase(), textArea.removeFromTop (textArea.getHeight() * 0.6f),
+                juce::Justification::bottomLeft);
+
+    g.setFont (hudFont (10.0f));
+    g.setColour (on ? colours::accent : colours::hot.withAlpha (0.8f));
+    g.drawText (on ? "ONLINE" : "OFFLINE", textArea.removeFromLeft (60.0f), juce::Justification::centredLeft);
     g.setColour (colours::textDim);
-    g.setFont (juce::FontOptions (10.0f));
-    g.drawText (utf8 ("k\xc3\xa9o \xc4\x91\xe1\xbb\x83 \xc4\x91\xe1\xbb\x95i th\xe1\xbb\xa9 t\xe1\xbb\xb1"),
-                area.reduced (12.0f, 4.0f), juce::Justification::bottomLeft);
+    g.drawText (utf8 ("k\xc3\xa9o \xc4\x91\xe1\xbb\x83 \xc4\x91\xe1\xbb\x95i th\xe1\xbb\xa9 t\xe1\xbb\xb1"), textArea,
+                juce::Justification::centredLeft);
 }
 
 void ModuleSlot::resized()
@@ -369,17 +384,21 @@ void ModuleStrip::refreshOrder()
 
 void ModuleStrip::paint (juce::Graphics& g)
 {
-    // Arrows between slots show the signal direction.
+    // Signal path: dashed line with chevrons between slots.
     const int gap = 28;
     const int slotW = (getWidth() - gap * (numModules + 1)) / numModules;
-    g.setColour (colours::textDim);
+    const float y = (float) getHeight() * 0.5f;
     for (int i = 0; i <= numModules; ++i)
     {
         const float x = (float) (i * (slotW + gap));
-        const float y = (float) getHeight() * 0.5f;
-        juce::Path arrow;
-        arrow.addArrow ({ x + 4.0f, y, x + (float) gap - 4.0f, y }, 1.5f, 8.0f, 6.0f);
-        g.fillPath (arrow);
+        g.setColour (colours::accentDim);
+        for (float d = x + 3.0f; d < x + (float) gap - 8.0f; d += 5.0f)
+            g.drawHorizontalLine ((int) y, d, d + 2.5f);
+        juce::Path chevron;
+        chevron.startNewSubPath (x + (float) gap - 9.0f, y - 4.0f);
+        chevron.lineTo (x + (float) gap - 5.0f, y);
+        chevron.lineTo (x + (float) gap - 9.0f, y + 4.0f);
+        strokeGlow (g, chevron, colours::accent, 1.2f, 0.25f);
     }
 }
 

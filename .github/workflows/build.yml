@@ -11,7 +11,7 @@ jobs:
     name: Windows (VST3 + Standalone)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Configure
         run: cmake -S . -B build -A x64 -DTTMIX_BUILD_TESTS=ON
@@ -38,7 +38,7 @@ jobs:
           Copy-Item "build\TTMix_artefacts\Release\Standalone\TT Mix.exe" dist\
           Copy-Item docs\CAI-DAT.md dist\
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: TTMix-Windows
           path: dist
@@ -47,7 +47,7 @@ jobs:
     name: Linux (build check + DSP tests)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install dependencies
         run: |
