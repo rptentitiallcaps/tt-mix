@@ -87,7 +87,11 @@ public:
     // Extra (non-parameter) module data kept in the saved state, e.g. a reference curve.
     void setExtraState (const juce::String& key, const juce::String& value);
     juce::String getExtraState (const juce::String& key) const;
-    std::function<void()> onExtraStateLoaded;
+
+    // Reference Match: the analysed reference song (message thread).
+    void setReference (const std::array<float, 10>& bands, const juce::String& name);
+    void clearReference();
+    bool getReference (std::array<float, 10>& bands, juce::String& name) const;
 
     float readParam (const char* id) const noexcept;
 
@@ -126,6 +130,7 @@ private:
     void runModule (Slot& slot, const dsp::ProcessContext& ctx, float* const* ch, int nch, int n) noexcept;
     int latencyOf (const Chain& chain) const;
     void updateLinkAnalysis (const float* const* ch, int nch, int n) noexcept;
+    void applyExtraState();
 
     juce::UndoManager undoManager;
     juce::AudioProcessorValueTreeState apvts;

@@ -505,22 +505,42 @@ private:
 };
 } // namespace
 
-std::array<float, 10> analyseReferenceBands (const float* mono, int numSamples, double sampleRate)
+void ReferenceAnalyser::prepare (double sampleRate)
 {
-    std::array<Biquad, refBands> f;
-    std::array<double, refBands> sum {};
     for (int b = 0; b < refBands; ++b)
-        f[(size_t) b].set (BiquadCoeffs::bandPass (sampleRate, std::min ((double) refCentres[b], sampleRate * 0.45), 1.4));
+    {
+        filters[(size_t) b].set (BiquadCoeffs::bandPass (sampleRate, std::min ((double) refCentres[b], sampleRate * 0.45), 1.4));
+        filters[(size_t) b].reset();
+    }
+    sums.fill (0.0);
+    count = 0;
+}
+
+void ReferenceAnalyser::push (const float* mono, int numSamples) noexcept
+{
     for (int i = 0; i < numSamples; ++i)
         for (int b = 0; b < refBands; ++b)
         {
-            const double y = f[(size_t) b].process (mono[i]);
-            sum[(size_t) b] += y * y;
+            const double y = filters[(size_t) b].process (mono[i]);
+            sums[(size_t) b] += y * y;
         }
+    count += numSamples;
+}
+
+std::array<float, 10> ReferenceAnalyser::result() const
+{
     std::array<float, 10> out {};
     for (int b = 0; b < refBands; ++b)
-        out[(size_t) b] = numSamples > 0 ? (float) (10.0 * std::log10 (sum[(size_t) b] / numSamples + 1.0e-12)) : -100.0f;
+        out[(size_t) b] = count > 0 ? (float) (10.0 * std::log10 (sums[(size_t) b] / (double) count + 1.0e-12)) : -100.0f;
     return out;
+}
+
+std::array<float, 10> analyseReferenceBands (const float* mono, int numSamples, double sampleRate)
+{
+    ReferenceAnalyser a;
+    a.prepare (sampleRate);
+    a.push (mono, numSamples);
+    return a.result();
 }
 
 ModuleInfo makeImagerInfo()

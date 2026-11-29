@@ -42,6 +42,7 @@ jobs:
           Copy-Item -Recurse "build\TTMix_artefacts\Release\VST3\TT Mix.vst3" dist\
           Copy-Item "build\TTMix_artefacts\Release\Standalone\TT Mix.exe" dist\
           Copy-Item docs\CAI-DAT.md dist\
+          Copy-Item docs\HUONG-DAN.md dist\
 
       - uses: actions/upload-artifact@v5
         with:

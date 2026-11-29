@@ -9,9 +9,10 @@ Người dùng là đạo diễn, rapper ở Việt Nam, không viết code. Cla
 - Audio thread (`processBlock` và mọi thứ trong `Source/dsp/`): không cấp phát bộ nhớ, không khóa, không I/O. Cấp phát trong `prepare`.
 - Code DSP nằm trong `Source/dsp/`, không include header UI, để test được trong `TTMixTests`.
 - Mỗi module DSP mới phải có test trong `Tests/DspTests.cpp`.
-- Tham số mới khai báo trong `Parameters.cpp` với `ParameterID{id, 1}`; không đổi ID đã phát hành (làm hỏng project cũ của người dùng).
+- Tham số mới khai báo trong `ModuleInfo` của module (Parameters.cpp tạo `ParameterID{id, 1}`); không đổi ID đã phát hành (làm hỏng project cũ của người dùng).
 - Thông số thay đổi phải được làm mượt (không click khi vặn knob).
-- Độ trễ báo cho DAW phải cố định, kể cả khi bypass hay tắt module.
+- Độ trễ báo cho DAW phải cố định, kể cả khi bypass hay tắt module. Chỉ được đổi khi thêm/gỡ module có look-ahead khỏi chuỗi.
+- Module mới: kế thừa `ModuleDsp`, khai báo `ModuleInfo` trong `Source/dsp`, thêm vào `ModuleRegistry.cpp`; key và ID tham số không đổi sau khi phát hành.
 - Chữ tiếng Việt trong code C++: dùng `juce::String::fromUTF8` với escape UTF-8.
 - Chỉ lấy chức năng từ plug-in thương mại; không chép giao diện, tên, preset.
 

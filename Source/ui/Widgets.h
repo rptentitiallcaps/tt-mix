@@ -47,7 +47,7 @@ public:
 private:
     juce::ComboBox box;
     juce::Label label;
-    APVTS::ComboBoxAttachment attachment;
+    std::unique_ptr<APVTS::ComboBoxAttachment> attachment;
 };
 
 // On/off switch with a caption above, sized like a knob cell.

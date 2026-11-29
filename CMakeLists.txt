@@ -78,13 +78,16 @@ target_sources(TTMix PRIVATE
     Source/ui/Widgets.h
     Source/ui/Widgets.cpp
     Source/ui/ModulePanels.h
-    Source/ui/ModulePanels.cpp)
+    Source/ui/ModulePanels.cpp
+    Source/ui/ExtraPanels.h
+    Source/ui/ExtraPanels.cpp)
 
 target_include_directories(TTMix PRIVATE Source)
 
 target_compile_definitions(TTMix PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
+    JUCE_USE_MP3AUDIOFORMAT=1
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0)
 

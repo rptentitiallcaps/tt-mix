@@ -577,6 +577,46 @@ juce::String TTMixProcessor::getExtraState (const juce::String& key) const
     return apvts.state.getChildWithName ("Extra").getProperty (key).toString();
 }
 
+void TTMixProcessor::setReference (const std::array<float, 10>& bands, const juce::String& name)
+{
+    juce::StringArray values;
+    for (float b : bands)
+        values.add (juce::String (b, 2));
+    setExtraState ("refBands", values.joinIntoString (","));
+    setExtraState ("refName", name);
+    applyExtraState();
+}
+
+void TTMixProcessor::clearReference()
+{
+    setExtraState ("refBands", {});
+    setExtraState ("refName", {});
+    applyExtraState();
+}
+
+bool TTMixProcessor::getReference (std::array<float, 10>& bands, juce::String& name) const
+{
+    auto values = juce::StringArray::fromTokens (getExtraState ("refBands"), ",", {});
+    name = getExtraState ("refName");
+    if (values.size() != (int) bands.size())
+    {
+        bands.fill (-100.0f);
+        return false;
+    }
+    for (size_t i = 0; i < bands.size(); ++i)
+        bands[i] = values[(int) i].getFloatValue();
+    return true;
+}
+
+void TTMixProcessor::applyExtraState()
+{
+    std::array<float, 10> bands {};
+    juce::String name;
+    getReference (bands, name);
+    if (auto* dsp = getModuleDsp (moduleIndex ("refmatch")))
+        dsp->setExtraData (bands.data(), (int) bands.size());
+}
+
 // ---- State --------------------------------------------------------------------------
 
 std::unique_ptr<juce::XmlElement> TTMixProcessor::createStateXml()
@@ -608,9 +648,7 @@ bool TTMixProcessor::loadStateFromXml (const juce::XmlElement& xml, bool keepRol
         if (auto* param = apvts.getParameter (ids::role))
             param->setValueNotifyingHost (param->convertTo0to1 ((float) role));
 
-    if (onExtraStateLoaded)
-        onExtraStateLoaded();
-
+    applyExtraState();
     return true;
 }
 
@@ -642,8 +680,7 @@ void TTMixProcessor::selectAB (int slot)
         undoManager.beginNewTransaction();
         apvts.replaceState (abStates[(size_t) slot].createCopy());
         syncChainFromState();
-        if (onExtraStateLoaded)
-            onExtraStateLoaded();
+        applyExtraState();
     }
 
     abActive = slot;

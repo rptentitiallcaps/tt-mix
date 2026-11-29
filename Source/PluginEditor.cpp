@@ -16,6 +16,7 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
       processor (p),
       bypass (p.getApvts(), ids::bypass, "BYPASS"),
       strip (p),
+      overview (p),
       inGain (p.getApvts(), ids::inGain, "Input"),
       outGain (p.getApvts(), ids::outGain, "Output"),
       phase (p.getApvts(), ids::phaseInvert, utf8 ("\xc4\x90\xe1\xba\xa2O PHA")),
@@ -67,14 +68,35 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
     emptyHint.setColour (juce::Label::textColourId, ui::colours::textDim);
     emptyHint.setFont (ui::hudFont (14.0f));
     addChildComponent (emptyHint);
+    addChildComponent (overview);
+
+    overviewButton.setClickingTogglesState (true);
+    overviewButton.setTooltip (utf8 ("Tá»ng quan má»i kÃªnh TT Mix trong project"));
+    overviewButton.onClick = [this] { showOverview (overviewButton.getToggleState()); };
+    addAndMakeVisible (overviewButton);
 
     loudness.onReset = [this] { processor.getLoudness().requestReset(); };
     for (auto* c : std::initializer_list<juce::Component*> { &inMeter, &outMeter, &loudness, &inGain, &outGain, &phase, &mono })
         addAndMakeVisible (c);
 
+    // Developer aid (Standalone only): TTMIX_DEV_CHAIN="eq,harmony" opens with that chain,
+    // showing the last module. Used to take UI screenshots without a mouse.
+    if (p.wrapperType == juce::AudioProcessor::wrapperType_Standalone)
+    {
+        const auto dev = juce::SystemStats::getEnvironmentVariable ("TTMIX_DEV_CHAIN", {});
+        if (dev.isNotEmpty())
+            p.setChain (TTMixProcessor::parseChain (dev));
+    }
+
     {
         const auto chain = p.getChain();
-        selectModule (chain.empty() ? -1 : chain.front());
+        selectModule (chain.empty() ? -1 : chain.back());
+    }
+    if (p.wrapperType == juce::AudioProcessor::wrapperType_Standalone
+        && juce::SystemStats::getEnvironmentVariable ("TTMIX_DEV_OVERVIEW", {}).isNotEmpty())
+    {
+        overviewButton.setToggleState (true, juce::dontSendNotification);
+        showOverview (true);
     }
     refreshPresetList();
     updateABButtons();
@@ -99,7 +121,7 @@ void TTMixEditor::selectModule (int moduleIndex)
         moduleIndex = chain.empty() ? -1 : chain.front();
 
     strip.select (moduleIndex);
-    emptyHint.setVisible (chain.empty());
+    emptyHint.setVisible (chain.empty() && ! overview.isVisible());
 
     if (moduleIndex == selectedModule && panel != nullptr)
         return;
@@ -108,7 +130,8 @@ void TTMixEditor::selectModule (int moduleIndex)
     panel = ui::createPanel (processor, moduleIndex);
     if (panel != nullptr)
     {
-        addAndMakeVisible (*panel);
+        addChildComponent (*panel);
+        panel->setVisible (! overview.isVisible());
         panel->setBounds (panelBounds());
     }
 }
@@ -183,6 +206,17 @@ void TTMixEditor::showSavePresetDialog()
     }), true);
 }
 
+void TTMixEditor::showOverview (bool show)
+{
+    overview.setVisible (show);
+    strip.setVisible (! show);
+    if (panel != nullptr)
+        panel->setVisible (! show);
+    emptyHint.setVisible (! show && processor.getChain().empty());
+    if (show)
+        overview.refresh();
+}
+
 void TTMixEditor::updateABButtons()
 {
     abA.setToggleState (processor.getActiveAB() == 0, juce::dontSendNotification);
@@ -198,7 +232,9 @@ void TTMixEditor::timerCallback()
     auto& l = processor.getLoudness();
     loudness.setValues (l.getMomentaryLufs(), l.getShortTermLufs(), l.getIntegratedLufs(), l.getTruePeakDb());
 
-    if (panel != nullptr)
+    if (overview.isVisible())
+        overview.refresh();
+    else if (panel != nullptr)
         panel->refresh();
 
     strip.refreshChain();
@@ -268,7 +304,7 @@ void TTMixEditor::resized()
     roleBox.setBounds (header.removeFromLeft (120));
     header.removeFromLeft (16);
     prevPreset.setBounds (header.removeFromLeft (28));
-    presetBox.setBounds (header.removeFromLeft (220).reduced (4, 0));
+    presetBox.setBounds (header.removeFromLeft (196).reduced (4, 0));
     nextPreset.setBounds (header.removeFromLeft (28));
     header.removeFromLeft (6);
     savePreset.setBounds (header.removeFromLeft (56));
@@ -279,6 +315,8 @@ void TTMixEditor::resized()
     header.removeFromRight (4);
     undoButton.setBounds (header.removeFromRight (56));
     header.removeFromRight (14);
+    overviewButton.setBounds (header.removeFromRight (86));
+    header.removeFromRight (10);
     abB.setBounds (header.removeFromRight (32));
     header.removeFromRight (2);
     abA.setBounds (header.removeFromRight (32));
@@ -302,6 +340,7 @@ void TTMixEditor::resized()
     if (panel != nullptr)
         panel->setBounds (panelBounds());
     emptyHint.setBounds (panelBounds());
+    overview.setBounds (getLocalBounds().withTrimmedTop (headerHeight).withTrimmedRight (sidebarWidth).reduced (10));
 }
 
 juce::Rectangle<int> TTMixEditor::panelBounds() const

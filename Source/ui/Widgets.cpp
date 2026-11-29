@@ -73,8 +73,11 @@ Switch::Switch (APVTS& state, const juce::String& paramId, const juce::String& c
 // ---- ChoiceBox ----------------------------------------------------------------------
 
 ChoiceBox::ChoiceBox (APVTS& state, const juce::String& paramId, const juce::String& caption)
-    : attachment (state, paramId, box)
 {
+    // Items must exist before the attachment selects the current one.
+    if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (state.getParameter (paramId)))
+        box.addItemList (choice->choices, 1);
+    attachment = std::make_unique<APVTS::ComboBoxAttachment> (state, paramId, box);
     addAndMakeVisible (box);
     label.setText (caption.toUpperCase(), juce::dontSendNotification);
     label.setJustificationType (juce::Justification::centred);

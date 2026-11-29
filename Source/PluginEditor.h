@@ -3,6 +3,7 @@
 #include "PluginProcessor.h"
 #include "ui/LookAndFeel.h"
 #include "ui/ModulePanels.h"
+#include "ui/ExtraPanels.h"
 #include "ui/Widgets.h"
 
 namespace ttmix
@@ -27,6 +28,7 @@ private:
     void stepPreset (int delta);
     void showSavePresetDialog();
     void updateABButtons();
+    void showOverview (bool show);
 
     TTMixProcessor& processor;
     ui::TTLookAndFeel lookAndFeel;
@@ -47,6 +49,8 @@ private:
     ui::ModuleStrip strip;
     std::unique_ptr<ui::ModulePanel> panel;
     juce::Label emptyHint;
+    ui::MixOverview overview;
+    juce::TextButton overviewButton { "OVERVIEW" };
     int selectedModule = -1;
     int shownChainVersion = -1;
 

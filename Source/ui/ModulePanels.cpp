@@ -1,4 +1,5 @@
 #include "ModulePanels.h"
+#include "ExtraPanels.h"
 
 #include <map>
 
@@ -319,7 +320,9 @@ void GenericPanel::resized()
 
     const int columnHeight = colGroups > 0 ? juce::jmax (area.getHeight() / 2, area.getHeight() - totalRows * 96) : 0;
     auto rowArea = area.removeFromTop (area.getHeight() - columnHeight);
-    const int rowH = totalRows > 0 ? juce::jmin (110, rowArea.getHeight() / totalRows) : 0;
+    const int rowH = totalRows > 0 ? juce::jmin (colGroups > 0 ? 110 : 140, rowArea.getHeight() / totalRows) : 0;
+    if (colGroups == 0) // rows only: centre them in the panel
+        rowArea = rowArea.withSizeKeepingCentre (rowArea.getWidth(), rowH * totalRows);
 
     for (int g = 0; g < rowGroups; ++g)
     {
@@ -332,7 +335,7 @@ void GenericPanel::resized()
 
         const int n = (int) group.controls.size();
         const int perRow = juce::jmin (n, maxPerRow);
-        const int cellW = juce::jmin (120, block.getWidth() / juce::jmax (1, perRow));
+        const int cellW = juce::jmin (130, block.getWidth() / juce::jmax (1, perRow));
         for (int r = 0; r < rowsPerGroup[(size_t) g]; ++r)
         {
             auto row = block.removeFromTop (rowH);
@@ -364,8 +367,11 @@ std::unique_ptr<ModulePanel> createPanel (TTMixProcessor& p, int index)
 {
     if (! juce::isPositiveAndBelow (index, numModules()))
         return {};
-    if (juce::String (modules()[(size_t) index].key) == "eq")
+    const juce::String key (modules()[(size_t) index].key);
+    if (key == "eq")
         return std::make_unique<EqPanel> (p);
+    if (key == "refmatch")
+        return std::make_unique<RefMatchPanel> (p, index);
     return std::make_unique<GenericPanel> (p, index);
 }
 

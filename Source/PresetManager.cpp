@@ -27,20 +27,24 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
     using namespace ids;
     const int vocal = (int) Role::Vocal, instrument = (int) Role::Instrument, bus = (int) Role::Bus, master = (int) Role::Master;
 
-    // Names use plain Vietnamese with diacritics (UTF-8).
+    // Names use plain Vietnamese with diacritics (UTF-8). Values use parameter IDs; any
+    // parameter not listed returns to its default. `order` is the module chain.
     return {
         { utf8 ("M\xe1\xba\xb7" "c \xc4\x91\xe1\xbb\x8b" "nh"), -1, {}, "eq,comp,lim" },
 
+        // ---- Vocal ----
         { utf8 ("Vocal Rap - C\xc6\xa1 b\xe1\xba\xa3n"), vocal,
           { { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 90 },
             { eqBand (1, "freq"), 200 }, { eqBand (1, "gain"), -1.5f },
             { eqBand (2, "freq"), 300 }, { eqBand (2, "gain"), -2.0f }, { eqBand (2, "q"), 1.2f },
             { eqBand (4, "freq"), 3000 }, { eqBand (4, "gain"), 2.0f },
             { eqBand (6, "freq"), 10000 }, { eqBand (6, "gain"), 2.5f },
+            { "gate_threshold", -52 }, { "gate_range", 20 },
             { compThreshold, -20 }, { compRatio, 4 }, { compAttack, 5 }, { compRelease, 80 },
             { compKnee, 6 }, { compMakeup, 4 },
+            { "sat_drive", 5 }, { "sat_mix", 40 },
             { limCeiling, -1 } },
-          "eq,comp,lim" },
+          "gate,eq,deess,comp,sat,lim" },
 
         { utf8 ("Vocal Hook - S\xc3\xa1ng"), vocal,
           { { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 100 },
@@ -48,24 +52,88 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
             { eqBand (5, "freq"), 5000 }, { eqBand (5, "gain"), 1.5f },
             { eqBand (6, "freq"), 12000 }, { eqBand (6, "gain"), 4.0f },
             { compThreshold, -24 }, { compRatio, 3 }, { compAttack, 10 }, { compRelease, 120 }, { compMakeup, 5 },
+            { "doubler_amount", 35 },
+            { "delay_division", 4 }, { "delay_wet", 12 }, { "delay_feedback", 30 }, { "delay_duck", 60 },
+            { "reverb_wet", 15 }, { "reverb_decay", 1.6f },
             { limCeiling, -1 } },
-          "eq,comp,lim" },
+          "eq,deess,comp,sat,doubler,delay,reverb,lim" },
+
+        { utf8 ("Vocal - Auto-Tune c\xe1\xbb\xa9ng"), vocal,
+          { { "tune_mode", 1 }, { "tune_speed", 0 }, { "tune_scale", 2 },
+            { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 100 },
+            { eqBand (2, "freq"), 350 }, { eqBand (2, "gain"), -2.0f },
+            { eqBand (6, "gain"), 3.0f },
+            { compThreshold, -22 }, { compRatio, 4 }, { compAttack, 5 }, { compRelease, 90 }, { compMakeup, 5 },
+            { "sat_drive", 8 }, { "sat_type", 1 }, { "sat_mix", 50 },
+            { "delay_division", 8 }, { "delay_wet", 15 }, { "delay_feedback", 35 }, { "delay_pingpong", 1 }, { "delay_duck", 50 },
+            { "reverb_wet", 18 }, { "reverb_decay", 2.5f }, { "reverb_size", 70 },
+            { limCeiling, -1 } },
+          "tune,eq,deess,comp,sat,delay,reverb,lim" },
+
+        { utf8 ("Vocal d\xc3\xa2n gian - Gi\xe1\xbb\xaf lu\xe1\xbb\xb3" "n l\xc3\xa1y"), vocal,
+          { { "tune_mode", 2 }, { "tune_scale", 3 }, { "tune_speed", 80 }, { "tune_humanize", 50 },
+            { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 90 },
+            { eqBand (6, "gain"), 2.0f },
+            { compThreshold, -22 }, { compRatio, 2.5f }, { compAttack, 15 }, { compRelease, 150 }, { compMakeup, 3 },
+            { "reverb_wet", 22 }, { "reverb_decay", 2.2f }, { "reverb_predelay", 30 },
+            { limCeiling, -1 } },
+          "tune,eq,deess,comp,reverb,lim" },
+
+        { utf8 ("Hook - B\xc3\xa8 4 gi\xe1\xbb\x8dng"), vocal,
+          { { "tune_speed", 30 },
+            { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 120 },
+            { compThreshold, -22 }, { compRatio, 3 }, { compMakeup, 4 },
+            { "harm_wet", 60 },
+            { "reverb_wet", 18 }, { "reverb_decay", 2.0f },
+            { limCeiling, -1 } },
+          "tune,eq,comp,harmony,reverb,lim" },
 
         { utf8 ("Adlib - M\xe1\xbb\x8f" "ng"), vocal,
           { { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 250 },
             { eqBand (7, "on"), 1 }, { eqBand (7, "freq"), 8000 },
             { eqBand (3, "freq"), 1500 }, { eqBand (3, "gain"), 3.0f },
             { compThreshold, -25 }, { compRatio, 6 }, { compAttack, 3 }, { compRelease, 60 }, { compMakeup, 6 },
+            { "throw_wet", 50 },
             { limCeiling, -1 } },
-          "eq,comp,lim" },
+          "eq,comp,throw,lim" },
 
+        { utf8 ("Vocal - \xc4\x90i\xe1\xbb\x87n tho\xe1\xba\xa1i"), vocal,
+          { { compThreshold, -24 }, { compRatio, 4 }, { compMakeup, 6 },
+            { "tele_drive", 10 }, { "tele_bits", 10 },
+            { limCeiling, -1 } },
+          "eq,comp,tele,lim" },
+
+        { utf8 ("Vocal - Gi\xe1\xbb\x8dng d\xc3\xa0y (formant)"), vocal,
+          { { "formant_formant", -3 },
+            { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 80 },
+            { compThreshold, -20 }, { compRatio, 3 }, { compMakeup, 3 },
+            { limCeiling, -1 } },
+          "formant,eq,comp,lim" },
+
+        { utf8 ("Vocal - Kh\xe1\xbb\xad \xe1\xbb\x93n ph\xc3\xb2ng"), vocal,
+          { { "denoise_reduction", 15 },
+            { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 90 },
+            { compThreshold, -20 }, { compRatio, 3 }, { compMakeup, 3 },
+            { "breath_reduction", 10 },
+            { limCeiling, -1 } },
+          "denoise,eq,breath,comp,lim" },
+
+        // ---- Instrument ----
         { utf8 ("808 - D\xc3\xa0y"), instrument,
           { { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 25 },
             { eqBand (1, "freq"), 60 }, { eqBand (1, "gain"), 2.0f },
             { eqBand (2, "freq"), 250 }, { eqBand (2, "gain"), -3.0f },
+            { "sat_drive", 8 }, { "sat_mix", 60 },
             { compThreshold, -18 }, { compRatio, 4 }, { compAttack, 20 }, { compRelease, 150 }, { compMakeup, 3 },
             { limCeiling, -1 } },
-          "eq,comp,lim" },
+          "eq,sat,comp,lim" },
+
+        { utf8 ("808 - Distortion"), instrument,
+          { { "sat_type", 3 }, { "sat_drive", 18 }, { "sat_mix", 70 }, { "sat_tone", -20 },
+            { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 28 },
+            { compThreshold, -16 }, { compRatio, 3 }, { compMakeup, 2 },
+            { limCeiling, -1 } },
+          "sat,eq,comp,lim" },
 
         { utf8 ("Beat - G\xe1\xbb\x8dn"), instrument,
           { { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 30 },
@@ -75,21 +143,68 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
             { limCeiling, -1 } },
           "eq,comp,lim" },
 
-        { utf8 ("Bus Tr\xe1\xbb\x91ng - Keo d\xc3\xadnh"), bus,
-          { { compThreshold, -18 }, { compRatio, 2 }, { compAttack, 30 }, { compRelease, 100 },
-            { compKnee, 6 }, { compMakeup, 2 }, { compMix, 70 },
+        { utf8 ("Tr\xe1\xbb\x91ng - \xc4\x90\xe1\xba\xadp m\xe1\xba\xa1nh"), instrument,
+          { { "trans_attack", 50 }, { "trans_sustain", -20 },
+            { "parallel_amount", 45 },
             { limCeiling, -1 } },
-          "comp,eq,lim" },
+          "trans,eq,parallel,lim" },
 
+        { utf8 ("Guitar - Rock"), instrument,
+          { { "gate_threshold", -55 }, { "gate_range", 40 },
+            { "amp_character", 1 }, { "amp_gain", 60 },
+            { compThreshold, -18 }, { compRatio, 2 },
+            { limCeiling, -1 } },
+          "gate,amp,eq,comp,lim" },
+
+        { utf8 ("Guitar - Metal"), instrument,
+          { { "gate_threshold", -50 }, { "gate_range", 60 }, { "gate_release", 60 },
+            { "amp_character", 3 }, { "amp_gain", 75 }, { "amp_mid", 4 },
+            { limCeiling, -1 } },
+          "gate,amp,eq,lim" },
+
+        { utf8 ("Synth - Pump house"), instrument,
+          { { "duck_depth", 70 }, { "duck_division", 4 },
+            { "rfilter_depth", 25 }, { "rfilter_cutoff", 3000 }, { "rfilter_division", 2 },
+            { limCeiling, -1 } },
+          "eq,duck,rfilter,lim" },
+
+        // ---- Bus ----
+        { utf8 ("Bus Tr\xe1\xbb\x91ng - Keo d\xc3\xadnh"), bus,
+          { { "glue_threshold", -14 }, { "glue_ratio", 1 }, { "glue_attack", 5 }, { "glue_release", 6 }, { "glue_makeup", 2 }, { "glue_mix", 70 },
+            { limCeiling, -1 } },
+          "glue,eq,lim" },
+
+        { utf8 ("Bus Beat - Nh\xc6\xb0\xe1\xbb\x9dng vocal"), bus,
+          { { "unmask_amount", 60 },
+            { "glue_threshold", -12 }, { "glue_makeup", 1 },
+            { limCeiling, -1 } },
+          "unmask,glue,lim" },
+
+        { utf8 ("Bus Nh\xe1\xba\xa1" "c c\xe1\xbb\xa5 - OTT nh\xe1\xba\xb9"), bus,
+          { { "mband_depth", 25 },
+            { "glue_threshold", -12 },
+            { limCeiling, -1 } },
+          "mband,glue,lim" },
+
+        // ---- Master ----
         { utf8 ("Master - An to\xc3\xa0n"), master,
-          { { compThreshold, -12 }, { compRatio, 1.5f }, { compAttack, 30 }, { compRelease, 200 }, { compMakeup, 1 },
+          { { "glue_threshold", -10 }, { "glue_makeup", 1 },
+            { "imager_bass_mono", 1 },
             { limCeiling, -1 }, { limInput, 3 } },
-          "eq,comp,lim" },
+          "mseq,glue,imager,lim,dither" },
 
         { utf8 ("Master - L\xe1\xbb\x9bn (streaming)"), master,
-          { { compThreshold, -14 }, { compRatio, 2 }, { compAttack, 30 }, { compRelease, 150 }, { compMakeup, 1 },
+          { { "glue_threshold", -12 }, { "glue_makeup", 2 },
+            { "mband_depth", 20 },
+            { "imager_bass_mono", 1 }, { "imager_width", 110 },
             { limCeiling, -1 }, { limInput, 6 } },
-          "eq,comp,lim" },
+          "mseq,glue,mband,imager,lim,dither" },
+
+        { utf8 ("Master - So b\xc3\xa0i tham chi\xe1\xba\xbfu"), master,
+          { { "refmatch_amount", 60 },
+            { "glue_threshold", -12 }, { "glue_makeup", 1 },
+            { limCeiling, -1 }, { limInput, 4 } },
+          "refmatch,glue,lim,dither" },
     };
 }
 
