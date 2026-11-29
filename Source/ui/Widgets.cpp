@@ -70,6 +70,48 @@ Switch::Switch (APVTS& state, const juce::String& paramId, const juce::String& c
     addAndMakeVisible (button);
 }
 
+// ---- ChoiceBox ----------------------------------------------------------------------
+
+ChoiceBox::ChoiceBox (APVTS& state, const juce::String& paramId, const juce::String& caption)
+    : attachment (state, paramId, box)
+{
+    addAndMakeVisible (box);
+    label.setText (caption.toUpperCase(), juce::dontSendNotification);
+    label.setJustificationType (juce::Justification::centred);
+    label.setFont (hudFont (11.0f));
+    label.setColour (juce::Label::textColourId, colours::textDim);
+    label.setInterceptsMouseClicks (false, false);
+    addAndMakeVisible (label);
+}
+
+void ChoiceBox::resized()
+{
+    auto area = getLocalBounds();
+    label.setBounds (area.removeFromTop (15));
+    box.setBounds (area.withSizeKeepingCentre (juce::jmin (area.getWidth() - 4, 150), 24));
+}
+
+// ---- LabelledSwitch -----------------------------------------------------------------
+
+LabelledSwitch::LabelledSwitch (APVTS& state, const juce::String& paramId, const juce::String& caption)
+    : toggle (state, paramId, juce::String())
+{
+    label.setText (caption.toUpperCase(), juce::dontSendNotification);
+    label.setJustificationType (juce::Justification::centred);
+    label.setFont (hudFont (11.0f));
+    label.setColour (juce::Label::textColourId, colours::textDim);
+    label.setInterceptsMouseClicks (false, false);
+    addAndMakeVisible (label);
+    addAndMakeVisible (toggle);
+}
+
+void LabelledSwitch::resized()
+{
+    auto area = getLocalBounds();
+    label.setBounds (area.removeFromTop (15));
+    toggle.setBounds (area.withSizeKeepingCentre (40, 22));
+}
+
 // ---- LevelMeter ---------------------------------------------------------------------
 
 LevelMeter::LevelMeter (juce::String c) : caption (std::move (c)) {}
@@ -161,6 +203,73 @@ void GainReductionMeter::paint (juce::Graphics& g)
     g.setFont (hudFont (11.0f));
     g.setColour (colours::textDim);
     g.drawText ("GR dB", captionArea, Justification::centred);
+}
+
+// ---- ModuleMeter --------------------------------------------------------------------
+
+void ModuleMeter::setValue (float v)
+{
+    using dsp::MeterKind;
+    if (kind == MeterKind::GainReduction)
+    {
+        v = juce::jlimit (0.0f, 24.0f, v);
+        display = v > display ? v : juce::jmax (v, display - 0.5f);
+    }
+    else if (kind == MeterKind::Correlation)
+    {
+        display += 0.25f * (juce::jlimit (-1.0f, 1.0f, v) - display);
+    }
+    else
+    {
+        v = juce::jlimit (0.0f, 100.0f, v);
+        display = v > display ? v : juce::jmax (v, display - 2.0f);
+    }
+    repaint();
+}
+
+void ModuleMeter::paint (juce::Graphics& g)
+{
+    using namespace juce;
+    using dsp::MeterKind;
+    auto bounds = getLocalBounds().toFloat();
+    auto captionArea = bounds.removeFromBottom (16.0f);
+    auto readout = bounds.removeFromTop (18.0f);
+    auto bar = bounds.reduced (bounds.getWidth() * 0.32f, 4.0f);
+
+    String text, caption;
+    if (kind == MeterKind::GainReduction)
+    {
+        drawSegments (g, bar, display / 24.0f, true, [] (float t) { return t > 0.5f ? colours::warn : colours::accent; });
+        text = String (-display, 1);
+        caption = "GR dB";
+    }
+    else if (kind == MeterKind::Correlation)
+    {
+        // Centre line at 0, bar grows up for positive, down for negative correlation.
+        g.setColour (colours::grid.brighter (0.15f));
+        g.fillRect (bar);
+        const float mid = bar.getCentreY();
+        const float h = display * bar.getHeight() * 0.5f;
+        g.setColour (display < 0.0f ? colours::hot : colours::accent);
+        g.fillRect (Rectangle<float> (bar.getX(), jmin (mid, mid - h), bar.getWidth(), std::abs (h)));
+        g.setColour (colours::textDim);
+        g.drawHorizontalLine ((int) mid, bar.getX() - 3.0f, bar.getRight() + 3.0f);
+        text = String (display, 2);
+        caption = "CORR";
+    }
+    else
+    {
+        drawSegments (g, bar, display / 100.0f, false, [] (float t) { return t > 0.5f ? colours::warn : colours::accent; });
+        text = String (roundToInt (display));
+        caption = "CENTS";
+    }
+
+    g.setFont (hudFont (12.0f, true));
+    g.setColour (colours::accent);
+    g.drawText (text, readout, Justification::centred);
+    g.setFont (hudFont (11.0f));
+    g.setColour (colours::textDim);
+    g.drawText (caption, captionArea, Justification::centred);
 }
 
 // ---- LoudnessDisplay ----------------------------------------------------------------

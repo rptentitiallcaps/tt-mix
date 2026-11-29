@@ -2,9 +2,19 @@
 
 #include "Widgets.h"
 #include "PluginProcessor.h"
+#include "dsp/EqModule.h"
 
 namespace ttmix::ui
 {
+// Detail view of one module, refreshed by the editor's timer.
+class ModulePanel : public juce::Component
+{
+public:
+    virtual void refresh() {}
+};
+
+dsp::EqModule::Settings readEqSettings (APVTS& state);
+
 // Frequency response of the EQ, redrawn when a band changes.
 class EqCurve : public juce::Component
 {
@@ -22,11 +32,11 @@ private:
     bool firstPaint = true;
 };
 
-class EqPanel : public juce::Component
+class EqPanel : public ModulePanel
 {
 public:
     explicit EqPanel (TTMixProcessor& p);
-    void refresh() { curve.refresh(); }
+    void refresh() override { curve.refresh(); }
     void paint (juce::Graphics&) override;
     void resized() override;
 
@@ -42,44 +52,54 @@ private:
     std::array<BandColumn, dsp::EqModule::numBands> bands;
 };
 
-class CompressorPanel : public juce::Component
+// Built from the module's parameter list: knobs, switches and drop-downs, grouped in rows
+// (or in columns for modules with many small groups, such as Harmony voices).
+class GenericPanel : public ModulePanel
 {
 public:
-    explicit CompressorPanel (TTMixProcessor& p);
-    void refresh();
+    GenericPanel (TTMixProcessor& p, int moduleIndex);
+    void refresh() override;
+    void paint (juce::Graphics&) override;
     void resized() override;
 
-private:
-    TTMixProcessor& processor;
-    Knob threshold, ratio, attack, release, knee, makeup, mix;
-    GainReductionMeter gr;
-};
+protected:
+    juce::Rectangle<int> getControlArea() const;
+    virtual int extraHeight() const { return 0; }
+    virtual void layoutExtra (juce::Rectangle<int>) {}
 
-class LimiterPanel : public juce::Component
-{
-public:
-    explicit LimiterPanel (TTMixProcessor& p);
-    void refresh();
-    void resized() override;
+    TTMixProcessor& processor;
+    int moduleIndex;
 
 private:
-    TTMixProcessor& processor;
-    Knob input, ceiling, release;
-    GainReductionMeter gr;
-    juce::Label note;
+    struct Group
+    {
+        juce::String name;
+        std::vector<juce::Component*> controls;
+    };
+
+    std::vector<std::unique_ptr<juce::Component>> owned;
+    std::vector<Group> groups;
+    std::vector<std::unique_ptr<juce::Label>> groupLabels;
+    std::unique_ptr<ModuleMeter> meter;
+    juce::Label description;
+    bool columns = false;
+    int firstColumnGroup = 0;
 };
 
-// One module in the chain strip: click to select, drag onto another slot to reorder.
+std::unique_ptr<ModulePanel> createPanel (TTMixProcessor& p, int moduleIndex);
+
+// One module in the chain strip: click to select, drag onto another slot to move it there.
 class ModuleSlot : public juce::Component, public juce::DragAndDropTarget
 {
 public:
-    ModuleSlot (APVTS& state, int moduleId);
+    ModuleSlot (APVTS& state, int moduleIndex);
 
-    int getModuleId() const noexcept { return moduleId; }
+    int getModuleIndex() const noexcept { return moduleIndex; }
     void setSelected (bool s);
 
     std::function<void (int)> onSelect;
-    std::function<void (int from, int to)> onSwap;
+    std::function<void (int moving, int target)> onMove;
+    std::function<void (int)> onRemove;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -92,26 +112,41 @@ public:
     void itemDropped (const SourceDetails&) override;
 
 private:
-    int moduleId;
+    int moduleIndex;
     bool selected = false, dragOver = false;
     Switch power;
+    juce::TextButton remove { "x" };
 };
 
 class ModuleStrip : public juce::Component
 {
 public:
-    ModuleStrip (TTMixProcessor& p);
+    explicit ModuleStrip (TTMixProcessor& p);
 
     std::function<void (int)> onSelect;
 
-    void select (int moduleId);
-    void refreshOrder();
-    void paint (juce::Graphics&) override;
+    void select (int moduleIndex);
+    void refreshChain();
     void resized() override;
 
 private:
+    class Content : public juce::Component
+    {
+    public:
+        void paint (juce::Graphics&) override;
+        int slotWidth = 150, gap = 22;
+        int count = 0;
+    };
+
+    void showAddMenu();
+    void rebuild();
+
     TTMixProcessor& processor;
-    std::array<std::unique_ptr<ModuleSlot>, numModules> slots;
-    TTMixProcessor::Order shownOrder {};
+    juce::Viewport viewport;
+    Content content;
+    std::vector<std::unique_ptr<ModuleSlot>> slots;
+    juce::TextButton addButton { "+" };
+    int shownVersion = -1;
+    int selected = -1;
 };
 } // namespace ttmix::ui

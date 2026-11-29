@@ -2,103 +2,116 @@
 
 namespace ttmix
 {
-juce::String moduleName (int moduleId)
-{
-    switch (moduleId)
-    {
-        case moduleEq: return "EQ";
-        case moduleComp: return "Compressor";
-        case moduleLimiter: return "Limiter";
-        default: return {};
-    }
-}
-
-juce::StringArray roleNames()
-{
-    return { "Vocal", juce::String::fromUTF8 ("Nh\xe1\xba\xa1" "c c\xe1\xbb\xa5"), "Bus", "Master" };
-}
-
 namespace
 {
 using namespace juce;
 
-String formatHz (float v, int)
-{
-    return v >= 1000.0f ? String (v / 1000.0f, v >= 10000.0f ? 1 : 2) + " kHz" : String (juce::roundToInt (v)) + " Hz";
-}
-
-String formatDb (float v, int) { return String (v, 1) + " dB"; }
-String formatMs (float v, int) { return v < 10.0f ? String (v, 1) + " ms" : String (juce::roundToInt (v)) + " ms"; }
-String formatRatio (float v, int) { return String (v, 1) + ":1"; }
-String formatPercent (float v, int) { return String (juce::roundToInt (v)) + " %"; }
-String formatQ (float v, int) { return String (v, 2); }
+String utf8 (const char* s) { return String::fromUTF8 (s); }
 
 float parseNumber (const String& text) { return text.retainCharacters ("-0123456789.").getFloatValue(); }
 
 float parseHz (const String& text)
 {
-    const auto lower = text.toLowerCase();
     const float v = parseNumber (text);
-    return lower.contains ("k") ? v * 1000.0f : v;
+    return text.toLowerCase().contains ("k") ? v * 1000.0f : v;
 }
 
-NormalisableRange<float> skewedRange (float lo, float hi, float centre)
+std::unique_ptr<RangedAudioParameter> makeParam (const dsp::ParamSpec& s)
 {
-    NormalisableRange<float> r (lo, hi);
-    r.setSkewForCentre (centre);
-    return r;
-}
+    using dsp::Unit;
 
-std::unique_ptr<AudioParameterFloat> makeFloat (const String& id, const String& name, NormalisableRange<float> range,
-                                                float def, String (*format) (float, int), float (*parse) (const String&) = parseNumber)
-{
-    return std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name, range, def,
-                                                   AudioParameterFloatAttributes()
-                                                       .withStringFromValueFunction (format)
-                                                       .withValueFromStringFunction (parse));
-}
+    if (s.unit == Unit::Toggle)
+        return std::make_unique<AudioParameterBool> (ParameterID { s.id, 1 }, s.name, s.def > 0.5f);
 
-std::unique_ptr<AudioParameterBool> makeBool (const String& id, const String& name, bool def)
-{
-    return std::make_unique<AudioParameterBool> (ParameterID { id, 1 }, name, def);
+    if (s.unit == Unit::Choice)
+    {
+        auto items = StringArray::fromTokens (utf8 (s.choices), "|", {});
+        return std::make_unique<AudioParameterChoice> (ParameterID { s.id, 1 }, s.name, items,
+                                                       jlimit (0, items.size() - 1, roundToInt (s.def)));
+    }
+
+    NormalisableRange<float> range (s.min, s.max, s.step);
+    if (s.centre > 0.0f)
+        range.setSkewForCentre (s.centre);
+    else if (s.unit == Unit::Hz && s.min > 0.0f)
+        range.setSkewForCentre (std::sqrt (s.min * s.max));
+
+    const auto unit = s.unit;
+    return std::make_unique<AudioParameterFloat> (
+        ParameterID { s.id, 1 }, s.name, range, s.def,
+        AudioParameterFloatAttributes()
+            .withStringFromValueFunction ([unit] (float v, int) { return formatValue (unit, v); })
+            .withValueFromStringFunction ([unit] (const String& t) { return unit == Unit::Hz ? parseHz (t) : parseNumber (t); }));
 }
 } // namespace
+
+String formatValue (dsp::Unit unit, float v)
+{
+    using dsp::Unit;
+    switch (unit)
+    {
+        case Unit::Db: return String (v, 1) + " dB";
+        case Unit::Hz: return v >= 1000.0f ? String (v / 1000.0f, v >= 10000.0f ? 1 : 2) + " kHz" : String (roundToInt (v)) + " Hz";
+        case Unit::Ms: return v < 10.0f ? String (v, 1) + " ms" : String (roundToInt (v)) + " ms";
+        case Unit::Seconds: return String (v, 2) + " s";
+        case Unit::Percent: return String (roundToInt (v)) + " %";
+        case Unit::Ratio: return String (v, 1) + ":1";
+        case Unit::Semitones: return (v > 0.04f ? "+" : "") + String (v, 1) + " st";
+        case Unit::Cents: return String (roundToInt (v)) + " ct";
+        case Unit::Q: return String (v, 2);
+        case Unit::Integer: return (v > 0.5f ? "+" : "") + String (roundToInt (v));
+        case Unit::None:
+        case Unit::Choice:
+        case Unit::Toggle:
+        default: return String (v, 2);
+    }
+}
+
+String moduleName (int index)
+{
+    return isPositiveAndBelow (index, numModules()) ? utf8 (modules()[(size_t) index].name) : String();
+}
+
+String categoryName (dsp::Category c)
+{
+    using dsp::Category;
+    switch (c)
+    {
+        case Category::Core: return utf8 ("C\xc6\xa1 b\xe1\xba\xa3n");
+        case Category::Vocal: return "Vocal";
+        case Category::Dynamics: return utf8 ("\xc4\x90\xe1\xbb\x99ng (Dynamics)");
+        case Category::Tone: return utf8 ("M\xc3\xa0u ti\xe1\xba\xbfng (Tone)");
+        case Category::Space: return utf8 ("Kh\xc3\xb4ng gian (Space)");
+        case Category::Creative: return utf8 ("S\xc3\xa1ng t\xe1\xba\xa1o (FX)");
+        case Category::Pitch: return utf8 ("Cao \xc4\x91\xe1\xbb\x99 (Pitch)");
+        case Category::Master: return "Bus / Master";
+        case Category::Utility: return utf8 ("Ti\xe1\xbb\x87n \xc3\xad" "ch");
+        default: return {};
+    }
+}
+
+StringArray roleNames()
+{
+    return { "Vocal", utf8 ("Nh\xe1\xba\xa1" "c c\xe1\xbb\xa5"), "Bus", "Master" };
+}
 
 AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
 {
     AudioProcessorValueTreeState::ParameterLayout layout;
 
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::role, 1 }, "Role", roleNames(), 0));
-    layout.add (makeBool (ids::bypass, "Bypass", false));
-    layout.add (makeFloat (ids::inGain, "Input Gain", { -24.0f, 24.0f, 0.1f }, 0.0f, formatDb));
-    layout.add (makeFloat (ids::outGain, "Output Gain", { -24.0f, 24.0f, 0.1f }, 0.0f, formatDb));
-    layout.add (makeBool (ids::phaseInvert, "Phase Invert", false));
-    layout.add (makeBool (ids::mono, "Mono", false));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ids::bypass, 1 }, "Bypass", false));
+    layout.add (makeParam (dsp::P::db ("in_gain", "Input Gain", "Input", -24.0f, 24.0f, 0.0f)));
+    layout.add (makeParam (dsp::P::db ("out_gain", "Output Gain", "Output", -24.0f, 24.0f, 0.0f)));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ids::phaseInvert, 1 }, "Phase Invert", false));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ids::mono, 1 }, "Mono", false));
 
-    layout.add (makeBool (ids::eqOn, "EQ On", true));
-    for (int b = 0; b < 8; ++b)
+    for (const auto& m : modules())
     {
-        const auto& d = eqBandDefaults[b];
-        const String prefix = "EQ " + String (d.shortName) + " ";
-        layout.add (makeBool (ids::eqBand (b, "on"), prefix + "On", d.on));
-        layout.add (makeFloat (ids::eqBand (b, "freq"), prefix + "Freq", skewedRange (20.0f, 20000.0f, 632.0f), d.freq, formatHz, parseHz));
-        layout.add (makeFloat (ids::eqBand (b, "gain"), prefix + "Gain", { -18.0f, 18.0f, 0.1f }, 0.0f, formatDb));
-        layout.add (makeFloat (ids::eqBand (b, "q"), prefix + "Q", skewedRange (0.1f, 10.0f, 1.0f), d.q, formatQ));
+        layout.add (std::make_unique<AudioParameterBool> (ParameterID { m.onId, 1 }, String (m.hostName) + " On", m.onDefault));
+        for (const auto& spec : m.params)
+            layout.add (makeParam (spec));
     }
-
-    layout.add (makeBool (ids::compOn, "Comp On", true));
-    layout.add (makeFloat (ids::compThreshold, "Comp Threshold", { -60.0f, 0.0f, 0.1f }, -18.0f, formatDb));
-    layout.add (makeFloat (ids::compRatio, "Comp Ratio", skewedRange (1.0f, 20.0f, 4.0f), 3.0f, formatRatio));
-    layout.add (makeFloat (ids::compAttack, "Comp Attack", skewedRange (0.1f, 100.0f, 10.0f), 10.0f, formatMs));
-    layout.add (makeFloat (ids::compRelease, "Comp Release", skewedRange (10.0f, 1000.0f, 100.0f), 100.0f, formatMs));
-    layout.add (makeFloat (ids::compKnee, "Comp Knee", { 0.0f, 24.0f, 0.1f }, 6.0f, formatDb));
-    layout.add (makeFloat (ids::compMakeup, "Comp Makeup", { -12.0f, 24.0f, 0.1f }, 0.0f, formatDb));
-    layout.add (makeFloat (ids::compMix, "Comp Mix", { 0.0f, 100.0f, 1.0f }, 100.0f, formatPercent));
-
-    layout.add (makeBool (ids::limOn, "Limiter On", true));
-    layout.add (makeFloat (ids::limInput, "Limiter Input", { 0.0f, 24.0f, 0.1f }, 0.0f, formatDb));
-    layout.add (makeFloat (ids::limCeiling, "Limiter Ceiling", { -12.0f, 0.0f, 0.1f }, -1.0f, formatDb));
-    layout.add (makeFloat (ids::limRelease, "Limiter Release", skewedRange (1.0f, 500.0f, 50.0f), 50.0f, formatMs));
 
     return layout;
 }

@@ -2,9 +2,8 @@
 
 #include "Parameters.h"
 #include "PresetManager.h"
-#include "dsp/Compressor.h"
-#include "dsp/EqModule.h"
-#include "dsp/Limiter.h"
+#include "InstanceHub.h"
+#include "dsp/DspUtil.h"
 #include "dsp/LoudnessMeter.h"
 
 #include <array>
@@ -12,13 +11,14 @@
 
 namespace ttmix
 {
-class TTMixProcessor : public juce::AudioProcessor
+class TTMixProcessor : public juce::AudioProcessor, private juce::ValueTree::Listener
 {
 public:
-    using Order = std::array<int, numModules>;
+    // Module indices (registry order) in processing order. A module can appear once.
+    using Chain = std::vector<int>;
 
     TTMixProcessor();
-    ~TTMixProcessor() override = default;
+    ~TTMixProcessor() override;
 
     // AudioProcessor
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
@@ -31,10 +31,10 @@ public:
     bool hasEditor() const override { return true; }
 
     const juce::String getName() const override { return JucePlugin_Name; }
-    bool acceptsMidi() const override { return false; }
+    bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.0; }
+    double getTailLengthSeconds() const override { return tailSeconds.load(); }
 
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
@@ -44,6 +44,7 @@ public:
 
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
+    void updateTrackProperties (const TrackProperties&) override;
 
     juce::AudioProcessorParameter* getBypassParameter() const override;
 
@@ -57,11 +58,14 @@ public:
 
     int getRole() const noexcept;
 
-    // Module order (drag and drop in the UI)
-    Order getModuleOrder() const noexcept;
-    void setModuleOrder (const Order& order);
-    static Order parseOrder (const juce::String& text);
-    static juce::String orderToString (const Order& order);
+    // Module chain (message thread). Adding or removing a module with look-ahead changes the
+    // reported latency; switching a module off or bypassing never does.
+    Chain getChain() const;
+    void setChain (const Chain& chain);
+    static Chain parseChain (const juce::String& text);
+    static juce::String chainToString (const Chain& chain);
+    static Chain defaultChain();
+    int getChainVersion() const noexcept { return chainEdits.load(); }
 
     // A/B comparison
     void selectAB (int slot);
@@ -74,57 +78,98 @@ public:
     };
     Meters& getMeters() noexcept { return meters; }
     dsp::LoudnessMeter& getLoudness() noexcept { return loudness; }
-    float popCompGainReduction() noexcept { return compressor.popGainReductionDb(); }
-    float popLimiterGainReduction() noexcept { return limiter.popGainReductionDb(); }
+    float popModuleMeter (int moduleIndex) noexcept;
+    dsp::ModuleDsp* getModuleDsp (int moduleIndex) noexcept;
 
-    dsp::EqModule::Settings readEqSettings() const noexcept;
+    InstanceHub::Slot* getHubSlot() noexcept { return hubSlot; }
+    juce::String getTrackName() const { return trackName; }
+
+    // Extra (non-parameter) module data kept in the saved state, e.g. a reference curve.
+    void setExtraState (const juce::String& key, const juce::String& value);
+    juce::String getExtraState (const juce::String& key) const;
+    std::function<void()> onExtraStateLoaded;
+
+    float readParam (const char* id) const noexcept;
 
 private:
     static constexpr const char* orderProperty = "moduleOrder";
     static constexpr const char* presetProperty = "presetName";
+    static constexpr int maxChain = 64;
 
-    struct ParamRefs
+    struct Slot
     {
-        std::atomic<float>* bypass = nullptr;
-        std::atomic<float>* inGain = nullptr;
-        std::atomic<float>* outGain = nullptr;
-        std::atomic<float>* phaseInvert = nullptr;
-        std::atomic<float>* mono = nullptr;
-        std::atomic<float>* eqOn = nullptr;
-        std::array<std::array<std::atomic<float>*, 4>, dsp::EqModule::numBands> eqBands {};
-        std::atomic<float>* compOn = nullptr;
-        std::atomic<float>* compThreshold = nullptr;
-        std::atomic<float>* compRatio = nullptr;
-        std::atomic<float>* compAttack = nullptr;
-        std::atomic<float>* compRelease = nullptr;
-        std::atomic<float>* compKnee = nullptr;
-        std::atomic<float>* compMakeup = nullptr;
-        std::atomic<float>* compMix = nullptr;
-        std::atomic<float>* limOn = nullptr;
-        std::atomic<float>* limInput = nullptr;
-        std::atomic<float>* limCeiling = nullptr;
-        std::atomic<float>* limRelease = nullptr;
+        std::unique_ptr<dsp::ModuleDsp> dsp;
+        std::atomic<float>* on = nullptr;
+        std::vector<std::atomic<float>*> refs;
+        std::vector<float> values;
+        int latency = 0;
+        float wet = 0.0f;
+        bool running = false;
+        bool inChain = false;
+        std::vector<std::vector<float>> dryDelay;
+        int dryPos = 0;
     };
 
-    static float peakOf (const juce::AudioBuffer<float>& buffer, int numChannels, int numSamples) noexcept;
+    struct ChainState
+    {
+        std::array<int, maxChain> ids {};
+        int count = 0;
+    };
+
+    void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override;
+    void valueTreeRedirected (juce::ValueTree&) override { syncChainFromState(); }
+
+    static float peakOf (const float* const* ch, int numChannels, int numSamples) noexcept;
     static void storeMax (std::atomic<float>& target, float value) noexcept;
-    void syncOrderFromState();
+    void syncChainFromState();
+    void adoptPendingChain() noexcept;
+    void runModule (Slot& slot, const dsp::ProcessContext& ctx, float* const* ch, int nch, int n) noexcept;
+    int latencyOf (const Chain& chain) const;
+    void updateLinkAnalysis (const float* const* ch, int nch, int n) noexcept;
 
     juce::UndoManager undoManager;
     juce::AudioProcessorValueTreeState apvts;
-    ParamRefs p;
     PresetManager presets;
 
-    dsp::EqModule eq;
-    dsp::Compressor compressor;
-    dsp::Limiter limiter;
+    std::atomic<float>* pBypass = nullptr;
+    std::atomic<float>* pInGain = nullptr;
+    std::atomic<float>* pOutGain = nullptr;
+    std::atomic<float>* pPhase = nullptr;
+    std::atomic<float>* pMono = nullptr;
+    std::atomic<float>* pRole = nullptr;
+
+    std::vector<Slot> slots;
+
+    // Chain hand-off: the message thread writes `pending` under the lock, the audio thread
+    // copies it with a try-lock when the version changes (never waits).
+    juce::SpinLock chainLock;
+    ChainState pending;
+    std::atomic<int> pendingVersion { 0 };
+    ChainState active;
+    int activeVersion = -1;
+    std::atomic<int> chainEdits { 0 };
+
     dsp::LoudnessMeter loudness;
-    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> bypassDelay { 1 << 16 };
+    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> bypassDelay { 1 << 18 };
+    juce::AudioBuffer<float> dryBuffer;
 
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> inGainSmooth, outGainSmooth;
     juce::SmoothedValue<float> phaseSmooth;
 
-    std::atomic<int> packedOrder { 0 };
+    double currentSampleRate = 44100.0;
+    float wetStep = 0.001f;
+    int preparedBlock = 0;
+    std::array<bool, 128> heldNotes {};
+    std::atomic<double> tailSeconds { 0.0 };
+
+    // Instance link: band analysis of this track for Unmask on other tracks.
+    InstanceHub::Slot* hubSlot = nullptr;
+    std::array<dsp::Biquad, 6> linkBands;
+    std::array<float, 6> linkEnv {};
+    std::array<float, 6> linkedVocal {};
+    float linkCoef = 0.0f;
+    juce::String trackName;
+
     std::array<juce::ValueTree, 2> abStates;
     int abActive = 0;
 

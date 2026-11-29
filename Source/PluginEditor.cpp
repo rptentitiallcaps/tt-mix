@@ -16,9 +16,6 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
       processor (p),
       bypass (p.getApvts(), ids::bypass, "BYPASS"),
       strip (p),
-      eqPanel (p),
-      compPanel (p),
-      limPanel (p),
       inGain (p.getApvts(), ids::inGain, "Input"),
       outGain (p.getApvts(), ids::outGain, "Output"),
       phase (p.getApvts(), ids::phaseInvert, utf8 ("\xc4\x90\xe1\xba\xa2O PHA")),
@@ -64,15 +61,21 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
 
     strip.onSelect = [this] (int m) { selectModule (m); };
     addAndMakeVisible (strip);
-    addChildComponent (eqPanel);
-    addChildComponent (compPanel);
-    addChildComponent (limPanel);
+    emptyHint.setText (utf8 ("Chuá»i Äang trá»ng. Báº¥m + Äá» thÃªm module."),
+                       juce::dontSendNotification);
+    emptyHint.setJustificationType (juce::Justification::centred);
+    emptyHint.setColour (juce::Label::textColourId, ui::colours::textDim);
+    emptyHint.setFont (ui::hudFont (14.0f));
+    addChildComponent (emptyHint);
 
     loudness.onReset = [this] { processor.getLoudness().requestReset(); };
     for (auto* c : std::initializer_list<juce::Component*> { &inMeter, &outMeter, &loudness, &inGain, &outGain, &phase, &mono })
         addAndMakeVisible (c);
 
-    selectModule (moduleEq);
+    {
+        const auto chain = p.getChain();
+        selectModule (chain.empty() ? -1 : chain.front());
+    }
     refreshPresetList();
     updateABButtons();
 
@@ -89,13 +92,25 @@ TTMixEditor::~TTMixEditor()
     setLookAndFeel (nullptr);
 }
 
-void TTMixEditor::selectModule (int moduleId)
+void TTMixEditor::selectModule (int moduleIndex)
 {
-    selectedModule = moduleId;
-    strip.select (moduleId);
-    eqPanel.setVisible (moduleId == moduleEq);
-    compPanel.setVisible (moduleId == moduleComp);
-    limPanel.setVisible (moduleId == moduleLimiter);
+    const auto chain = processor.getChain();
+    if (std::find (chain.begin(), chain.end(), moduleIndex) == chain.end())
+        moduleIndex = chain.empty() ? -1 : chain.front();
+
+    strip.select (moduleIndex);
+    emptyHint.setVisible (chain.empty());
+
+    if (moduleIndex == selectedModule && panel != nullptr)
+        return;
+
+    selectedModule = moduleIndex;
+    panel = ui::createPanel (processor, moduleIndex);
+    if (panel != nullptr)
+    {
+        addAndMakeVisible (*panel);
+        panel->setBounds (panelBounds());
+    }
 }
 
 void TTMixEditor::refreshPresetList()
@@ -130,8 +145,7 @@ void TTMixEditor::loadPresetAt (int index)
     if (! juce::isPositiveAndBelow (index, presetEntries.size()))
         return;
 
-    if (processor.getPresetManager().load (presetEntries[index]))
-        strip.refreshOrder();
+    processor.getPresetManager().load (presetEntries[index]);
 
     presetBox.setSelectedId (index + 1, juce::dontSendNotification);
 }
@@ -184,18 +198,15 @@ void TTMixEditor::timerCallback()
     auto& l = processor.getLoudness();
     loudness.setValues (l.getMomentaryLufs(), l.getShortTermLufs(), l.getIntegratedLufs(), l.getTruePeakDb());
 
-    if (eqPanel.isVisible())
-        eqPanel.refresh();
-    if (compPanel.isVisible())
-        compPanel.refresh();
-    else
-        processor.popCompGainReduction();
-    if (limPanel.isVisible())
-        limPanel.refresh();
-    else
-        processor.popLimiterGainReduction();
+    if (panel != nullptr)
+        panel->refresh();
 
-    strip.refreshOrder();
+    strip.refreshChain();
+    if (processor.getChainVersion() != shownChainVersion)
+    {
+        shownChainVersion = processor.getChainVersion();
+        selectModule (selectedModule);
+    }
 
     if (processor.getRole() != lastRole)
         refreshPresetList();
@@ -288,9 +299,17 @@ void TTMixEditor::resized()
 
     strip.setBounds (area.removeFromTop (stripHeight).reduced (0, 6));
 
-    const auto panelArea = area.reduced (18);
-    eqPanel.setBounds (panelArea);
-    compPanel.setBounds (panelArea);
-    limPanel.setBounds (panelArea);
+    if (panel != nullptr)
+        panel->setBounds (panelBounds());
+    emptyHint.setBounds (panelBounds());
+}
+
+juce::Rectangle<int> TTMixEditor::panelBounds() const
+{
+    auto area = getLocalBounds();
+    area.removeFromTop (headerHeight);
+    area.removeFromRight (sidebarWidth);
+    area.removeFromTop (stripHeight);
+    return area.reduced (18);
 }
 } // namespace ttmix

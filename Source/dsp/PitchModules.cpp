@@ -1,0 +1,466 @@
+// Pitch Correction, Formant Shift, Harmony, Note-tracking EQ.
+
+#include "Modules.h"
+#include "Pitch.h"
+
+namespace ttmix::dsp
+{
+namespace
+{
+// ---- Pitch correction ---------------------------------------------------------------
+
+class PitchCorrection final : public ModuleDsp
+{
+public:
+    enum { key, scale, mode, speed, humanize, midi, mix };
+
+    void prepare (double sr, int, int numChannels) override
+    {
+        sampleRate = sr;
+        channels = std::clamp (numChannels, 1, 2);
+        engine.prepare (sr, channels, 1);
+        mixS.setTime (sr, 20.0);
+        reset();
+    }
+    void reset() noexcept override
+    {
+        engine.reset();
+        correction = 0.0f;
+        average = -1.0f;
+        previous = -1.0f;
+        mixS.snap (-1.0f);
+    }
+    int getLatencySamples() const noexcept override { return engine.getLatencySamples(); }
+
+    void process (const float* v, const ProcessContext& ctx, float* const* ch, int nch, int n) noexcept override
+    {
+        if (mixS.cur < 0.0f)
+            mixS.snap (v[mix] / 100.0f);
+        mixS.set (v[mix] / 100.0f);
+        const int nc = std::min (nch, channels);
+        float maxCents = 0.0f;
+
+        for (int i = 0; i < n; ++i)
+        {
+            float frame[2] = { ch[0][i], nc > 1 ? ch[1][i] : ch[0][i] };
+            if (engine.push (frame))
+            {
+                updateCorrection (v, ctx);
+                engine.setVoice (0, std::pow (2.0f, correction / 12.0f), 1.0f);
+                maxCents = std::max (maxCents, std::abs (correction) * 100.0f);
+            }
+            const float m = mixS.next();
+            for (int c = 0; c < nc; ++c)
+                ch[c][i] = engine.readDry (c) + (engine.read (0, c) - engine.readDry (c)) * m;
+            if (nch > nc)
+                ch[1][i] = ch[0][i];
+        }
+        pushMeterMax (maxCents);
+    }
+
+private:
+    void updateCorrection (const float* v, const ProcessContext& ctx) noexcept
+    {
+        const auto& det = engine.detector();
+        const float hopSeconds = (float) det.getHop() / (float) sampleRate;
+
+        if (! det.isVoiced())
+        {
+            average = -1.0f;
+            previous = -1.0f;
+            return; // hold the last correction through consonants
+        }
+
+        const float pitch = hzToMidi (det.getHz());
+        const int k = choiceIndex (v[key], 12);
+        const int maskBits = scaleMask (choiceIndex (v[scale], 7));
+        const int m = choiceIndex (v[mode], 3); // 0 natural, 1 hard, 2 keep ornaments
+
+        if (average < 0.0f)
+            average = pitch;
+        const float avgCoef = 1.0f - std::exp (-hopSeconds / (0.12f + v[speed] * 0.001f));
+        average += avgCoef * (pitch - average);
+
+        // Pitch the correction is measured from: the note itself, or its slow average so
+        // ornaments, vibrato and slides around the note survive (useful for folk singing).
+        const float reference = m == 2 ? average : pitch;
+
+        int target = nearestScaleNote (reference, k, maskBits);
+        if (isOn (v[midi]) && ctx.heldNotes != nullptr)
+        {
+            float best = 1.0e9f;
+            for (int note = 0; note < 128; ++note)
+                if ((*ctx.heldNotes)[(size_t) note] && std::abs ((float) note - reference) < best)
+                {
+                    best = std::abs ((float) note - reference);
+                    target = note;
+                }
+        }
+
+        float wanted = (float) target - reference;
+
+        // Humanize: let fast pitch movement (slides, scoops) through untouched.
+        if (previous >= 0.0f)
+        {
+            const float movement = std::abs (pitch - previous) / hopSeconds; // semitones per second
+            wanted *= 1.0f - clampf (v[humanize] / 100.0f * movement / 30.0f, 0.0f, 1.0f);
+        }
+        previous = pitch;
+
+        const float ms = m == 1 ? 0.0f : v[speed];
+        const float coef = ms <= 0.5f ? 1.0f : 1.0f - std::exp (-hopSeconds * 1000.0f / ms);
+        correction += coef * (wanted - correction);
+        correction = clampf (correction, -6.0f, 6.0f);
+    }
+
+    double sampleRate = 44100.0;
+    int channels = 2;
+    PsolaEngine engine;
+    Smooth mixS;
+    float correction = 0.0f, average = -1.0f, previous = -1.0f;
+};
+
+// ---- Formant shift (pitch + formant, like a voice changer) --------------------------
+
+class FormantShift final : public ModuleDsp
+{
+public:
+    enum { pitch, formant, mix };
+
+    void prepare (double sr, int, int numChannels) override
+    {
+        channels = std::clamp (numChannels, 1, 2);
+        engine.prepare (sr, channels, 1);
+        mixS.setTime (sr, 20.0);
+        reset();
+    }
+    void reset() noexcept override
+    {
+        engine.reset();
+        mixS.snap (-1.0f);
+    }
+    int getLatencySamples() const noexcept override { return engine.getLatencySamples(); }
+
+    void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
+    {
+        if (mixS.cur < 0.0f)
+        {
+            mixS.snap (v[mix] / 100.0f);
+            engine.setVoice (0, std::pow (2.0f, v[pitch] / 12.0f), std::pow (2.0f, v[formant] / 12.0f));
+        }
+        mixS.set (v[mix] / 100.0f);
+        const int nc = std::min (nch, channels);
+
+        for (int i = 0; i < n; ++i)
+        {
+            float frame[2] = { ch[0][i], nc > 1 ? ch[1][i] : ch[0][i] };
+            if (engine.push (frame))
+                engine.setVoice (0, std::pow (2.0f, v[pitch] / 12.0f), std::pow (2.0f, v[formant] / 12.0f));
+            const float m = mixS.next();
+            for (int c = 0; c < nc; ++c)
+                ch[c][i] = engine.readDry (c) + (engine.read (0, c) - engine.readDry (c)) * m;
+            if (nch > nc)
+                ch[1][i] = ch[0][i];
+        }
+    }
+
+private:
+    int channels = 2;
+    PsolaEngine engine;
+    Smooth mixS;
+};
+
+// ---- Harmony (8 voices) -------------------------------------------------------------
+
+class Harmony final : public ModuleDsp
+{
+public:
+    enum { key, scale, mode, dry, wet, humanize, firstVoice };
+    enum { vOn, vInterval, vLevel, vPan, perVoice };
+    static constexpr int numVoices = 8;
+
+    void prepare (double sr, int, int) override
+    {
+        sampleRate = sr;
+        engine.prepare (sr, 1, numVoices);
+        for (auto& g : gains)
+            g.setTime (sr, 30.0);
+        for (auto& p : pans)
+            p.setTime (sr, 30.0);
+        dryS.setTime (sr, 20.0);
+        reset();
+    }
+    void reset() noexcept override
+    {
+        engine.reset();
+        for (auto& g : gains)
+            g.snap (0.0f);
+        for (auto& p : pans)
+            p.snap (0.0f);
+        drift.fill (0.0f);
+        dryS.snap (-1.0f);
+    }
+    int getLatencySamples() const noexcept override { return engine.getLatencySamples(); }
+
+    void process (const float* v, const ProcessContext& ctx, float* const* ch, int nch, int n) noexcept override
+    {
+        if (dryS.cur < 0.0f)
+            dryS.snap (v[dry] / 100.0f);
+        dryS.set (v[dry] / 100.0f);
+        const float wetGain = v[wet] / 100.0f;
+        const int m = choiceIndex (v[mode], 3);
+
+        // MIDI mode: voices take the held notes, lowest first.
+        std::array<int, numVoices> midiNotes {};
+        int held = 0;
+        if (m == 2 && ctx.heldNotes != nullptr)
+            for (int note = 0; note < 128 && held < numVoices; ++note)
+                if ((*ctx.heldNotes)[(size_t) note])
+                    midiNotes[(size_t) held++] = note;
+
+        std::array<bool, numVoices> active {};
+        for (int k = 0; k < numVoices; ++k)
+        {
+            const float* pv = v + firstVoice + k * perVoice;
+            active[(size_t) k] = isOn (pv[vOn]) && (m != 2 || k < held);
+            gains[(size_t) k].set (active[(size_t) k] ? dbToGain (pv[vLevel]) * wetGain : 0.0f);
+            pans[(size_t) k].set (pv[vPan] / 100.0f);
+        }
+
+        for (int i = 0; i < n; ++i)
+        {
+            const float mono = nch > 1 ? 0.5f * (ch[0][i] + ch[1][i]) : ch[0][i];
+            if (engine.push (&mono))
+                updateVoices (v, m, midiNotes, active);
+
+            const float d = engine.readDry (0) * dryS.next();
+            float l = 0.0f, r = 0.0f;
+            for (int k = 0; k < numVoices; ++k)
+            {
+                const float g = gains[(size_t) k].next();
+                const float p = pans[(size_t) k].next();
+                if (g <= 1.0e-5f)
+                    continue;
+                const float s = engine.read (k, 0) * g;
+                l += s * std::sqrt (0.5f * (1.0f - p));
+                r += s * std::sqrt (0.5f * (1.0f + p));
+            }
+
+            if (nch > 1)
+            {
+                ch[0][i] = d + l;
+                ch[1][i] = d + r;
+            }
+            else
+            {
+                ch[0][i] = d + 0.7071f * (l + r);
+            }
+        }
+    }
+
+private:
+    void updateVoices (const float* v, int m, const std::array<int, numVoices>& midiNotes,
+                       const std::array<bool, numVoices>& active) noexcept
+    {
+        const auto& det = engine.detector();
+        const float pitch = det.isVoiced() ? hzToMidi (det.getHz()) : -1.0f;
+        const int k = choiceIndex (v[key], 12);
+        const int maskBits = scaleMask (choiceIndex (v[scale], 7));
+        const float driftAmount = v[humanize] / 100.0f * 0.12f; // up to 12 cents
+
+        for (int vi = 0; vi < numVoices; ++vi)
+        {
+            if (! active[(size_t) vi])
+            {
+                engine.setVoice (vi, 1.0f, 1.0f, 0.0f);
+                continue;
+            }
+            const float* pv = v + firstVoice + vi * perVoice;
+            const int interval = (int) std::lround (pv[vInterval]);
+
+            float semis = (float) interval;
+            if (pitch > 0.0f)
+            {
+                if (m == 0)
+                {
+                    const int root = nearestScaleNote (pitch, k, maskBits);
+                    semis = (float) (shiftByScaleDegrees (root, interval, k, maskBits) - root);
+                }
+                else if (m == 2)
+                {
+                    semis = (float) midiNotes[(size_t) vi] - pitch;
+                }
+            }
+            else if (m == 2)
+            {
+                semis = 0.0f;
+            }
+
+            // Each voice wanders a little on its own, like separate singers.
+            drift[(size_t) vi] = clampf (drift[(size_t) vi] * 0.995f + noise.next() * 0.01f, -1.0f, 1.0f);
+            semis += drift[(size_t) vi] * driftAmount;
+
+            engine.setVoice (vi, std::pow (2.0f, semis / 12.0f), 1.0f, 0.3f);
+        }
+    }
+
+    double sampleRate = 44100.0;
+    PsolaEngine engine;
+    std::array<Smooth, numVoices> gains, pans;
+    std::array<float, numVoices> drift {};
+    Smooth dryS;
+    Noise noise;
+};
+
+// ---- Note-tracking EQ ---------------------------------------------------------------
+
+class TrackingEq final : public ModuleDsp
+{
+public:
+    enum { harmonic, gain, q, glide };
+
+    void prepare (double sr, int, int) override
+    {
+        sampleRate = sr;
+        detector.prepare (sr);
+        gainS.setTime (sr, 30.0);
+        reset();
+    }
+    void reset() noexcept override
+    {
+        detector.reset();
+        for (auto& f : filters)
+            f.reset();
+        freq = -1.0f;
+        gainS.snap (0.0f);
+    }
+    void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
+    {
+        const float glideCoef = onePoleCoef (sampleRate, v[glide]);
+        const int nc = std::min (nch, 2);
+        for (int start = 0; start < n; start += 32)
+        {
+            const int end = std::min (n, start + 32);
+            for (int i = start; i < end; ++i)
+            {
+                const float mono = nc > 1 ? 0.5f * (ch[0][i] + ch[1][i]) : ch[0][i];
+                if (detector.push (mono) && detector.isVoiced())
+                {
+                    const float target = clampf (detector.getHz() * std::round (v[harmonic]), 20.0f, (float) sampleRate * 0.45f);
+                    if (freq < 0.0f)
+                        freq = target;
+                    tracked = target;
+                }
+            }
+            if (freq < 0.0f)
+                continue; // nothing tracked yet: flat
+            freq += (1.0f - std::pow (1.0f - glideCoef, (float) (end - start))) * (tracked - freq);
+            gainS.set (v[gain]);
+            const auto c = BiquadCoeffs::peak (sampleRate, freq, std::max (0.3f, v[q]), gainS.advance (end - start));
+            for (int k = 0; k < nc; ++k)
+            {
+                filters[(size_t) k].set (c);
+                for (int i = start; i < end; ++i)
+                    ch[k][i] = filters[(size_t) k].process (ch[k][i]);
+            }
+        }
+    }
+
+private:
+    double sampleRate = 44100.0;
+    PitchDetector detector;
+    std::array<Biquad, 2> filters;
+    float freq = -1.0f, tracked = 100.0f;
+    Smooth gainS;
+};
+
+std::vector<ParamSpec> harmonyParams()
+{
+    static const char* ids[8][4] = {
+        { "harm_v1_on", "harm_v1_interval", "harm_v1_level", "harm_v1_pan" },
+        { "harm_v2_on", "harm_v2_interval", "harm_v2_level", "harm_v2_pan" },
+        { "harm_v3_on", "harm_v3_interval", "harm_v3_level", "harm_v3_pan" },
+        { "harm_v4_on", "harm_v4_interval", "harm_v4_level", "harm_v4_pan" },
+        { "harm_v5_on", "harm_v5_interval", "harm_v5_level", "harm_v5_pan" },
+        { "harm_v6_on", "harm_v6_interval", "harm_v6_level", "harm_v6_pan" },
+        { "harm_v7_on", "harm_v7_interval", "harm_v7_level", "harm_v7_pan" },
+        { "harm_v8_on", "harm_v8_interval", "harm_v8_level", "harm_v8_pan" },
+    };
+    static const char* names[8][4] = {
+        { "Harmony V1 On", "Harmony V1 Interval", "Harmony V1 Level", "Harmony V1 Pan" },
+        { "Harmony V2 On", "Harmony V2 Interval", "Harmony V2 Level", "Harmony V2 Pan" },
+        { "Harmony V3 On", "Harmony V3 Interval", "Harmony V3 Level", "Harmony V3 Pan" },
+        { "Harmony V4 On", "Harmony V4 Interval", "Harmony V4 Level", "Harmony V4 Pan" },
+        { "Harmony V5 On", "Harmony V5 Interval", "Harmony V5 Level", "Harmony V5 Pan" },
+        { "Harmony V6 On", "Harmony V6 Interval", "Harmony V6 Level", "Harmony V6 Pan" },
+        { "Harmony V7 On", "Harmony V7 Interval", "Harmony V7 Level", "Harmony V7 Pan" },
+        { "Harmony V8 On", "Harmony V8 Interval", "Harmony V8 Level", "Harmony V8 Pan" },
+    };
+    static const char* groups[8] = { "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8" };
+    // Default stack: 3rd up, 5th up, 4th down, octave down on; the rest ready to switch on.
+    static constexpr float intervals[8] = { 2, 4, -3, -7, 7, -2, 5, -5 };
+    static constexpr float pans[8] = { -40, 40, -70, 70, 0, -25, 25, 0 };
+
+    std::vector<ParamSpec> p {
+        P::choice ("harm_key", "Harmony Key", "Key", keyChoices, 0).inGroup ("GLOBAL"),
+        P::choice ("harm_scale", "Harmony Scale", "Scale", scaleChoices, 1).inGroup ("GLOBAL"),
+        P::choice ("harm_mode", "Harmony Mode", "Mode", "Scale|Semitones|MIDI", 0).inGroup ("GLOBAL"),
+        P::pct ("harm_dry", "Harmony Dry", "Dry", 0.0f, 100.0f, 100.0f).inGroup ("GLOBAL"),
+        P::pct ("harm_wet", "Harmony Wet", "Wet", 0.0f, 100.0f, 70.0f).inGroup ("GLOBAL"),
+        P::pct ("harm_humanize", "Harmony Humanize", "Humanize", 0.0f, 100.0f, 30.0f).inGroup ("GLOBAL"),
+    };
+    for (int k = 0; k < 8; ++k)
+    {
+        p.push_back (P::toggle (ids[k][0], names[k][0], "On", k < 4).inGroup (groups[k]));
+        p.push_back (P::integer (ids[k][1], names[k][1], "Interval", -24.0f, 24.0f, intervals[k]).inGroup (groups[k]));
+        p.push_back (P::db (ids[k][2], names[k][2], "Level", -36.0f, 6.0f, -6.0f).inGroup (groups[k]));
+        p.push_back (P::pct (ids[k][3], names[k][3], "Pan", -100.0f, 100.0f, pans[k]).inGroup (groups[k]));
+    }
+    return p;
+}
+} // namespace
+
+ModuleInfo makeTuneInfo()
+{
+    return { "tune", "Pitch Correction", "Tune", "Ch\xe1\xbb\x89nh cao \xc4\x91\xe1\xbb\x99: Natural t\xe1\xbb\xb1 nhi\xc3\xaan, Hard ki\xe1\xbb\x83u Auto-Tune, Ornament gi\xe1\xbb\xaf lu\xe1\xbb\xb3" "n l\xc3\xa1y. C\xc3\xb3 ng\xc5\xa9 cung, nh\xe1\xba\xadn n\xe1\xbb\x91t MIDI", Category::Pitch, "tune_on", true,
+             {
+                 P::choice ("tune_key", "Tune Key", "Key", keyChoices, 0),
+                 P::choice ("tune_scale", "Tune Scale", "Scale", scaleChoices, 0),
+                 P::choice ("tune_mode", "Tune Mode", "Mode", "Natural|Hard|Ornament", 0),
+                 P::ms ("tune_speed", "Tune Speed", "Speed", 0.0f, 400.0f, 40.0f, 60.0f),
+                 P::pct ("tune_humanize", "Tune Humanize", "Humanize", 0.0f, 100.0f, 20.0f),
+                 P::toggle ("tune_midi", "Tune MIDI", "MIDI", false),
+                 P::pct ("tune_mix", "Tune Mix", "Mix", 0.0f, 100.0f, 100.0f),
+             },
+             [] { return std::make_unique<PitchCorrection>(); }, MeterKind::Cents };
+}
+
+ModuleInfo makeFormantInfo()
+{
+    return { "formant", "Formant Shift", "Formant", "\xc4\x90\xe1\xbb\x95i cao \xc4\x91\xe1\xbb\x99 v\xc3\xa0 formant ri\xc3\xaang: Formant \xc3\xa2m cho gi\xe1\xbb\x8dng d\xc3\xa0y, t\xe1\xbb\x91i; d\xc6\xb0\xc6\xa1ng cho gi\xe1\xbb\x8dng m\xe1\xbb\x8fng", Category::Pitch, "formant_on", true,
+             {
+                 P::semis ("formant_pitch", "Formant Pitch", "Pitch", -12.0f, 12.0f, 0.0f),
+                 P::semis ("formant_formant", "Formant Formant", "Formant", -12.0f, 12.0f, -3.0f),
+                 P::pct ("formant_mix", "Formant Mix", "Mix", 0.0f, 100.0f, 100.0f),
+             },
+             [] { return std::make_unique<FormantShift>(); }, MeterKind::None };
+}
+
+ModuleInfo makeHarmonyInfo()
+{
+    return { "harmony", "Harmony", "Harmony", "B\xc3\xa8 8 gi\xe1\xbb\x8dng (m\xe1\xba\xb7" "c \xc4\x91\xe1\xbb\x8bnh 4): theo gi\xe1\xbb\x8dng \xc4\x91i\xe1\xbb\x87u, b\xc3\xa1n cung c\xe1\xbb\x91 \xc4\x91\xe1\xbb\x8bnh ho\xe1\xba\xb7" "c theo n\xe1\xbb\x91t MIDI. Interval = s\xe1\xbb\x91 b\xe1\xba\xad" "c trong \xc4\x91i\xe1\xbb\x87u", Category::Pitch, "harmony_on", true,
+             harmonyParams(), [] { return std::make_unique<Harmony>(); }, MeterKind::None };
+}
+
+ModuleInfo makeTrackEqInfo()
+{
+    return { "trackeq", "Tracking EQ", "TrackEQ", "EQ b\xc3\xa1m n\xe1\xbb\x91t: b\xc4\x83ng peak t\xe1\xbb\xb1 \xc4\x91i theo cao \xc4\x91\xe1\xbb\x99 (h\xc3\xa0i 1 = n\xe1\xbb\x91t g\xe1\xbb\x91" "c, h\xe1\xbb\xa3p 808 v\xc3\xa0 bass)", Category::Tone, "trackeq_on", true,
+             {
+                 P::integer ("trackeq_harmonic", "TrackEQ Harmonic", "Harmonic", 1.0f, 8.0f, 1.0f),
+                 P::db ("trackeq_gain", "TrackEQ Gain", "Gain", -18.0f, 18.0f, 4.0f),
+                 P::make ("trackeq_q", "TrackEQ Q", "Q", 0.5f, 20.0f, 4.0f, Unit::Q).skew (4.0f),
+                 P::ms ("trackeq_glide", "TrackEQ Glide", "Glide", 1.0f, 200.0f, 30.0f, 30.0f),
+             },
+             [] { return std::make_unique<TrackingEq>(); }, MeterKind::None };
+}
+} // namespace ttmix::dsp

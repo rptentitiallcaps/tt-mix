@@ -1,46 +1,60 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "dsp/DspUtil.h"
 
 namespace ttmix
 {
+namespace
+{
+constexpr double wetFadeMs = 12.0;
+constexpr float linkFloorDb = -100.0f;
+} // namespace
+
 TTMixProcessor::TTMixProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput ("Input", juce::AudioChannelSet::stereo(), true)
-                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
+                          .withInput ("Sidechain", juce::AudioChannelSet::stereo(), false)),
       apvts (*this, &undoManager, "TTMixState", createParameterLayout()),
       presets (*this)
 {
-    p.bypass = apvts.getRawParameterValue (ids::bypass);
-    p.inGain = apvts.getRawParameterValue (ids::inGain);
-    p.outGain = apvts.getRawParameterValue (ids::outGain);
-    p.phaseInvert = apvts.getRawParameterValue (ids::phaseInvert);
-    p.mono = apvts.getRawParameterValue (ids::mono);
-    p.eqOn = apvts.getRawParameterValue (ids::eqOn);
+    pBypass = apvts.getRawParameterValue (ids::bypass);
+    pInGain = apvts.getRawParameterValue (ids::inGain);
+    pOutGain = apvts.getRawParameterValue (ids::outGain);
+    pPhase = apvts.getRawParameterValue (ids::phaseInvert);
+    pMono = apvts.getRawParameterValue (ids::mono);
+    pRole = apvts.getRawParameterValue (ids::role);
 
-    for (int b = 0; b < dsp::EqModule::numBands; ++b)
+    const auto& infos = modules();
+    slots.resize (infos.size());
+    for (size_t m = 0; m < infos.size(); ++m)
     {
-        auto& band = p.eqBands[(size_t) b];
-        band[0] = apvts.getRawParameterValue (ids::eqBand (b, "on"));
-        band[1] = apvts.getRawParameterValue (ids::eqBand (b, "freq"));
-        band[2] = apvts.getRawParameterValue (ids::eqBand (b, "gain"));
-        band[3] = apvts.getRawParameterValue (ids::eqBand (b, "q"));
+        auto& slot = slots[m];
+        slot.dsp = infos[m].create();
+        slot.on = apvts.getRawParameterValue (infos[m].onId);
+        for (const auto& spec : infos[m].params)
+            slot.refs.push_back (apvts.getRawParameterValue (spec.id));
+        slot.values.resize (slot.refs.size(), 0.0f);
+        jassert (slot.on != nullptr);
     }
 
-    p.compOn = apvts.getRawParameterValue (ids::compOn);
-    p.compThreshold = apvts.getRawParameterValue (ids::compThreshold);
-    p.compRatio = apvts.getRawParameterValue (ids::compRatio);
-    p.compAttack = apvts.getRawParameterValue (ids::compAttack);
-    p.compRelease = apvts.getRawParameterValue (ids::compRelease);
-    p.compKnee = apvts.getRawParameterValue (ids::compKnee);
-    p.compMakeup = apvts.getRawParameterValue (ids::compMakeup);
-    p.compMix = apvts.getRawParameterValue (ids::compMix);
-    p.limOn = apvts.getRawParameterValue (ids::limOn);
-    p.limInput = apvts.getRawParameterValue (ids::limInput);
-    p.limCeiling = apvts.getRawParameterValue (ids::limCeiling);
-    p.limRelease = apvts.getRawParameterValue (ids::limRelease);
+    hubSlot = InstanceHub::get().acquire();
 
-    apvts.state.setProperty (orderProperty, orderToString ({ moduleEq, moduleComp, moduleLimiter }), nullptr);
-    syncOrderFromState();
+    apvts.state.setProperty (orderProperty, chainToString (defaultChain()), nullptr);
+    syncChainFromState();
+    apvts.state.addListener (this);
+}
+
+void TTMixProcessor::valueTreePropertyChanged (juce::ValueTree& tree, const juce::Identifier& property)
+{
+    if (tree == apvts.state && property.toString() == orderProperty)
+        syncChainFromState();
+}
+
+TTMixProcessor::~TTMixProcessor()
+{
+    apvts.state.removeListener (this);
+    InstanceHub::get().release (hubSlot);
 }
 
 bool TTMixProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -48,49 +62,74 @@ bool TTMixProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
     const auto out = layouts.getMainOutputChannelSet();
     if (out != juce::AudioChannelSet::mono() && out != juce::AudioChannelSet::stereo())
         return false;
-    return layouts.getMainInputChannelSet() == out;
+    if (layouts.getMainInputChannelSet() != out)
+        return false;
+
+    if (layouts.inputBuses.size() > 1)
+    {
+        const auto sc = layouts.getChannelSet (true, 1);
+        if (! sc.isDisabled() && sc != juce::AudioChannelSet::mono() && sc != juce::AudioChannelSet::stereo())
+            return false;
+    }
+    return true;
 }
 
 void TTMixProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-    const int channels = juce::jmax (1, getTotalNumOutputChannels());
+    currentSampleRate = sampleRate;
+    preparedBlock = juce::jmax (1, samplesPerBlock);
+    const int channels = juce::jlimit (1, 2, getMainBusNumOutputChannels());
 
-    eq.prepare (sampleRate);
-    compressor.prepare (sampleRate);
-    limiter.prepare (sampleRate, juce::jmin (channels, 2));
-    loudness.prepare (sampleRate, samplesPerBlock, juce::jmin (channels, 2));
+    int maxLatency = 0;
+    for (auto& slot : slots)
+    {
+        slot.dsp->prepare (sampleRate, preparedBlock, channels);
+        slot.latency = juce::jmax (0, slot.dsp->getLatencySamples());
+        maxLatency += slot.latency;
+        slot.dryDelay.assign (2, std::vector<float> ((size_t) juce::jmax (1, slot.latency), 0.0f));
+        slot.dryPos = 0;
+        slot.wet = slot.on->load() > 0.5f ? 1.0f : 0.0f;
+        slot.running = false;
+    }
 
-    const int latency = limiter.getLatencySamples();
-    bypassDelay.prepare ({ sampleRate, (juce::uint32) juce::jmax (1, samplesPerBlock), (juce::uint32) channels });
-    bypassDelay.setMaximumDelayInSamples (juce::jmax (1, latency));
-    bypassDelay.setDelay ((float) latency);
+    loudness.prepare (sampleRate, preparedBlock, channels);
+    dryBuffer.setSize (2, preparedBlock, false, true, true);
+
+    bypassDelay.prepare ({ sampleRate, (juce::uint32) preparedBlock, 2 });
+    bypassDelay.setMaximumDelayInSamples (juce::jmax (1, maxLatency));
     bypassDelay.reset();
-    setLatencySamples (latency);
+
+    wetStep = (float) (1.0 / (wetFadeMs * 0.001 * sampleRate));
 
     inGainSmooth.reset (sampleRate, 0.02);
     outGainSmooth.reset (sampleRate, 0.02);
     phaseSmooth.reset (sampleRate, 0.01);
-    inGainSmooth.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (p.inGain->load()));
-    outGainSmooth.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (p.outGain->load()));
-    phaseSmooth.setCurrentAndTargetValue (p.phaseInvert->load() > 0.5f ? -1.0f : 1.0f);
-}
+    inGainSmooth.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (pInGain->load()));
+    outGainSmooth.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (pOutGain->load()));
+    phaseSmooth.setCurrentAndTargetValue (pPhase->load() > 0.5f ? -1.0f : 1.0f);
 
-dsp::EqModule::Settings TTMixProcessor::readEqSettings() const noexcept
-{
-    dsp::EqModule::Settings s {};
-    for (size_t b = 0; b < (size_t) dsp::EqModule::numBands; ++b)
+    for (size_t b = 0; b < linkBands.size(); ++b)
     {
-        const auto& band = p.eqBands[b];
-        s[b] = { band[0]->load() > 0.5f, band[1]->load(), band[2]->load(), band[3]->load() };
+        // Band-pass (constant 0 dB peak gain), RBJ.
+        const double w = 2.0 * dsp::BiquadCoeffs::pi * InstanceHub::bandCentres[b] / sampleRate;
+        const double alpha = std::sin (w) / (2.0 * 1.2);
+        linkBands[b].set (dsp::BiquadCoeffs::normalise (alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * std::cos (w), 1.0 - alpha));
+        linkBands[b].reset();
+        linkEnv[b] = 0.0f;
     }
-    return s;
+    linkCoef = dsp::onePoleCoef (sampleRate, 120.0);
+
+    activeVersion = -1; // re-adopt the chain so latency and bypass delay match
+    adoptPendingChain();
+    setLatencySamples (latencyOf (getChain()));
 }
 
-float TTMixProcessor::peakOf (const juce::AudioBuffer<float>& buffer, int numChannels, int numSamples) noexcept
+float TTMixProcessor::peakOf (const float* const* ch, int numChannels, int numSamples) noexcept
 {
     float peak = 0.0f;
-    for (int ch = 0; ch < numChannels; ++ch)
-        peak = juce::jmax (peak, buffer.getMagnitude (ch, 0, numSamples));
+    for (int c = 0; c < numChannels; ++c)
+        for (int i = 0; i < numSamples; ++i)
+            peak = juce::jmax (peak, std::abs (ch[c][i]));
     return peak;
 }
 
@@ -100,35 +139,245 @@ void TTMixProcessor::storeMax (std::atomic<float>& target, float value) noexcept
     while (value > prev && ! target.compare_exchange_weak (prev, value)) {}
 }
 
-void TTMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+void TTMixProcessor::adoptPendingChain() noexcept
 {
-    juce::ScopedNoDenormals noDenormals;
-
-    const int numSamples = buffer.getNumSamples();
-    for (int ch = getTotalNumInputChannels(); ch < getTotalNumOutputChannels(); ++ch)
-        buffer.clear (ch, 0, numSamples);
-
-    const int numChannels = juce::jmin (buffer.getNumChannels(), 2);
-    if (numChannels == 0 || numSamples == 0)
+    const int version = pendingVersion.load();
+    if (version == activeVersion)
         return;
 
-    float* const* channels = buffer.getArrayOfWritePointers();
+    const juce::SpinLock::ScopedTryLockType tryLock (chainLock);
+    if (! tryLock.isLocked())
+        return; // keep the current chain for this block
 
-    if (p.bypass->load() > 0.5f)
+    std::array<bool, maxChain> wasIn {};
+    for (size_t m = 0; m < slots.size() && m < (size_t) maxChain; ++m)
+        wasIn[m] = slots[m].inChain;
+
+    active = pending;
+    activeVersion = version;
+
+    int latency = 0;
+    for (auto& s : slots)
+        s.inChain = false;
+    for (int i = 0; i < active.count; ++i)
     {
-        // Keep the latency identical while bypassed so the DAW's compensation stays valid.
-        juce::dsp::AudioBlock<float> block (buffer);
-        bypassDelay.process (juce::dsp::ProcessContextReplacing<float> (block));
-        storeMax (meters.inPeak, peakOf (buffer, numChannels, numSamples));
-        storeMax (meters.outPeak, peakOf (buffer, numChannels, numSamples));
-        loudness.process (buffer.getArrayOfReadPointers(), numChannels, numSamples);
+        auto& s = slots[(size_t) active.ids[(size_t) i]];
+        s.inChain = true;
+        latency += s.latency;
+    }
+
+    for (size_t m = 0; m < slots.size(); ++m)
+    {
+        auto& s = slots[m];
+        if (s.inChain && ! wasIn[m])
+        {
+            // Newly added: start clean and fade in.
+            s.dsp->reset();
+            for (auto& d : s.dryDelay)
+                std::fill (d.begin(), d.end(), 0.0f);
+            s.wet = 0.0f;
+            s.running = s.latency > 0;
+        }
+    }
+
+    bypassDelay.setDelay ((float) latency);
+}
+
+void TTMixProcessor::runModule (Slot& slot, const dsp::ProcessContext& ctx, float* const* ch, int nch, int n) noexcept
+{
+    const bool on = slot.on->load() > 0.5f;
+    const float target = on ? 1.0f : 0.0f;
+    const bool hasLatency = slot.latency > 0;
+
+    if (! hasLatency && ! on && slot.wet <= 0.0f)
+    {
+        slot.running = false;
+        return; // off and faded out: skip entirely
+    }
+
+    if (! hasLatency && ! slot.running)
+    {
+        slot.dsp->reset();
+        slot.running = true;
+    }
+
+    for (size_t i = 0; i < slot.refs.size(); ++i)
+        slot.values[i] = slot.refs[i]->load();
+
+    const bool steady = juce::exactlyEqual (slot.wet, target);
+    const bool needDry = hasLatency || ! steady || ! on;
+
+    if (needDry)
+    {
+        for (int c = 0; c < nch; ++c)
+        {
+            auto* d = dryBuffer.getWritePointer (c);
+            if (hasLatency)
+            {
+                // Delay the dry copy by the module's latency so a cross-fade stays aligned.
+                auto& line = slot.dryDelay[(size_t) c];
+                int pos = slot.dryPos;
+                const int len = (int) line.size();
+                for (int i = 0; i < n; ++i)
+                {
+                    d[i] = line[(size_t) pos];
+                    line[(size_t) pos] = ch[c][i];
+                    if (++pos == len)
+                        pos = 0;
+                }
+            }
+            else
+            {
+                std::copy (ch[c], ch[c] + n, d);
+            }
+        }
+        if (hasLatency)
+            slot.dryPos = (slot.dryPos + n) % (int) slot.dryDelay[0].size();
+    }
+
+    slot.dsp->process (slot.values.data(), ctx, ch, nch, n);
+
+    if (! needDry)
+        return;
+
+    if (steady && ! on)
+    {
+        for (int c = 0; c < nch; ++c)
+            std::copy (dryBuffer.getReadPointer (c), dryBuffer.getReadPointer (c) + n, ch[c]);
         return;
     }
 
+    if (steady)
+        return;
+
+    float w = slot.wet;
+    for (int i = 0; i < n; ++i)
+    {
+        w = target > w ? juce::jmin (target, w + wetStep) : juce::jmax (target, w - wetStep);
+        for (int c = 0; c < nch; ++c)
+        {
+            const float dry = dryBuffer.getSample (c, i);
+            ch[c][i] = dry + (ch[c][i] - dry) * w;
+        }
+    }
+    slot.wet = w;
+}
+
+void TTMixProcessor::updateLinkAnalysis (const float* const* ch, int nch, int n) noexcept
+{
+    if (hubSlot == nullptr)
+        return;
+
+    const int role = juce::roundToInt (pRole->load());
+    hubSlot->role.store (role);
+    hubSlot->heartbeat.fetch_add (1);
+
+    if (role == (int) Role::Vocal)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const float x = nch > 1 ? 0.5f * (ch[0][i] + ch[1][i]) : ch[0][i];
+            for (size_t b = 0; b < linkBands.size(); ++b)
+            {
+                const float y = linkBands[b].process (x);
+                linkEnv[b] += linkCoef * (y * y - linkEnv[b]);
+            }
+        }
+        for (size_t b = 0; b < linkBands.size(); ++b)
+            hubSlot->bands[b].store (10.0f * std::log10 (linkEnv[b] + 1.0e-12f) + 3.0f);
+    }
+}
+
+void TTMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals noDenormals;
+
+    auto mainIn = getBusBuffer (buffer, true, 0);
+    auto main = getBusBuffer (buffer, false, 0);
+    const int numSamples = buffer.getNumSamples();
+    const int numChannels = juce::jmin (main.getNumChannels(), 2);
+    if (numChannels == 0 || numSamples == 0)
+        return;
+
+    for (int ch = mainIn.getNumChannels(); ch < main.getNumChannels(); ++ch)
+        main.clear (ch, 0, numSamples);
+
+    for (const auto meta : midi)
+    {
+        const auto msg = meta.getMessage();
+        if (msg.isNoteOn())
+            heldNotes[(size_t) msg.getNoteNumber()] = true;
+        else if (msg.isNoteOff())
+            heldNotes[(size_t) msg.getNoteNumber()] = false;
+        else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+            heldNotes.fill (false);
+    }
+
+    adoptPendingChain();
+
+    float* const* channels = main.getArrayOfWritePointers();
+
+    if (pBypass->load() > 0.5f)
+    {
+        // Keep the latency identical while bypassed so the DAW's compensation stays valid.
+        juce::dsp::AudioBlock<float> block (main);
+        auto sub = block.getSubsetChannelBlock (0, (size_t) numChannels);
+        bypassDelay.process (juce::dsp::ProcessContextReplacing<float> (sub));
+        const float peak = peakOf (channels, numChannels, numSamples);
+        storeMax (meters.inPeak, peak);
+        storeMax (meters.outPeak, peak);
+        loudness.process (main.getArrayOfReadPointers(), numChannels, numSamples);
+        updateLinkAnalysis (channels, numChannels, numSamples);
+        return;
+    }
+
+    // Host context for tempo-synced and sidechain modules.
+    dsp::ProcessContext ctx;
+    if (auto* head = getPlayHead())
+    {
+        if (auto pos = head->getPosition())
+        {
+            if (auto bpm = pos->getBpm())
+                ctx.bpm = *bpm;
+            if (auto ppq = pos->getPpqPosition())
+            {
+                ctx.ppqAtStart = *ppq;
+                ctx.hasPosition = true;
+            }
+            ctx.playing = pos->getIsPlaying();
+        }
+    }
+
+    if (getBusCount (true) > 1 && getBus (true, 1)->isEnabled())
+    {
+        auto sc = getBusBuffer (buffer, true, 1);
+        if (sc.getNumChannels() > 0)
+        {
+            ctx.sidechain = sc.getArrayOfReadPointers();
+            ctx.sidechainChannels = juce::jmin (2, sc.getNumChannels());
+        }
+    }
+    ctx.heldNotes = &heldNotes;
+
+    // Linked vocal tracks (loudest band level across every Vocal instance except this one).
+    linkedVocal.fill (linkFloorDb);
+    {
+        auto& hub = InstanceHub::get();
+        for (int i = 0; i < InstanceHub::maxSlots; ++i)
+        {
+            auto& s = hub.at (i);
+            if (&s == hubSlot || ! s.used.load() || s.role.load() != (int) Role::Vocal)
+                continue;
+            for (size_t b = 0; b < linkedVocal.size(); ++b)
+                linkedVocal[b] = juce::jmax (linkedVocal[b], s.bands[b].load());
+        }
+    }
+    ctx.linkedVocalBands = &linkedVocal;
+
     // Input stage: gain, polarity, mono.
-    inGainSmooth.setTargetValue (juce::Decibels::decibelsToGain (p.inGain->load()));
-    phaseSmooth.setTargetValue (p.phaseInvert->load() > 0.5f ? -1.0f : 1.0f);
-    const bool mono = p.mono->load() > 0.5f && numChannels == 2;
+    inGainSmooth.setTargetValue (juce::Decibels::decibelsToGain (pInGain->load()));
+    phaseSmooth.setTargetValue (pPhase->load() > 0.5f ? -1.0f : 1.0f);
+    const bool mono = pMono->load() > 0.5f && numChannels == 2;
 
     for (int i = 0; i < numSamples; ++i)
     {
@@ -146,42 +395,26 @@ void TTMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         }
     }
 
-    storeMax (meters.inPeak, peakOf (buffer, numChannels, numSamples));
+    storeMax (meters.inPeak, peakOf (channels, numChannels, numSamples));
 
-    // Module chain in the user's order.
-    const int packed = packedOrder.load();
-    for (int slot = 0; slot < numModules; ++slot)
+    // Module chain in the user's order. Blocks larger than prepared are split.
+    for (int start = 0; start < numSamples; start += preparedBlock)
     {
-        const int module = (packed >> (slot * 4)) & 0xf;
-
-        if (module == moduleEq)
+        const int n = juce::jmin (preparedBlock, numSamples - start);
+        float* sub[2] = { channels[0] + start, numChannels > 1 ? channels[1] + start : nullptr };
+        auto subCtx = ctx;
+        if (start > 0)
         {
-            if (p.eqOn->load() > 0.5f)
-            {
-                eq.setTarget (readEqSettings());
-                eq.process (channels, numChannels, numSamples);
-            }
+            subCtx.ppqAtStart += (double) start / currentSampleRate * ctx.bpm / 60.0;
+            if (ctx.sidechain != nullptr)
+                subCtx.sidechain = nullptr; // sidechain pointers are block-relative; rare case
         }
-        else if (module == moduleComp)
-        {
-            if (p.compOn->load() > 0.5f)
-            {
-                compressor.setParams ({ p.compThreshold->load(), p.compRatio->load(), p.compAttack->load(),
-                                        p.compRelease->load(), p.compKnee->load(), p.compMakeup->load(),
-                                        p.compMix->load() / 100.0f });
-                compressor.process (channels, numChannels, numSamples);
-            }
-        }
-        else if (module == moduleLimiter)
-        {
-            // Always processed: when off it is a plain delay, so latency never changes.
-            limiter.setParams ({ p.limOn->load() > 0.5f, p.limInput->load(), p.limCeiling->load(), p.limRelease->load() });
-            limiter.process (channels, numChannels, numSamples);
-        }
+        for (int i = 0; i < active.count; ++i)
+            runModule (slots[(size_t) active.ids[(size_t) i]], subCtx, sub, numChannels, n);
     }
 
     // Output stage.
-    outGainSmooth.setTargetValue (juce::Decibels::decibelsToGain (p.outGain->load()));
+    outGainSmooth.setTargetValue (juce::Decibels::decibelsToGain (pOutGain->load()));
     for (int i = 0; i < numSamples; ++i)
     {
         const float g = outGainSmooth.getNextValue();
@@ -189,8 +422,25 @@ void TTMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
             channels[ch][i] *= g;
     }
 
-    storeMax (meters.outPeak, peakOf (buffer, numChannels, numSamples));
-    loudness.process (buffer.getArrayOfReadPointers(), numChannels, numSamples);
+    // Guard the host against a module going unstable.
+    for (int ch = 0; ch < numChannels; ++ch)
+        for (int i = 0; i < numSamples; ++i)
+            if (! std::isfinite (channels[ch][i]))
+                channels[ch][i] = 0.0f;
+
+    const float outPeak = peakOf (channels, numChannels, numSamples);
+    storeMax (meters.outPeak, outPeak);
+    loudness.process (main.getArrayOfReadPointers(), numChannels, numSamples);
+    updateLinkAnalysis (channels, numChannels, numSamples);
+
+    if (hubSlot != nullptr)
+    {
+        hubSlot->shortTerm.store (loudness.getShortTermLufs());
+        hubSlot->integrated.store (loudness.getIntegratedLufs());
+        const float db = juce::Decibels::gainToDecibels (outPeak, -100.0f);
+        if (db > hubSlot->peakDb.load())
+            hubSlot->peakDb.store (db);
+    }
 }
 
 juce::AudioProcessorParameter* TTMixProcessor::getBypassParameter() const
@@ -200,62 +450,131 @@ juce::AudioProcessorParameter* TTMixProcessor::getBypassParameter() const
 
 int TTMixProcessor::getRole() const noexcept
 {
-    return juce::roundToInt (apvts.getRawParameterValue (ids::role)->load());
+    return juce::roundToInt (pRole->load());
 }
 
-// ---- Module order -------------------------------------------------------------------
-
-TTMixProcessor::Order TTMixProcessor::parseOrder (const juce::String& text)
+float TTMixProcessor::readParam (const char* id) const noexcept
 {
-    Order order { moduleEq, moduleComp, moduleLimiter };
+    if (auto* v = apvts.getRawParameterValue (id))
+        return v->load();
+    return 0.0f;
+}
+
+float TTMixProcessor::popModuleMeter (int index) noexcept
+{
+    return juce::isPositiveAndBelow (index, (int) slots.size()) ? slots[(size_t) index].dsp->popMeter() : 0.0f;
+}
+
+dsp::ModuleDsp* TTMixProcessor::getModuleDsp (int index) noexcept
+{
+    return juce::isPositiveAndBelow (index, (int) slots.size()) ? slots[(size_t) index].dsp.get() : nullptr;
+}
+
+void TTMixProcessor::updateTrackProperties (const TrackProperties& properties)
+{
+    if (properties.name.has_value())
+    {
+        trackName = *properties.name;
+        juce::MessageManager::callAsync ([slot = hubSlot, name = trackName]
+        {
+            InstanceHub::get().setName (slot, name);
+        });
+    }
+}
+
+// ---- Module chain -------------------------------------------------------------------
+
+TTMixProcessor::Chain TTMixProcessor::defaultChain()
+{
+    return { moduleIndex ("eq"), moduleIndex ("comp"), moduleIndex ("lim") };
+}
+
+TTMixProcessor::Chain TTMixProcessor::parseChain (const juce::String& text)
+{
+    if (text.isEmpty())
+        return {};
+
     auto tokens = juce::StringArray::fromTokens (text, ",", {});
     tokens.trim();
 
-    Order parsed {};
-    int count = 0;
-    std::array<bool, numModules> seen {};
+    Chain chain;
     for (const auto& t : tokens)
     {
-        const int id = t == "eq" ? (int) moduleEq : t == "comp" ? (int) moduleComp : t == "lim" ? (int) moduleLimiter : -1;
-        if (id < 0 || seen[(size_t) id] || count >= numModules)
-            return order;
-        seen[(size_t) id] = true;
-        parsed[(size_t) count++] = id;
+        const int id = moduleIndex (t.toRawUTF8());
+        if (id >= 0 && std::find (chain.begin(), chain.end(), id) == chain.end() && (int) chain.size() < maxChain)
+            chain.push_back (id);
     }
-
-    return count == numModules ? parsed : order;
+    return chain;
 }
 
-juce::String TTMixProcessor::orderToString (const Order& order)
+juce::String TTMixProcessor::chainToString (const Chain& chain)
 {
     juce::StringArray names;
-    for (int id : order)
-        names.add (id == moduleEq ? "eq" : id == moduleComp ? "comp" : "lim");
+    for (int id : chain)
+        if (juce::isPositiveAndBelow (id, numModules()))
+            names.add (modules()[(size_t) id].key);
     return names.joinIntoString (",");
 }
 
-TTMixProcessor::Order TTMixProcessor::getModuleOrder() const noexcept
+TTMixProcessor::Chain TTMixProcessor::getChain() const
 {
-    const int packed = packedOrder.load();
-    Order order {};
-    for (int slot = 0; slot < numModules; ++slot)
-        order[(size_t) slot] = (packed >> (slot * 4)) & 0xf;
-    return order;
+    if (! apvts.state.hasProperty (orderProperty))
+        return defaultChain();
+    return parseChain (apvts.state.getProperty (orderProperty).toString());
 }
 
-void TTMixProcessor::setModuleOrder (const Order& order)
+void TTMixProcessor::setChain (const Chain& chain)
 {
-    apvts.state.setProperty (orderProperty, orderToString (order), nullptr);
-    syncOrderFromState();
+    // Undoable; the tree listener pushes the new chain to the audio thread.
+    apvts.state.setProperty (orderProperty, chainToString (chain), &undoManager);
 }
 
-void TTMixProcessor::syncOrderFromState()
+int TTMixProcessor::latencyOf (const Chain& chain) const
 {
-    const auto order = parseOrder (apvts.state.getProperty (orderProperty).toString());
-    int packed = 0;
-    for (int slot = 0; slot < numModules; ++slot)
-        packed |= order[(size_t) slot] << (slot * 4);
-    packedOrder.store (packed);
+    int latency = 0;
+    for (int id : chain)
+        latency += juce::jmax (0, slots[(size_t) id].dsp->getLatencySamples());
+    return latency;
+}
+
+void TTMixProcessor::syncChainFromState()
+{
+    const auto chain = getChain();
+    {
+        const juce::SpinLock::ScopedLockType sl (chainLock);
+        pending.count = (int) juce::jmin ((size_t) maxChain, chain.size());
+        for (int i = 0; i < pending.count; ++i)
+            pending.ids[(size_t) i] = chain[(size_t) i];
+        pendingVersion.fetch_add (1);
+    }
+    chainEdits.fetch_add (1);
+
+    double tail = 0.0;
+    for (int id : chain)
+    {
+        const juce::String key (modules()[(size_t) id].key);
+        if (key == "reverb")
+            tail = juce::jmax (tail, 12.0);
+        else if (key == "delay" || key == "throw")
+            tail = juce::jmax (tail, 8.0);
+    }
+    tailSeconds.store (tail);
+
+    const int latency = latencyOf (chain);
+    if (latency != getLatencySamples())
+        setLatencySamples (latency);
+}
+
+// ---- Extra state --------------------------------------------------------------------
+
+void TTMixProcessor::setExtraState (const juce::String& key, const juce::String& value)
+{
+    apvts.state.getOrCreateChildWithName ("Extra", nullptr).setProperty (key, value, nullptr);
+}
+
+juce::String TTMixProcessor::getExtraState (const juce::String& key) const
+{
+    return apvts.state.getChildWithName ("Extra").getProperty (key).toString();
 }
 
 // ---- State --------------------------------------------------------------------------
@@ -263,7 +582,7 @@ void TTMixProcessor::syncOrderFromState()
 std::unique_ptr<juce::XmlElement> TTMixProcessor::createStateXml()
 {
     auto state = apvts.copyState();
-    state.setProperty (orderProperty, orderToString (getModuleOrder()), nullptr);
+    state.setProperty (orderProperty, chainToString (getChain()), nullptr);
     state.setProperty (presetProperty, presets.getCurrentName(), nullptr);
     state.setProperty ("pluginVersion", JucePlugin_VersionString, nullptr);
     return state.createXml();
@@ -280,7 +599,7 @@ bool TTMixProcessor::loadStateFromXml (const juce::XmlElement& xml, bool keepRol
 
     const int role = getRole();
     apvts.replaceState (tree);
-    syncOrderFromState();
+    syncChainFromState();
 
     if (tree.hasProperty (presetProperty))
         presets.setCurrentName (tree.getProperty (presetProperty).toString());
@@ -288,6 +607,9 @@ bool TTMixProcessor::loadStateFromXml (const juce::XmlElement& xml, bool keepRol
     if (keepRole)
         if (auto* param = apvts.getParameter (ids::role))
             param->setValueNotifyingHost (param->convertTo0to1 ((float) role));
+
+    if (onExtraStateLoaded)
+        onExtraStateLoaded();
 
     return true;
 }
@@ -313,13 +635,15 @@ void TTMixProcessor::selectAB (int slot)
         return;
 
     abStates[(size_t) abActive] = apvts.copyState();
-    abStates[(size_t) abActive].setProperty (orderProperty, orderToString (getModuleOrder()), nullptr);
+    abStates[(size_t) abActive].setProperty (orderProperty, chainToString (getChain()), nullptr);
 
     if (abStates[(size_t) slot].isValid())
     {
         undoManager.beginNewTransaction();
         apvts.replaceState (abStates[(size_t) slot].createCopy());
-        syncOrderFromState();
+        syncChainFromState();
+        if (onExtraStateLoaded)
+            onExtraStateLoaded();
     }
 
     abActive = slot;

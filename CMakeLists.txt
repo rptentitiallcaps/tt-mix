@@ -31,7 +31,21 @@ set(TTMIX_DSP_SOURCES
     Source/dsp/Limiter.h
     Source/dsp/Limiter.cpp
     Source/dsp/LoudnessMeter.h
-    Source/dsp/LoudnessMeter.cpp)
+    Source/dsp/LoudnessMeter.cpp
+    Source/dsp/ModuleApi.h
+    Source/dsp/DspUtil.h
+    Source/dsp/Modules.h
+    Source/dsp/ModuleRegistry.cpp
+    Source/dsp/CoreModules.cpp
+    Source/dsp/DynamicsModules.cpp
+    Source/dsp/ToneModules.cpp
+    Source/dsp/SpaceModules.cpp
+    Source/dsp/RhythmModules.cpp
+    Source/dsp/Pitch.h
+    Source/dsp/Pitch.cpp
+    Source/dsp/PitchModules.cpp
+    Source/dsp/MasterModules.cpp
+    Source/dsp/SpectralModules.cpp)
 
 juce_add_plugin(TTMix
     COMPANY_NAME "tai thung studio"
@@ -40,7 +54,7 @@ juce_add_plugin(TTMix
     FORMATS VST3 Standalone
     PRODUCT_NAME "TT Mix"
     IS_SYNTH FALSE
-    NEEDS_MIDI_INPUT FALSE
+    NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
@@ -53,6 +67,8 @@ target_sources(TTMix PRIVATE
     Source/Parameters.cpp
     Source/PresetManager.h
     Source/PresetManager.cpp
+    Source/InstanceHub.h
+    Source/InstanceHub.cpp
     Source/PluginProcessor.h
     Source/PluginProcessor.cpp
     Source/PluginEditor.h

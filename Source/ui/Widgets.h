@@ -1,6 +1,7 @@
 #pragma once
 
 #include "LookAndFeel.h"
+#include "../dsp/ModuleApi.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -36,6 +37,31 @@ private:
     APVTS::ButtonAttachment attachment;
 };
 
+// Drop-down attached to a choice parameter, caption above.
+class ChoiceBox : public juce::Component
+{
+public:
+    ChoiceBox (APVTS& state, const juce::String& paramId, const juce::String& caption);
+    void resized() override;
+
+private:
+    juce::ComboBox box;
+    juce::Label label;
+    APVTS::ComboBoxAttachment attachment;
+};
+
+// On/off switch with a caption above, sized like a knob cell.
+class LabelledSwitch : public juce::Component
+{
+public:
+    LabelledSwitch (APVTS& state, const juce::String& paramId, const juce::String& caption);
+    void resized() override;
+
+private:
+    juce::Label label;
+    Switch toggle;
+};
+
 // Vertical peak meter in dBFS with peak hold. Feed it with setLevel() from a timer.
 class LevelMeter : public juce::Component
 {
@@ -62,6 +88,19 @@ public:
 
 private:
     float displayDb = 0.0f;
+};
+
+// Module meter: gain reduction (dB, grows down), correlation (-1..+1) or pitch correction (cents).
+class ModuleMeter : public juce::Component
+{
+public:
+    explicit ModuleMeter (dsp::MeterKind k) : kind (k) {}
+    void setValue (float v);
+    void paint (juce::Graphics&) override;
+
+private:
+    dsp::MeterKind kind;
+    float display = 0.0f;
 };
 
 // Momentary / short-term / integrated loudness and true peak readout.

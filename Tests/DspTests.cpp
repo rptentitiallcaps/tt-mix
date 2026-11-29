@@ -4,6 +4,15 @@
 #include "dsp/EqModule.h"
 #include "dsp/Limiter.h"
 #include "dsp/LoudnessMeter.h"
+#include "dsp/ModuleApi.h"
+#include "dsp/DspUtil.h"
+#include "dsp/Pitch.h"
+#include "dsp/Modules.h"
+
+#include <algorithm>
+#include <cstring>
+#include <memory>
+#include <random>
 
 #include <cmath>
 #include <cstdio>
@@ -177,6 +186,689 @@ void testLoudness()
     check (std::abs (meter.getMomentaryLufs() - (-23.0f)) < 0.1f, "Loudness: momentary -23 LUFS", meter.getMomentaryLufs());
     check (std::abs (meter.getTruePeakDb() - (-23.0f)) < 0.3f, "Loudness: true peak about -23 dBTP", meter.getTruePeakDb());
 }
+// ---- Chain modules -------------------------------------------------------------------
+
+// Runs one chain module the way the plug-in does: values in spec order, fixed block size.
+struct Harness
+{
+    const ModuleInfo* info = nullptr;
+    std::unique_ptr<ModuleDsp> dsp;
+    std::vector<float> values;
+    ProcessContext ctx;
+    double sr = 48000.0;
+    int block = 256;
+
+    explicit Harness (const char* key, double sampleRate = 48000.0, int blockSize = 256)
+        : sr (sampleRate), block (blockSize)
+    {
+        const int index = moduleIndexForKey (key);
+        if (index < 0)
+        {
+            std::printf ("[FAIL] unknown module %s\n", key);
+            ++failures;
+            return;
+        }
+        info = &moduleRegistry()[(size_t) index];
+        dsp = info->create();
+        dsp->prepare (sr, block, 2);
+        for (const auto& p : info->params)
+            values.push_back (p.def);
+    }
+
+    void set (const char* id, float v)
+    {
+        for (size_t i = 0; i < info->params.size(); ++i)
+            if (std::strcmp (info->params[i].id, id) == 0)
+            {
+                values[i] = v;
+                return;
+            }
+        std::printf ("[FAIL] unknown parameter %s\n", id);
+        ++failures;
+    }
+
+    void run (std::vector<std::vector<float>>& data)
+    {
+        const int n = (int) data[0].size();
+        const int nch = (int) data.size();
+        for (int start = 0; start < n; start += block)
+        {
+            float* p[2] = { data[0].data() + start, nch > 1 ? data[1].data() + start : nullptr };
+            dsp->process (values.data(), ctx, p, nch, std::min (block, n - start));
+            ctx.ppqAtStart += (double) block / sr * ctx.bpm / 60.0;
+        }
+    }
+};
+
+double rmsDb (const std::vector<float>& v, size_t from, size_t to)
+{
+    double sum = 0.0;
+    to = std::min (to, v.size());
+    for (size_t i = from; i < to; ++i)
+        sum += (double) v[i] * v[i];
+    return 10.0 * std::log10 (sum / (double) std::max<size_t> (1, to - from) + 1.0e-20);
+}
+
+std::vector<std::vector<float>> noise (int channels, int samples, double amplitude, unsigned seed = 7)
+{
+    std::vector<std::vector<float>> out ((size_t) channels, std::vector<float> ((size_t) samples));
+    std::mt19937 rng (seed);
+    std::uniform_real_distribution<float> dist (-1.0f, 1.0f);
+    for (int i = 0; i < samples; ++i)
+    {
+        const float v = (float) amplitude * dist (rng);
+        for (auto& ch : out)
+            ch[(size_t) i] = v;
+    }
+    return out;
+}
+
+bool allFinite (const std::vector<std::vector<float>>& data)
+{
+    for (const auto& ch : data)
+        for (float x : ch)
+            if (! std::isfinite (x))
+                return false;
+    return true;
+}
+
+// Every module, random settings every block, odd block sizes: output must stay finite and sane.
+void testModulesFuzz()
+{
+    std::mt19937 rng (42);
+    int bad = 0;
+    double worst = 0.0;
+    for (const auto& info : moduleRegistry())
+    {
+        for (int round = 0; round < 2; ++round)
+        {
+            Harness h (info.key, round == 0 ? 48000.0 : 44100.0, round == 0 ? 512 : 97);
+            ProcessContext ctx;
+            ctx.playing = round == 0;
+            ctx.hasPosition = true;
+            h.ctx = ctx;
+            auto data = noise (2, 48000 * 2, 0.5, (unsigned) round + 3);
+            for (size_t i = 0; i < data[0].size(); ++i)
+                data[0][i] += 0.4f * (float) std::sin (2.0 * BiquadCoeffs::pi * 220.0 * (double) i / h.sr);
+
+            const int n = (int) data[0].size();
+            for (int start = 0; start < n; start += h.block)
+            {
+                if ((start / h.block) % 8 == 0)
+                {
+                    for (size_t k = 0; k < info.params.size(); ++k)
+                    {
+                        const auto& p = info.params[k];
+                        std::uniform_real_distribution<float> u (0.0f, 1.0f);
+                        if (p.unit == Unit::Choice)
+                            h.values[k] = (float) std::min (countChoices (p.choices) - 1, (int) (u (rng) * (float) countChoices (p.choices)));
+                        else if (p.unit == Unit::Toggle)
+                            h.values[k] = u (rng) > 0.5f ? 1.0f : 0.0f;
+                        else
+                            h.values[k] = p.min + (p.max - p.min) * u (rng);
+                    }
+                }
+                float* p[2] = { data[0].data() + start, data[1].data() + start };
+                h.dsp->process (h.values.data(), h.ctx, p, 2, std::min (h.block, n - start));
+                h.ctx.ppqAtStart += (double) h.block / h.sr * 2.0;
+            }
+
+            double peak = std::max (peakOf (data[0]), peakOf (data[1]));
+            if (! allFinite (data) || peak > 1000.0)
+            {
+                std::printf ("    module %s unstable (peak %.1f)\n", info.key, peak);
+                ++bad;
+            }
+            worst = std::max (worst, peak);
+        }
+    }
+    check (bad == 0, "Modules: random automation stays finite", worst);
+}
+
+void testGate()
+{
+    Harness h ("gate");
+    auto quiet = sine (2, 48000, 48000.0, 300.0, std::pow (10.0, -60.0 / 20.0));
+    h.run (quiet);
+    const double att = 20.0 * std::log10 (peakOf (quiet[0], 24000)) + 60.0;
+    check (att < -25.0, "Gate: -60 dBFS signal attenuated by about the range", att);
+
+    Harness h2 ("gate");
+    auto loud = sine (2, 48000, 48000.0, 300.0, 0.1);
+    h2.run (loud);
+    const double pass = 20.0 * std::log10 (peakOf (loud[0], 24000) / 0.1);
+    check (std::abs (pass) < 0.1, "Gate: -20 dBFS signal passes untouched", pass);
+}
+
+void testDeEsser()
+{
+    Harness h ("deess");
+    auto s = sine (2, 48000, 48000.0, 8000.0, 0.5);
+    h.run (s);
+    const double red = 20.0 * std::log10 (peakOf (s[0], 24000) / 0.5);
+    check (red < -6.0, "De-esser: loud 8 kHz is reduced", red);
+
+    Harness h2 ("deess");
+    auto low = sine (2, 48000, 48000.0, 200.0, 0.5);
+    h2.run (low);
+    const double keep = 20.0 * std::log10 (peakOf (low[0], 24000) / 0.5);
+    check (std::abs (keep) < 0.5, "De-esser: 200 Hz untouched", keep);
+}
+
+void testBreath()
+{
+    Harness h ("breath");
+    auto n = noise (2, 48000, 0.02);
+    const double before = rmsDb (n[0], 24000, 48000);
+    h.run (n);
+    const double red = rmsDb (n[0], 24000, 48000) - before;
+    check (red < -8.0, "Breath: quiet noisy breath is reduced", red);
+
+    Harness h2 ("breath");
+    auto tone = sine (2, 48000, 48000.0, 200.0, 0.02);
+    h2.run (tone);
+    const double keep = 20.0 * std::log10 (peakOf (tone[0], 24000) / 0.02);
+    check (std::abs (keep) < 1.0, "Breath: quiet sung note is kept", keep);
+}
+
+void testSaturation()
+{
+    Harness h ("sat");
+    h.set ("sat_drive", 0.0f);
+    auto s = sine (2, 48000, 48000.0, 500.0, 0.01);
+    h.run (s);
+    const double g = 20.0 * std::log10 (peakOf (s[0], 24000) / 0.01);
+    check (std::abs (g) < 0.5, "Saturation: transparent at 0 dB drive on quiet signal", g);
+
+    Harness hard ("sat");
+    hard.set ("sat_type", 2.0f);
+    hard.set ("sat_drive", 24.0f);
+    auto loud = sine (2, 48000, 48000.0, 500.0, 0.8);
+    hard.run (loud);
+    check (peakOf (loud[0], 24000) < 0.5, "Saturation: hard clip output bounded", peakOf (loud[0], 24000));
+}
+
+void testDoubler()
+{
+    Harness h ("doubler");
+    h.set ("doubler_amount", 0.0f);
+    auto s = sine (2, 24000, 48000.0, 300.0, 0.5);
+    auto ref = s;
+    h.run (s);
+    double diff = 0.0;
+    for (size_t i = 0; i < s[0].size(); ++i)
+        diff = std::max (diff, (double) std::abs (s[0][i] - ref[0][i]));
+    check (diff < 1.0e-6, "Doubler: amount 0 is transparent", diff);
+
+    Harness h2 ("doubler");
+    h2.set ("doubler_amount", 100.0f);
+    h2.set ("doubler_width", 100.0f);
+    auto m = sine (2, 24000, 48000.0, 300.0, 0.5);
+    h2.run (m);
+    double lr = 0.0;
+    for (size_t i = 12000; i < m[0].size(); ++i)
+        lr = std::max (lr, (double) std::abs (m[0][i] - m[1][i]));
+    check (lr > 0.05, "Doubler: widens a mono source", lr);
+}
+
+void testDelay()
+{
+    Harness h ("delay");
+    h.set ("delay_sync", 0.0f);
+    h.set ("delay_time", 100.0f);
+    h.set ("delay_feedback", 0.0f);
+    h.set ("delay_wet", 100.0f);
+    h.set ("delay_lowcut", 20.0f);
+    h.set ("delay_highcut", 20000.0f);
+    std::vector<std::vector<float>> imp (2, std::vector<float> (12000, 0.0f));
+    imp[0][0] = imp[1][0] = 1.0f;
+    h.run (imp);
+    double early = 0.0, echo = 0.0;
+    for (size_t i = 10; i < 4700; ++i)
+        early = std::max (early, (double) std::abs (imp[0][i]));
+    for (size_t i = 4790; i < 4815; ++i)
+        echo = std::max (echo, (double) std::abs (imp[0][i]));
+    check (echo > 0.5 && early < 0.01, "Delay: echo arrives after 100 ms", echo);
+}
+
+void testThrow()
+{
+    Harness h ("throw");
+    auto loud = sine (2, 48000, 48000.0, 300.0, 0.3);
+    auto ref = loud;
+    h.run (loud);
+    double diff = 0.0;
+    for (size_t i = 24000; i < 48000; ++i)
+        diff = std::max (diff, (double) std::abs (loud[0][i] - ref[0][i]));
+    check (diff < 0.02, "Throw delay (auto): silent while the vocal plays", diff);
+
+    Harness t ("throw");
+    t.set ("throw_throw", 1.0f);
+    auto thrown = sine (2, 48000, 48000.0, 300.0, 0.3);
+    t.run (thrown);
+    double diff2 = 0.0;
+    for (size_t i = 24000; i < 48000; ++i)
+        diff2 = std::max (diff2, (double) std::abs (thrown[0][i] - ref[0][i]));
+    check (diff2 > 0.05, "Throw delay: Throw button makes the echo heard", diff2);
+}
+
+void testReverb()
+{
+    Harness h ("reverb");
+    h.set ("reverb_decay", 1.0f);
+    h.set ("reverb_wet", 100.0f);
+    h.set ("reverb_predelay", 0.0f);
+    std::vector<std::vector<float>> imp (2, std::vector<float> (48000 * 3, 0.0f));
+    imp[0][0] = imp[1][0] = 1.0f;
+    h.run (imp);
+    const double early = rmsDb (imp[0], 2400, 24000);
+    const double late = rmsDb (imp[0], 96000, 120000);
+    check (early - late > 40.0, "Reverb: 1 s decay falls more than 40 dB in 2 s", early - late);
+    check (early > -60.0, "Reverb: tail is present", early);
+}
+
+void testDuck()
+{
+    Harness h ("duck");
+    h.ctx.bpm = 120.0;
+    std::vector<std::vector<float>> dc (2, std::vector<float> (48000, 0.5f));
+    h.run (dc);
+    // Quarter note = 24000 samples at 120 BPM. Start of the second beat vs. near its end.
+    const double atBeat = std::abs (dc[0][24000 + 200]);
+    const double late = std::abs (dc[0][24000 + 23000]);
+    check (atBeat < late * 0.5, "Rhythm Duck: ducks on the beat and recovers", atBeat / late);
+}
+
+void testRhythmFilter()
+{
+    Harness h ("rfilter");
+    h.set ("rfilter_cutoff", 200.0f);
+    h.set ("rfilter_depth", 0.0f);
+    auto s = sine (2, 48000, 48000.0, 5000.0, 0.5);
+    h.run (s);
+    const double att = 20.0 * std::log10 (peakOf (s[0], 24000) / 0.5);
+    check (att < -40.0, "Rhythm Filter: low-pass at 200 Hz removes 5 kHz", att);
+}
+
+void testTelephone()
+{
+    Harness h ("tele");
+    h.set ("tele_drive", 0.0f);
+    h.set ("tele_bits", 16.0f);
+    auto low = sine (2, 48000, 48000.0, 80.0, 0.3);
+    h.run (low);
+    const double att = 20.0 * std::log10 (peakOf (low[0], 24000) / 0.3);
+    check (att < -20.0, "Telephone: 80 Hz cut", att);
+
+    Harness h2 ("tele");
+    h2.set ("tele_drive", 0.0f);
+    h2.set ("tele_bits", 16.0f);
+    auto mid = sine (2, 48000, 48000.0, 1200.0, 0.3);
+    h2.run (mid);
+    const double pass = 20.0 * std::log10 (peakOf (mid[0], 24000) / 0.3);
+    check (pass > -3.0, "Telephone: 1.2 kHz passes", pass);
+}
+
+void testTransient()
+{
+    auto burst = [] ()
+    {
+        std::vector<std::vector<float>> d (2, std::vector<float> (48000, 0.0f));
+        for (int k = 0; k < 4; ++k)
+            for (int i = 0; i < 6000; ++i)
+            {
+                const float env = std::exp (-(float) i / 1500.0f);
+                const float v = 0.3f * env * (float) std::sin (2.0 * BiquadCoeffs::pi * 120.0 * i / 48000.0);
+                d[0][(size_t) (k * 12000 + i)] = d[1][(size_t) (k * 12000 + i)] = v;
+            }
+        return d;
+    };
+    Harness flat ("trans");
+    auto a = burst();
+    flat.run (a);
+    Harness punchy ("trans");
+    punchy.set ("trans_attack", 100.0f);
+    auto b = burst();
+    punchy.run (b);
+    const double gain = 20.0 * std::log10 (peakOf (b[0], 36000) / peakOf (a[0], 36000));
+    check (gain > 2.0, "Transient: attack +100 raises the hit", gain);
+}
+
+void testGlue()
+{
+    Harness h ("glue");
+    h.set ("glue_threshold", -20.0f);
+    h.set ("glue_ratio", 1.0f); // 4:1
+    auto s = sine (2, 96000, 48000.0, 1000.0, std::pow (10.0, -6.0 / 20.0));
+    h.run (s);
+    const double outDb = 20.0 * std::log10 (peakOf (s[0], 72000));
+    check (std::abs (outDb - (-16.5)) < 1.5, "Glue: 14 dB over at 4:1 settles near -16.5 dBFS", outDb);
+}
+
+void testParallel()
+{
+    Harness h ("parallel");
+    h.set ("parallel_amount", 0.0f);
+    auto s = sine (2, 24000, 48000.0, 300.0, 0.5);
+    auto ref = s;
+    h.run (s);
+    double diff = 0.0;
+    for (size_t i = 0; i < s[0].size(); ++i)
+        diff = std::max (diff, (double) std::abs (s[0][i] - ref[0][i]));
+    check (diff < 1.0e-6, "Parallel: amount 0 is transparent", diff);
+}
+
+void testAmp()
+{
+    Harness h ("amp");
+    auto s = sine (2, 48000, 48000.0, 110.0, 0.2);
+    h.run (s);
+    const double out = rmsDb (s[0], 24000, 48000);
+    check (std::isfinite (out) && out > -30.0 && out < 6.0, "Amp Sim: driven guitar signal at sane level", out);
+}
+std::vector<std::vector<float>> saw (int channels, int samples, double sr, double freq, double amplitude)
+{
+    std::vector<std::vector<float>> out ((size_t) channels, std::vector<float> ((size_t) samples));
+    double ph = 0.0;
+    for (int i = 0; i < samples; ++i)
+    {
+        // Band-limited enough for the test: a few harmonics with 1/k amplitudes.
+        double v = 0.0;
+        for (int k = 1; k <= 12; ++k)
+            v += std::sin (2.0 * BiquadCoeffs::pi * k * ph) / k;
+        ph += freq / sr;
+        for (auto& ch : out)
+            ch[(size_t) i] = (float) (amplitude * v * 0.5);
+    }
+    return out;
+}
+
+// Median detected pitch of a signal region.
+double detectHz (const std::vector<float>& v, size_t from, double sr = 48000.0)
+{
+    PitchDetector d;
+    d.prepare (sr);
+    std::vector<double> found;
+    for (size_t i = 0; i < v.size(); ++i)
+        if (d.push (v[i]) && i > from && d.isVoiced())
+            found.push_back (d.getHz());
+    if (found.empty())
+        return 0.0;
+    std::sort (found.begin(), found.end());
+    return found[found.size() / 2];
+}
+
+void testPitchDetector()
+{
+    auto s = sine (1, 48000, 48000.0, 220.0, 0.3);
+    const double hz = detectHz (s[0], 4800);
+    check (std::abs (hz - 220.0) < 1.0, "Pitch detector: 220 Hz sine", hz);
+    auto w = saw (1, 48000, 48000.0, 98.0, 0.3);
+    const double hz2 = detectHz (w[0], 4800);
+    check (std::abs (hz2 - 98.0) < 1.0, "Pitch detector: 98 Hz sawtooth (low male voice)", hz2);
+}
+
+void testPsolaIdentity()
+{
+    PsolaEngine e;
+    e.prepare (48000.0, 1, 1);
+    auto w = saw (1, 48000, 48000.0, 150.0, 0.3);
+    std::vector<float> out (w[0].size());
+    for (size_t i = 0; i < w[0].size(); ++i)
+    {
+        float x = w[0][i];
+        e.push (&x);
+        out[i] = e.read (0, 0);
+    }
+    const int lat = e.getLatencySamples();
+    check (lat == 2050, "PSOLA: latency about 43 ms at 48 kHz", lat);
+
+    // Best normalised correlation against the input around the latency.
+    double best = 0.0;
+    for (int lag = lat - 400; lag <= lat + 400; ++lag)
+    {
+        double xy = 0.0, xx = 0.0, yy = 0.0;
+        for (size_t i = 24000; i < 46000; ++i)
+        {
+            const double a = out[i], b = w[0][i - (size_t) lag];
+            xy += a * b;
+            xx += a * a;
+            yy += b * b;
+        }
+        best = std::max (best, xy / std::sqrt (xx * yy + 1.0e-20));
+    }
+    check (best > 0.97, "PSOLA: ratio 1 reproduces the input", best);
+}
+
+void testFormantPitchShift()
+{
+    Harness h ("formant");
+    h.set ("formant_pitch", 3.0f);
+    h.set ("formant_formant", 0.0f);
+    auto w = saw (2, 48000 * 2, 48000.0, 200.0, 0.3);
+    h.run (w);
+    const double hz = detectHz (w[0], 24000);
+    const double expected = 200.0 * std::pow (2.0, 3.0 / 12.0);
+    check (std::abs (hz / expected - 1.0) < 0.02, "Formant Shift: pitch +3 st", hz);
+
+    // Formant up: more energy at high frequencies, same pitch.
+    auto hfShare = [] (const std::vector<float>& v)
+    {
+        Biquad hp;
+        hp.set (BiquadCoeffs::highPass (48000.0, 2500.0, 0.707));
+        double hi = 0.0, all = 0.0;
+        for (size_t i = 24000; i < v.size(); ++i)
+        {
+            const double y = hp.process (v[i]);
+            hi += y * y;
+            all += (double) v[i] * v[i];
+        }
+        return hi / (all + 1.0e-20);
+    };
+    Harness up ("formant");
+    up.set ("formant_pitch", 0.0f);
+    up.set ("formant_formant", 7.0f);
+    auto a = saw (2, 48000 * 2, 48000.0, 150.0, 0.3);
+    const double before = hfShare (a[0]);
+    up.run (a);
+    const double after = hfShare (a[0]);
+    check (after > before * 1.5, "Formant Shift: formant up brightens", after / before);
+    const double hzKeep = detectHz (a[0], 24000);
+    check (std::abs (hzKeep / 150.0 - 1.0) < 0.02, "Formant Shift: formant alone keeps pitch", hzKeep);
+}
+
+void testTune()
+{
+    Harness h ("tune");
+    h.set ("tune_mode", 1.0f); // hard
+    auto s = saw (2, 48000 * 2, 48000.0, 226.0, 0.3);
+    h.run (s);
+    const double hz = detectHz (s[0], 48000);
+    check (std::abs (hz - 220.0) < 2.0, "Pitch Correction: 226 Hz snaps to A3 (220 Hz)", hz);
+
+    Harness pent ("tune");
+    pent.set ("tune_mode", 1.0f);
+    pent.set ("tune_scale", 3.0f); // pentatonic major, C: C D E G A
+    auto t = saw (2, 48000 * 2, 48000.0, 340.0, 0.3); // between E4 (329.6) and F4 (349.2)
+    pent.run (t);
+    const double hz2 = detectHz (t[0], 48000);
+    check (std::abs (hz2 - 329.63) < 3.0, "Pitch Correction: pentatonic skips F, lands on E4", hz2);
+}
+
+void testHarmony()
+{
+    Harness h ("harmony");
+    h.set ("harm_dry", 0.0f);
+    h.set ("harm_wet", 100.0f);
+    h.set ("harm_humanize", 0.0f);
+    for (int k = 2; k <= 4; ++k)
+    {
+        const std::string id = "harm_v" + std::to_string (k) + "_on";
+        h.set (id.c_str(), 0.0f);
+    }
+    h.set ("harm_v1_pan", 0.0f);
+    auto s = saw (2, 48000 * 2, 48000.0, 261.63, 0.3); // C4 in C major, +2 degrees = E4
+    h.run (s);
+    const double hz = detectHz (s[0], 48000);
+    check (std::abs (hz - 329.63) < 4.0, "Harmony: third above C4 is E4", hz);
+}
+
+void testTrackingEq()
+{
+    Harness h ("trackeq");
+    h.set ("trackeq_gain", 6.0f);
+    auto s = sine (2, 48000, 48000.0, 200.0, 0.2);
+    h.run (s);
+    const double g = 20.0 * std::log10 (peakOf (s[0], 24000) / 0.2);
+    check (std::abs (g - 6.0) < 1.0, "Tracking EQ: +6 dB follows the 200 Hz note", g);
+}
+double goertzelDb (const std::vector<float>& v, size_t from, size_t to, double freq, double sr = 48000.0)
+{
+    const double w = 2.0 * BiquadCoeffs::pi * freq / sr;
+    const double c = 2.0 * std::cos (w);
+    double s1 = 0.0, s2 = 0.0;
+    for (size_t i = from; i < to; ++i)
+    {
+        const double s0 = v[i] + c * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    const double power = s1 * s1 + s2 * s2 - c * s1 * s2;
+    const double amp = 2.0 * std::sqrt (std::max (0.0, power)) / (double) (to - from);
+    return 20.0 * std::log10 (amp + 1.0e-20);
+}
+
+void testImager()
+{
+    Harness h ("imager");
+    h.set ("imager_width", 0.0f);
+    auto d = noise (2, 24000, 0.3);
+    for (size_t i = 0; i < d[1].size(); ++i)
+        d[1][i] = -0.5f * d[1][i] + 0.1f;
+    h.run (d);
+    double diff = 0.0;
+    for (size_t i = 12000; i < d[0].size(); ++i)
+        diff = std::max (diff, (double) std::abs (d[0][i] - d[1][i]));
+    check (diff < 1.0e-4, "Imager: width 0 makes the track mono", diff);
+}
+
+void testUnmask()
+{
+    std::array<float, 6> loudVocal { -10, -10, -10, -10, -10, -10 };
+    Harness h ("unmask");
+    h.set ("unmask_amount", 100.0f);
+    h.ctx.linkedVocalBands = &loudVocal;
+    auto s = sine (2, 48000, 48000.0, 1000.0, 0.3);
+    h.run (s);
+    const double dip = 20.0 * std::log10 (peakOf (s[0], 24000) / 0.3);
+    check (dip < -6.0 && dip > -9.0, "Unmask: dips 1 kHz while the vocal sings", dip);
+
+    Harness quiet ("unmask");
+    auto t = sine (2, 48000, 48000.0, 1000.0, 0.3);
+    quiet.run (t);
+    const double none = 20.0 * std::log10 (peakOf (t[0], 24000) / 0.3);
+    check (std::abs (none) < 0.05, "Unmask: no linked vocal, no change", none);
+}
+
+void testMultiband()
+{
+    double worst = 0.0;
+    for (double f : { 60.0, 150.0, 700.0, 2500.0, 9000.0 })
+    {
+        Harness h ("mband");
+        h.set ("mband_depth", 0.0f);
+        auto s = sine (2, 48000, 48000.0, f, 0.3);
+        h.run (s);
+        worst = std::max (worst, std::abs (20.0 * std::log10 (peakOf (s[0], 24000) / 0.3)));
+    }
+    check (worst < 0.1, "Multiband: crossover sums flat at depth 0", worst);
+
+    Harness squash ("mband");
+    squash.set ("mband_depth", 100.0f);
+    squash.set ("mband_downward", 100.0f);
+    auto loud = sine (2, 48000, 48000.0, 1000.0, 0.7);
+    squash.run (loud);
+    const double g = 20.0 * std::log10 (peakOf (loud[0], 24000) / 0.7);
+    check (g < -10.0, "Multiband: loud mid band is pushed down", g);
+}
+
+void testMsEq()
+{
+    Harness h ("mseq");
+    h.set ("mseq_side_bell_gain", 12.0f);
+    h.set ("mseq_side_high_gain", -12.0f);
+    h.set ("mseq_mid_bell_gain", 6.0f);
+    auto s = sine (2, 48000, 48000.0, 1000.0, 0.2);
+    h.run (s);
+    const double g = 20.0 * std::log10 (peakOf (s[0], 24000) / 0.2);
+    double lr = 0.0;
+    for (size_t i = 0; i < s[0].size(); ++i)
+        lr = std::max (lr, (double) std::abs (s[0][i] - s[1][i]));
+    check (std::abs (g - 6.0) < 0.3 && lr < 1.0e-6, "M/S EQ: mid +6 dB at 1 kHz, side untouched on mono", g);
+}
+
+void testDither()
+{
+    Harness h ("dither");
+    auto s = sine (2, 4800, 48000.0, 1000.0, 0.3);
+    h.run (s);
+    const double q = 1.0 / 32768.0;
+    double off = 0.0;
+    for (float x : s[0])
+        off = std::max (off, std::abs (x / q - std::round (x / q)));
+    check (off < 1.0e-3, "Dither: 16-bit output sits on the 16-bit grid", off);
+}
+
+void testDeNoise()
+{
+    Harness h ("denoise");
+    h.set ("denoise_reduction", 20.0f);
+    check (h.dsp->getLatencySamples() == 1024, "De-noise: latency 1024 samples at 48 kHz", h.dsp->getLatencySamples());
+    auto n = noise (2, 48000 * 3, 0.01);
+    const double before = rmsDb (n[0], 96000, 144000);
+    h.run (n);
+    const double red = rmsDb (n[0], 96000, 144000) - before;
+    check (red < -10.0, "De-noise: steady noise reduced", red);
+
+    Harness t ("denoise");
+    auto mix = noise (2, 48000 * 3, 0.003, 11);
+    auto tone = sine (2, 48000 * 3, 48000.0, 1000.0, 0.1);
+    for (size_t i = 0; i < mix[0].size(); ++i)
+    {
+        // Notes of 0.5 s with gaps, like singing over room noise.
+        const bool on = (i / 24000) % 2 == 0;
+        mix[0][i] += on ? tone[0][i] : 0.0f;
+        mix[1][i] += on ? tone[1][i] : 0.0f;
+    }
+    t.run (mix);
+    const double toneDb = goertzelDb (mix[0], 97024 + 2000, 97024 + 22000, 1000.0);
+    check (std::abs (toneDb - 20.0 * std::log10 (0.1)) < 1.5, "De-noise: sung note keeps its level", toneDb);
+}
+
+void testRefMatch()
+{
+    // Reference: bright noise. Track: dark noise. Expect a high-frequency boost.
+    auto bright = noise (1, 48000 * 2, 0.2, 5);
+    auto dark = noise (2, 48000 * 6, 0.2, 9);
+    Biquad lp1, lp2;
+    lp1.set (BiquadCoeffs::lowPass (48000.0, 1500.0, 0.707));
+    lp2.set (BiquadCoeffs::lowPass (48000.0, 1500.0, 0.707));
+    for (size_t i = 0; i < dark[0].size(); ++i)
+    {
+        dark[0][i] = lp1.process (dark[0][i]);
+        dark[1][i] = lp2.process (dark[1][i]);
+    }
+    const auto ref = analyseReferenceBands (bright[0].data(), (int) bright[0].size(), 48000.0);
+
+    Harness h ("refmatch");
+    h.set ("refmatch_amount", 100.0f);
+    h.set ("refmatch_speed", 100.0f);
+    h.dsp->setExtraData (ref.data(), 10);
+    h.run (dark);
+    float live[20] {};
+    h.dsp->getExtraData (live, 20);
+    check (live[18] > 3.0f && live[11] < live[18], "Reference Match: boosts highs toward a bright reference", live[18]);
+}
 } // namespace
 
 int main()
@@ -185,6 +877,35 @@ int main()
     testCompressor();
     testLimiter();
     testLoudness();
+    testModulesFuzz();
+    testGate();
+    testDeEsser();
+    testBreath();
+    testSaturation();
+    testDoubler();
+    testDelay();
+    testThrow();
+    testReverb();
+    testDuck();
+    testRhythmFilter();
+    testTelephone();
+    testTransient();
+    testGlue();
+    testParallel();
+    testAmp();
+    testPitchDetector();
+    testPsolaIdentity();
+    testFormantPitchShift();
+    testTune();
+    testHarmony();
+    testTrackingEq();
+    testImager();
+    testUnmask();
+    testMultiband();
+    testMsEq();
+    testDither();
+    testDeNoise();
+    testRefMatch();
 
     std::printf (failures == 0 ? "All DSP tests passed\n" : "%d DSP test(s) failed\n", failures);
     return failures == 0 ? 0 : 1;

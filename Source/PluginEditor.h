@@ -20,7 +20,8 @@ public:
 
 private:
     void timerCallback() override;
-    void selectModule (int moduleId);
+    void selectModule (int moduleIndex);
+    juce::Rectangle<int> panelBounds() const;
     void refreshPresetList();
     void loadPresetAt (int index);
     void stepPreset (int delta);
@@ -44,10 +45,10 @@ private:
 
     // Chain and detail panels
     ui::ModuleStrip strip;
-    ui::EqPanel eqPanel;
-    ui::CompressorPanel compPanel;
-    ui::LimiterPanel limPanel;
-    int selectedModule = moduleEq;
+    std::unique_ptr<ui::ModulePanel> panel;
+    juce::Label emptyHint;
+    int selectedModule = -1;
+    int shownChainVersion = -1;
 
     // Side bar
     ui::LevelMeter inMeter { "IN" }, outMeter { "OUT" };

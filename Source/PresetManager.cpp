@@ -138,7 +138,7 @@ void PresetManager::applyFactory (const FactoryPreset& preset)
         if (auto* param = apvts.getParameter (id))
             param->setValueNotifyingHost (param->convertTo0to1 (value));
 
-    processor.setModuleOrder (TTMixProcessor::parseOrder (preset.order));
+    processor.setChain (TTMixProcessor::parseChain (preset.order));
 }
 
 bool PresetManager::load (const Entry& entry)

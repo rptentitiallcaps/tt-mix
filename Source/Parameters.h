@@ -1,13 +1,12 @@
 #pragma once
 
+#include "dsp/ModuleApi.h"
+
 #include <juce_audio_processors/juce_audio_processors.h>
 
 namespace ttmix
 {
 enum class Role { Vocal = 0, Instrument, Bus, Master };
-
-// Modules in the processing chain. The order is user-defined (drag and drop).
-enum ModuleId { moduleEq = 0, moduleComp = 1, moduleLimiter = 2, numModules = 3 };
 
 namespace ids
 {
@@ -18,6 +17,7 @@ namespace ids
     inline const juce::String phaseInvert { "phase_invert" };
     inline const juce::String mono { "mono" };
 
+    // Phase 1 module IDs (released, never rename). Other modules declare theirs in Source/dsp.
     inline const juce::String eqOn { "eq_on" };
     inline juce::String eqBand (int band, const char* field) { return "eq" + juce::String (band + 1) + "_" + field; }
 
@@ -55,8 +55,13 @@ inline constexpr EqBandDefault eqBandDefaults[8] = {
     { "LP", false, 20000.0f, 0.707f },
 };
 
-juce::String moduleName (int moduleId);
+inline const std::vector<dsp::ModuleInfo>& modules() { return dsp::moduleRegistry(); }
+inline int numModules() { return (int) modules().size(); }
+inline int moduleIndex (const char* key) { return dsp::moduleIndexForKey (key); }
+juce::String moduleName (int moduleIndex);
+juce::String categoryName (dsp::Category);
 juce::StringArray roleNames();
+juce::String formatValue (dsp::Unit unit, float value);
 
 juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 } // namespace ttmix

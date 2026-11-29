@@ -1,0 +1,524 @@
+// Gate, De-esser, Breath Control, Transient Shaper, Glue Compressor, Parallel Compression.
+
+#include "Compressor.h"
+#include "DspUtil.h"
+#include "Modules.h"
+
+namespace ttmix::dsp
+{
+namespace
+{
+float stereoPeak (float* const* ch, int nch, int i) noexcept
+{
+    float p = std::abs (ch[0][i]);
+    if (nch > 1)
+        p = std::max (p, std::abs (ch[1][i]));
+    return p;
+}
+
+// ---- Gate / expander ----------------------------------------------------------------
+
+class Gate final : public ModuleDsp
+{
+public:
+    enum { threshold, range, attack, hold, release };
+
+    void prepare (double sr, int, int) override
+    {
+        sampleRate = sr;
+        detector.setTimes (sr, 0.05, 15.0);
+        reset();
+    }
+    void reset() noexcept override
+    {
+        detector.env = 0.0f;
+        gain = 1.0f;
+        holdLeft = 0;
+        open = true;
+    }
+    void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
+    {
+        const float openDb = v[threshold];
+        const float closeDb = openDb - 4.0f; // hysteresis stops chatter around the threshold
+        const float floorGain = dbToGain (-v[range]);
+        const float att = onePoleCoef (sampleRate, v[attack]);
+        const float rel = onePoleCoef (sampleRate, v[release]);
+        const int holdSamples = (int) (v[hold] * 0.001f * (float) sampleRate);
+        float maxAtt = 0.0f;
+
+        for (int i = 0; i < n; ++i)
+        {
+            const float levelDb = gainToDb (detector.process (stereoPeak (ch, nch, i)));
+            if (levelDb > openDb)
+            {
+                open = true;
+                holdLeft = holdSamples;
+            }
+            else if (levelDb < closeDb)
+            {
+                if (holdLeft > 0)
+                    --holdLeft;
+                else
+                    open = false;
+            }
+
+            const float target = open ? 1.0f : floorGain;
+            gain += (target > gain ? att : rel) * (target - gain);
+            for (int c = 0; c < nch; ++c)
+                ch[c][i] *= gain;
+            maxAtt = std::max (maxAtt, -gainToDb (gain));
+        }
+        pushMeterMax (maxAtt);
+    }
+
+private:
+    double sampleRate = 44100.0;
+    EnvFollower detector;
+    float gain = 1.0f;
+    int holdLeft = 0;
+    bool open = true;
+};
+
+// ---- De-esser -----------------------------------------------------------------------
+
+class DeEsser final : public ModuleDsp
+{
+public:
+    enum { frequency, threshold, range, mode };
+
+    void prepare (double sr, int, int) override
+    {
+        sampleRate = sr;
+        env.setTimes (sr, 0.3, 40.0);
+        freq.setTime (sr, 30.0);
+        reset();
+    }
+    void reset() noexcept override
+    {
+        for (auto& f : split)
+            f.reset();
+        detect.reset();
+        env.env = 0.0f;
+        gr = 0.0f;
+        freq.snap (-1.0f);
+    }
+    void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
+    {
+        if (freq.cur < 0.0f)
+            freq.snap (v[frequency]);
+        freq.set (v[frequency]);
+        const bool wide = choiceIndex (v[mode], 2) == 1;
+        float maxGr = 0.0f;
+
+        for (int start = 0; start < n; start += 32)
+        {
+            const int end = std::min (n, start + 32);
+            const float f = freq.advance (end - start);
+            const auto lp = BiquadCoeffs::lowPass (sampleRate, f, 0.707);
+            for (auto& s : split)
+                s.set (lp);
+            detect.set (BiquadCoeffs::highPass (sampleRate, f, 0.707));
+
+            for (int i = start; i < end; ++i)
+            {
+                const float mono = nch > 1 ? 0.5f * (ch[0][i] + ch[1][i]) : ch[0][i];
+                const float levelDb = gainToDb (env.process (detect.process (mono)));
+                const float target = clampf ((levelDb - v[threshold]) * 0.75f, 0.0f, v[range]);
+                gr += (target > gr ? 0.5f : 0.02f) * (target - gr);
+                const float g = dbToGain (-gr);
+
+                for (int c = 0; c < nch && c < 2; ++c)
+                {
+                    const float x = ch[c][i];
+                    if (wide)
+                    {
+                        ch[c][i] = x * g;
+                    }
+                    else
+                    {
+                        // Complementary split: low + high == input when g == 1.
+                        const float low = split[(size_t) c].process (x);
+                        ch[c][i] = low + (x - low) * g;
+                    }
+                }
+                maxGr = std::max (maxGr, gr);
+            }
+        }
+        pushMeterMax (maxGr);
+    }
+
+private:
+    double sampleRate = 44100.0;
+    std::array<Biquad, 2> split;
+    Biquad detect;
+    EnvFollower env;
+    Smooth freq;
+    float gr = 0.0f;
+};
+
+// ---- Breath control -----------------------------------------------------------------
+// A breath is quieter than singing and mostly high-frequency noise. When both hold, the
+// signal is turned down by `reduction`.
+
+class BreathControl final : public ModuleDsp
+{
+public:
+    enum { threshold, reduction, sensitivity };
+
+    void prepare (double sr, int, int) override
+    {
+        sampleRate = sr;
+        hf.set (BiquadCoeffs::highPass (sr, 3000.0, 0.707));
+        lf.set (BiquadCoeffs::lowPass (sr, 1500.0, 0.707));
+        smoothFull = onePoleCoef (sr, 15.0);
+        attack = onePoleCoef (sr, 8.0);
+        release = onePoleCoef (sr, 60.0);
+        reset();
+    }
+    void reset() noexcept override
+    {
+        hf.reset();
+        lf.reset();
+        eFull = eHigh = eLow = 0.0f;
+        gain = 1.0f;
+    }
+    void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
+    {
+        const float floorGain = dbToGain (-v[reduction]);
+        const float ratioThreshold = 0.85f - 0.6f * clampf (v[sensitivity] / 100.0f, 0.0f, 1.0f);
+        float maxGr = 0.0f;
+
+        for (int i = 0; i < n; ++i)
+        {
+            const float x = nch > 1 ? 0.5f * (ch[0][i] + ch[1][i]) : ch[0][i];
+            const float h = hf.process (x);
+            const float l = lf.process (x);
+            eFull += smoothFull * (x * x - eFull);
+            eHigh += smoothFull * (h * h - eHigh);
+            eLow += smoothFull * (l * l - eLow);
+
+            const float levelDb = 10.0f * std::log10 (eFull + 1.0e-12f);
+            const float ratio = eHigh / (eHigh + eLow + 1.0e-12f);
+            const bool breath = levelDb < v[threshold] && levelDb > -80.0f && ratio > ratioThreshold;
+
+            const float target = breath ? floorGain : 1.0f;
+            gain += (target < gain ? attack : release) * (target - gain);
+            for (int c = 0; c < nch; ++c)
+                ch[c][i] *= gain;
+            maxGr = std::max (maxGr, -gainToDb (gain));
+        }
+        pushMeterMax (maxGr);
+    }
+
+private:
+    double sampleRate = 44100.0;
+    Biquad hf, lf;
+    float eFull = 0, eHigh = 0, eLow = 0;
+    float smoothFull = 0, attack = 0, release = 0;
+    float gain = 1.0f;
+};
+
+// ---- Transient shaper ---------------------------------------------------------------
+
+class TransientShaper final : public ModuleDsp
+{
+public:
+    enum { attackAmt, sustainAmt, output };
+
+    void prepare (double sr, int, int) override
+    {
+        fast.setTimes (sr, 0.5, 60.0);
+        slow.setTimes (sr, 25.0, 60.0);
+        susFast.setTimes (sr, 0.5, 25.0);
+        susSlow.setTimes (sr, 0.5, 300.0);
+        outGain.setTime (sr, 20.0);
+        gainSmooth.setTime (sr, 1.0);
+        reset();
+    }
+    void reset() noexcept override
+    {
+        fast.env = slow.env = susFast.env = susSlow.env = 0.0f;
+        outGain.snap (1.0f);
+        gainSmooth.snap (0.0f);
+    }
+    void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
+    {
+        outGain.set (dbToGain (v[output]));
+        const float a = v[attackAmt] / 100.0f, s = v[sustainAmt] / 100.0f;
+
+        for (int i = 0; i < n; ++i)
+        {
+            const float x = stereoPeak (ch, nch, i);
+            const float f = gainToDb (fast.process (x)), sl = gainToDb (slow.process (x));
+            const float sf = gainToDb (susFast.process (x)), ss = gainToDb (susSlow.process (x));
+            const float transient = clampf (f - sl, 0.0f, 24.0f);
+            const float tail = clampf (ss - sf, 0.0f, 24.0f);
+            gainSmooth.set (clampf (a * transient * 0.75f + s * tail * 0.75f, -24.0f, 18.0f));
+            const float g = dbToGain (gainSmooth.next()) * outGain.next();
+            for (int c = 0; c < nch; ++c)
+                ch[c][i] *= g;
+        }
+    }
+
+private:
+    EnvFollower fast, slow, susFast, susSlow;
+    Smooth outGain, gainSmooth;
+};
+
+// ---- Glue compressor (bus) ----------------------------------------------------------
+
+class GlueCompressor final : public ModuleDsp
+{
+public:
+    enum { threshold, ratio, attack, release, makeup, mix, scHpf, external };
+
+    static constexpr float ratios[] = { 2.0f, 4.0f, 10.0f };
+    static constexpr float attacks[] = { 0.1f, 0.3f, 1.0f, 3.0f, 10.0f, 30.0f };
+    static constexpr float releases[] = { 100.0f, 200.0f, 400.0f, 600.0f, 800.0f, 1200.0f };
+
+    void prepare (double sr, int, int) override
+    {
+        sampleRate = sr;
+        makeupS.setTime (sr, 20.0);
+        mixS.setTime (sr, 20.0);
+        reset();
+    }
+    void reset() noexcept override
+    {
+        envDb = 0.0f;
+        slowDb = 0.0f;
+        for (auto& f : hpf)
+            f.reset();
+        makeupS.snap (-1.0f);
+        mixS.snap (-1.0f);
+        lastHpf = -1.0f;
+    }
+    void process (const float* v, const ProcessContext& ctx, float* const* ch, int nch, int n) noexcept override
+    {
+        if (makeupS.cur < 0.0f)
+        {
+            makeupS.snap (dbToGain (v[makeup]));
+            mixS.snap (v[mix] / 100.0f);
+        }
+        makeupS.set (dbToGain (v[makeup]));
+        mixS.set (v[mix] / 100.0f);
+
+        if (! exactlyEqualF (lastHpf, v[scHpf]))
+        {
+            lastHpf = v[scHpf];
+            for (auto& f : hpf)
+                f.set (BiquadCoeffs::highPass (sampleRate, lastHpf, 0.707));
+        }
+
+        const float r = ratios[choiceIndex (v[ratio], 3)];
+        const float slope = 1.0f - 1.0f / r;
+        const float att = 1.0f - onePoleCoef (sampleRate, attacks[choiceIndex (v[attack], 6)]);
+        const int relIndex = choiceIndex (v[release], 7);
+        const bool autoRelease = relIndex == 6;
+        const float rel = 1.0f - onePoleCoef (sampleRate, autoRelease ? 100.0f : releases[relIndex]);
+        const float relSlow = 1.0f - onePoleCoef (sampleRate, 1500.0f);
+        const bool ext = isOn (v[external]) && ctx.sidechain != nullptr;
+        float maxGr = 0.0f;
+
+        for (int i = 0; i < n; ++i)
+        {
+            float det = 0.0f;
+            if (ext)
+            {
+                for (int c = 0; c < ctx.sidechainChannels; ++c)
+                    det = std::max (det, std::abs (hpf[(size_t) c].process (ctx.sidechain[c][i])));
+            }
+            else
+            {
+                for (int c = 0; c < nch && c < 2; ++c)
+                    det = std::max (det, std::abs (hpf[(size_t) c].process (ch[c][i])));
+            }
+
+            // Soft knee of 6 dB.
+            const float over = gainToDb (det) - v[threshold];
+            float target = 0.0f;
+            if (over > 3.0f)
+                target = slope * over;
+            else if (over > -3.0f)
+                target = slope * (over + 3.0f) * (over + 3.0f) / 12.0f;
+
+            if (target > envDb)
+                envDb = target + (envDb - target) * att;
+            else if (autoRelease)
+            {
+                // Program dependent: fast recovery for peaks, slow for sustained reduction.
+                slowDb = target + (slowDb - target) * relSlow;
+                envDb = std::max (slowDb * 0.6f, target + (envDb - target) * rel);
+            }
+            else
+                envDb = target + (envDb - target) * rel;
+
+            const float wet = dbToGain (-envDb) * makeupS.next();
+            const float m = mixS.next();
+            const float g = 1.0f + (wet - 1.0f) * m;
+            for (int c = 0; c < nch; ++c)
+                ch[c][i] *= g;
+            maxGr = std::max (maxGr, envDb);
+        }
+        pushMeterMax (maxGr);
+    }
+
+private:
+    static bool exactlyEqualF (float a, float b) noexcept { return ! (a < b) && ! (b < a); }
+
+    double sampleRate = 44100.0;
+    float envDb = 0.0f, slowDb = 0.0f;
+    std::array<Biquad, 2> hpf;
+    Smooth makeupS, mixS;
+    float lastHpf = -1.0f;
+};
+
+// ---- Parallel (New York) compression ------------------------------------------------
+
+class ParallelCompression final : public ModuleDsp
+{
+public:
+    enum { amount, crush, attack, release, punch, air };
+
+    void prepare (double sr, int maxBlock, int) override
+    {
+        sampleRate = sr;
+        comp.prepare (sr);
+        for (auto& w : wet)
+            w.assign ((size_t) maxBlock, 0.0f);
+        amountS.setTime (sr, 20.0);
+        reset();
+    }
+    void reset() noexcept override
+    {
+        comp.reset();
+        for (auto& f : lowShelf)
+            f.reset();
+        for (auto& f : highShelf)
+            f.reset();
+        amountS.snap (-1.0f);
+        lastPunch = lastAir = -100.0f;
+    }
+    void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
+    {
+        if (amountS.cur < 0.0f)
+            amountS.snap (v[amount] / 100.0f);
+        amountS.set (v[amount] / 100.0f);
+
+        if (std::abs (lastPunch - v[punch]) > 0.01f || std::abs (lastAir - v[air]) > 0.01f)
+        {
+            lastPunch = v[punch];
+            lastAir = v[air];
+            for (auto& f : lowShelf)
+                f.set (BiquadCoeffs::lowShelf (sampleRate, 100.0, 0.707, lastPunch));
+            for (auto& f : highShelf)
+                f.set (BiquadCoeffs::highShelf (sampleRate, 8000.0, 0.707, lastAir));
+        }
+
+        // Heavy, fast compression with automatic make-up, blended under the dry signal.
+        comp.setParams ({ v[crush], 10.0f, v[attack], v[release], 3.0f, -v[crush] * 0.6f, 1.0f });
+        const int nc = std::min (nch, 2);
+        float* w[2] = { wet[0].data(), wet[1].data() };
+        for (int c = 0; c < nc; ++c)
+            std::copy (ch[c], ch[c] + n, w[c]);
+        comp.process (w, nc, n);
+        pushMeterMax (comp.popGainReductionDb());
+
+        for (int i = 0; i < n; ++i)
+        {
+            const float a = amountS.next();
+            for (int c = 0; c < nc; ++c)
+            {
+                const float shaped = highShelf[(size_t) c].process (lowShelf[(size_t) c].process (w[c][i]));
+                ch[c][i] += shaped * a;
+            }
+        }
+    }
+
+private:
+    double sampleRate = 44100.0;
+    Compressor comp;
+    std::array<std::vector<float>, 2> wet;
+    std::array<Biquad, 2> lowShelf, highShelf;
+    Smooth amountS;
+    float lastPunch = -100.0f, lastAir = -100.0f;
+};
+} // namespace
+
+ModuleInfo makeGateInfo()
+{
+    return { "gate", "Gate", "Gate", "C\xe1\xbb\x95ng t\xe1\xba\xa1p \xc3\xa2m: h\xe1\xba\xa1 nh\xe1\xbb\x8f ti\xe1\xba\xbfng \xe1\xbb\x93n gi\xe1\xbb\xaf" "a c\xc3\xa1" "c c\xc3\xa2u", Category::Dynamics, "gate_on", true,
+             {
+                 P::db ("gate_threshold", "Gate Threshold", "Threshold", -80.0f, 0.0f, -50.0f),
+                 P::db ("gate_range", "Gate Range", "Range", 0.0f, 80.0f, 30.0f),
+                 P::ms ("gate_attack", "Gate Attack", "Attack", 0.1f, 50.0f, 1.0f, 3.0f),
+                 P::ms ("gate_hold", "Gate Hold", "Hold", 0.0f, 500.0f, 50.0f, 60.0f),
+                 P::ms ("gate_release", "Gate Release", "Release", 5.0f, 1000.0f, 120.0f, 120.0f),
+             },
+             [] { return std::make_unique<Gate>(); }, MeterKind::GainReduction };
+}
+
+ModuleInfo makeDeEsserInfo()
+{
+    return { "deess", "De-esser", "DeEsser", "Gi\xe1\xba\xa3m \xc3\xa2m x\xc3\xac (s, x, ch). Split ch\xe1\xbb\x89 n\xc3\xa9n d\xe1\xba\xa3i cao, Wide n\xc3\xa9n c\xe1\xba\xa3 t\xc3\xadn hi\xe1\xbb\x87u", Category::Vocal, "deess_on", true,
+             {
+                 P::hz ("deess_freq", "DeEsser Freq", "Freq", 2000.0f, 12000.0f, 6500.0f),
+                 P::db ("deess_threshold", "DeEsser Threshold", "Threshold", -60.0f, 0.0f, -30.0f),
+                 P::db ("deess_range", "DeEsser Range", "Range", 0.0f, 24.0f, 10.0f),
+                 P::choice ("deess_mode", "DeEsser Mode", "Mode", "Split|Wide", 0),
+             },
+             [] { return std::make_unique<DeEsser>(); }, MeterKind::GainReduction };
+}
+
+ModuleInfo makeBreathInfo()
+{
+    return { "breath", "Breath Control", "Breath", "T\xe1\xbb\xb1 h\xe1\xba\xa1 ti\xe1\xba\xbfng th\xe1\xbb\x9f gi\xe1\xbb\xaf" "a c\xc3\xa1" "c c\xc3\xa2u h\xc3\xa1t", Category::Vocal, "breath_on", true,
+             {
+                 P::db ("breath_threshold", "Breath Threshold", "Threshold", -70.0f, -10.0f, -35.0f),
+                 P::db ("breath_reduction", "Breath Reduction", "Reduction", 0.0f, 30.0f, 12.0f),
+                 P::pct ("breath_sensitivity", "Breath Sensitivity", "Sensitivity", 0.0f, 100.0f, 50.0f),
+             },
+             [] { return std::make_unique<BreathControl>(); }, MeterKind::GainReduction };
+}
+
+ModuleInfo makeTransientInfo()
+{
+    return { "trans", "Transient Shaper", "Transient", "T\xc4\x83ng/gi\xe1\xba\xa3m \xc4\x91\xe1\xbb\x99 b\xe1\xba\xaft (attack) v\xc3\xa0 \xc4\x91u\xc3\xb4i (sustain) c\xe1\xbb\xa7" "a tr\xe1\xbb\x91ng, 808, guitar", Category::Dynamics, "trans_on", true,
+             {
+                 P::pct ("trans_attack", "Transient Attack", "Attack", -100.0f, 100.0f, 0.0f),
+                 P::pct ("trans_sustain", "Transient Sustain", "Sustain", -100.0f, 100.0f, 0.0f),
+                 P::db ("trans_output", "Transient Output", "Output", -12.0f, 12.0f, 0.0f),
+             },
+             [] { return std::make_unique<TransientShaper>(); }, MeterKind::None };
+}
+
+ModuleInfo makeGlueInfo()
+{
+    return { "glue", "Glue Comp", "Glue", "Compressor bus l\xc3\xa0m d\xc3\xadnh nh\xc3\xb3m nh\xe1\xba\xa1" "c c\xe1\xbb\xa5 (Auto = release t\xe1\xbb\xb1 \xc4\x91\xe1\xbb\x99ng). Ext d\xc3\xb9ng sidechain", Category::Master, "glue_on", true,
+             {
+                 P::db ("glue_threshold", "Glue Threshold", "Threshold", -40.0f, 0.0f, -12.0f),
+                 P::choice ("glue_ratio", "Glue Ratio", "Ratio", "2:1|4:1|10:1", 0),
+                 P::choice ("glue_attack", "Glue Attack", "Attack", "0.1 ms|0.3 ms|1 ms|3 ms|10 ms|30 ms", 4),
+                 P::choice ("glue_release", "Glue Release", "Release", "0.1 s|0.2 s|0.4 s|0.6 s|0.8 s|1.2 s|Auto", 6),
+                 P::db ("glue_makeup", "Glue Makeup", "Makeup", 0.0f, 20.0f, 0.0f),
+                 P::pct ("glue_mix", "Glue Mix", "Mix", 0.0f, 100.0f, 100.0f),
+                 P::hz ("glue_sc_hpf", "Glue SC HPF", "SC HPF", 20.0f, 300.0f, 60.0f),
+                 P::toggle ("glue_external", "Glue External SC", "Ext SC", false),
+             },
+             [] { return std::make_unique<GlueCompressor>(); }, MeterKind::GainReduction };
+}
+
+ModuleInfo makeParallelInfo()
+{
+    return { "parallel", "Parallel Comp", "Parallel", "N\xc3\xa9n song song ki\xe1\xbb\x83u New York: tr\xe1\xbb\x99n b\xe1\xba\xa3n n\xc3\xa9n m\xe1\xba\xa1nh d\xc6\xb0\xe1\xbb\x9bi t\xc3\xadn hi\xe1\xbb\x87u g\xe1\xbb\x91" "c", Category::Dynamics, "parallel_on", true,
+             {
+                 P::pct ("parallel_amount", "Parallel Amount", "Amount", 0.0f, 100.0f, 40.0f),
+                 P::db ("parallel_crush", "Parallel Crush", "Crush", -50.0f, 0.0f, -30.0f),
+                 P::ms ("parallel_attack", "Parallel Attack", "Attack", 0.1f, 30.0f, 1.0f, 3.0f),
+                 P::ms ("parallel_release", "Parallel Release", "Release", 20.0f, 500.0f, 80.0f, 100.0f),
+                 P::db ("parallel_punch", "Parallel Punch", "Punch", 0.0f, 12.0f, 3.0f),
+                 P::db ("parallel_air", "Parallel Air", "Air", 0.0f, 12.0f, 3.0f),
+             },
+             [] { return std::make_unique<ParallelCompression>(); }, MeterKind::GainReduction };
+}
+} // namespace ttmix::dsp

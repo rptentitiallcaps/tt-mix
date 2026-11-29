@@ -1,5 +1,7 @@
 #include "ModulePanels.h"
 
+#include <map>
+
 namespace ttmix::ui
 {
 namespace
@@ -8,12 +10,6 @@ constexpr double minFreq = 20.0, maxFreq = 20000.0, curveRangeDb = 18.0;
 
 juce::String utf8 (const char* s) { return juce::String::fromUTF8 (s); }
 
-void layoutRow (juce::Rectangle<int> area, std::initializer_list<juce::Component*> items)
-{
-    const int w = area.getWidth() / (int) items.size();
-    for (auto* c : items)
-        c->setBounds (area.removeFromLeft (w).reduced (4));
-}
 } // namespace
 
 // ---- EqCurve ------------------------------------------------------------------------
@@ -23,9 +19,20 @@ float EqCurve::xForFreq (double f, float width)
     return (float) (std::log (f / minFreq) / std::log (maxFreq / minFreq)) * width;
 }
 
+dsp::EqModule::Settings readEqSettings (APVTS& state)
+{
+    dsp::EqModule::Settings s {};
+    for (int b = 0; b < dsp::EqModule::numBands; ++b)
+    {
+        auto get = [&] (const char* f) { return state.getRawParameterValue (ids::eqBand (b, f))->load(); };
+        s[(size_t) b] = { get ("on") > 0.5f, get ("freq"), get ("gain"), get ("q") };
+    }
+    return s;
+}
+
 void EqCurve::refresh()
 {
-    const auto s = processor.readEqSettings();
+    const auto s = readEqSettings (processor.getApvts());
     const bool on = processor.getApvts().getRawParameterValue (ids::eqOn)->load() > 0.5f;
 
     bool changed = firstPaint || on != eqOn;
@@ -181,83 +188,196 @@ void EqPanel::resized()
     }
 }
 
-// ---- CompressorPanel ----------------------------------------------------------------
+// ---- GenericPanel -------------------------------------------------------------------
 
-CompressorPanel::CompressorPanel (TTMixProcessor& p)
-    : processor (p),
-      threshold (p.getApvts(), ids::compThreshold, "Threshold"),
-      ratio (p.getApvts(), ids::compRatio, "Ratio"),
-      attack (p.getApvts(), ids::compAttack, "Attack"),
-      release (p.getApvts(), ids::compRelease, "Release"),
-      knee (p.getApvts(), ids::compKnee, "Knee"),
-      makeup (p.getApvts(), ids::compMakeup, "Makeup"),
-      mix (p.getApvts(), ids::compMix, "Mix")
+GenericPanel::GenericPanel (TTMixProcessor& p, int index) : processor (p), moduleIndex (index)
 {
-    for (auto* c : std::initializer_list<juce::Component*> { &threshold, &ratio, &attack, &release, &knee, &makeup, &mix, &gr })
-        addAndMakeVisible (c);
+    auto& state = p.getApvts();
+    const auto& info = modules()[(size_t) index];
+
+    for (const auto& spec : info.params)
+    {
+        const auto caption = utf8 (spec.label);
+        std::unique_ptr<juce::Component> c;
+        if (spec.unit == dsp::Unit::Toggle)
+            c = std::make_unique<LabelledSwitch> (state, spec.id, caption);
+        else if (spec.unit == dsp::Unit::Choice)
+            c = std::make_unique<ChoiceBox> (state, spec.id, caption);
+        else
+            c = std::make_unique<Knob> (state, spec.id, caption);
+
+        const auto groupName = spec.group != nullptr ? utf8 (spec.group) : juce::String();
+        auto it = std::find_if (groups.begin(), groups.end(), [&] (const Group& g) { return g.name == groupName; });
+        if (it == groups.end())
+        {
+            groups.push_back ({ groupName, {} });
+            it = groups.end() - 1;
+        }
+        it->controls.push_back (c.get());
+        addAndMakeVisible (*c);
+        owned.push_back (std::move (c));
+    }
+
+    // Many small groups (voices, bands) read best as columns; big groups stay as rows on top.
+    size_t small = 0;
+    firstColumnGroup = (int) groups.size();
+    for (size_t g = 0; g < groups.size(); ++g)
+    {
+        if (groups[g].controls.size() <= 4 && groups[g].name.isNotEmpty())
+        {
+            if (small == 0)
+                firstColumnGroup = (int) g;
+            ++small;
+        }
+    }
+    columns = small >= 4;
+    if (! columns)
+        firstColumnGroup = (int) groups.size();
+
+    for (auto& g : groups)
+    {
+        auto label = std::make_unique<juce::Label> (juce::String(), g.name.toUpperCase());
+        label->setFont (hudFont (11.5f, true));
+        label->setColour (juce::Label::textColourId, colours::accent);
+        label->setJustificationType (juce::Justification::centred);
+        addAndMakeVisible (*label);
+        groupLabels.push_back (std::move (label));
+    }
+
+    if (info.meter != dsp::MeterKind::None)
+    {
+        meter = std::make_unique<ModuleMeter> (info.meter);
+        addAndMakeVisible (*meter);
+    }
+
+    description.setText (utf8 (info.description), juce::dontSendNotification);
+    description.setColour (juce::Label::textColourId, colours::textDim);
+    description.setFont (hudFont (11.5f));
+    description.setJustificationType (juce::Justification::centredLeft);
+    addAndMakeVisible (description);
 }
 
-void CompressorPanel::refresh()
+void GenericPanel::refresh()
 {
-    gr.setReduction (processor.popCompGainReduction());
+    if (meter != nullptr)
+        meter->setValue (processor.popModuleMeter (moduleIndex));
 }
 
-void CompressorPanel::resized()
+void GenericPanel::paint (juce::Graphics& g)
 {
-    auto area = getLocalBounds().reduced (8);
-    gr.setBounds (area.removeFromRight (60));
-    auto top = area.removeFromTop (area.getHeight() / 2);
-    layoutRow (top, { &threshold, &ratio, &attack, &release });
-    layoutRow (area.withTrimmedRight (area.getWidth() / 4), { &knee, &makeup, &mix });
+    // Dotted separators between column groups.
+    if (! columns || firstColumnGroup >= (int) groups.size())
+        return;
+    g.setColour (colours::outline.withAlpha (0.6f));
+    for (size_t i = (size_t) firstColumnGroup + 1; i < groups.size(); ++i)
+    {
+        if (groups[i].controls.empty())
+            continue;
+        const auto b = groups[i].controls.front()->getBounds();
+        for (float y = (float) b.getY() - 18.0f; y < (float) getHeight() - 30.0f; y += 6.0f)
+            g.drawVerticalLine (b.getX() - 3, y, y + 3.0f);
+    }
 }
 
-// ---- LimiterPanel -------------------------------------------------------------------
-
-LimiterPanel::LimiterPanel (TTMixProcessor& p)
-    : processor (p),
-      input (p.getApvts(), ids::limInput, "Input"),
-      ceiling (p.getApvts(), ids::limCeiling, "Ceiling"),
-      release (p.getApvts(), ids::limRelease, "Release")
+juce::Rectangle<int> GenericPanel::getControlArea() const
 {
-    for (auto* c : std::initializer_list<juce::Component*> { &input, &ceiling, &release, &gr, &note })
-        addAndMakeVisible (c);
-
-    note.setText (utf8 ("Limiter c\xc3\xb3 look-ahead 1,5 ms. Input \xc4\x91\xe1\xba\xa9y \xc4\x91\xe1\xbb\x99 l\xe1\xbb\x9bn, "
-                        "Ceiling l\xc3\xa0 m\xe1\xbb\xa9" "c \xc4\x91\xe1\xbb\x89nh t\xe1\xbb\x91i \xc4\x91" "a."),
-                  juce::dontSendNotification);
-    note.setColour (juce::Label::textColourId, colours::textDim);
-    note.setFont (hudFont (11.5f));
-    note.setJustificationType (juce::Justification::centredLeft);
+    auto area = getLocalBounds().reduced (6);
+    area.removeFromBottom (24);
+    if (meter != nullptr)
+        area.removeFromRight (64);
+    return area;
 }
 
-void LimiterPanel::refresh()
+void GenericPanel::resized()
 {
-    gr.setReduction (processor.popLimiterGainReduction());
+    auto area = getLocalBounds().reduced (6);
+    description.setBounds (area.removeFromBottom (22));
+    area.removeFromBottom (2);
+    if (meter != nullptr)
+        meter->setBounds (area.removeFromRight (60));
+
+    if (const int extra = extraHeight(); extra > 0)
+    {
+        layoutExtra (area.removeFromBottom (extra));
+        area.removeFromBottom (6);
+    }
+
+    const int rowGroups = firstColumnGroup;
+    const int colGroups = (int) groups.size() - firstColumnGroup;
+
+    // Rows: each group gets a row; long rows wrap.
+    std::vector<int> rowsPerGroup;
+    int totalRows = 0;
+    const int maxPerRow = juce::jmax (3, area.getWidth() / 96);
+    for (int g = 0; g < rowGroups; ++g)
+    {
+        const int n = (int) groups[(size_t) g].controls.size();
+        const int r = juce::jmax (1, (n + maxPerRow - 1) / maxPerRow);
+        rowsPerGroup.push_back (r);
+        totalRows += r;
+    }
+
+    const int columnHeight = colGroups > 0 ? juce::jmax (area.getHeight() / 2, area.getHeight() - totalRows * 96) : 0;
+    auto rowArea = area.removeFromTop (area.getHeight() - columnHeight);
+    const int rowH = totalRows > 0 ? juce::jmin (110, rowArea.getHeight() / totalRows) : 0;
+
+    for (int g = 0; g < rowGroups; ++g)
+    {
+        auto& group = groups[(size_t) g];
+        const bool named = group.name.isNotEmpty();
+        auto block = rowArea.removeFromTop (rowH * rowsPerGroup[(size_t) g]);
+        auto labelArea = named ? block.removeFromLeft (76) : juce::Rectangle<int>();
+        groupLabels[(size_t) g]->setBounds (labelArea);
+        groupLabels[(size_t) g]->setVisible (named);
+
+        const int n = (int) group.controls.size();
+        const int perRow = juce::jmin (n, maxPerRow);
+        const int cellW = juce::jmin (120, block.getWidth() / juce::jmax (1, perRow));
+        for (int r = 0; r < rowsPerGroup[(size_t) g]; ++r)
+        {
+            auto row = block.removeFromTop (rowH);
+            const int inRow = juce::jmin (perRow, n - r * perRow);
+            row = row.withSizeKeepingCentre (cellW * inRow, row.getHeight());
+            for (int k = 0; k < inRow; ++k)
+                group.controls[(size_t) (r * perRow + k)]->setBounds (row.removeFromLeft (cellW).reduced (3));
+        }
+    }
+
+    if (colGroups > 0)
+    {
+        auto cols = area;
+        const int colW = cols.getWidth() / colGroups;
+        for (int g = firstColumnGroup; g < (int) groups.size(); ++g)
+        {
+            auto& group = groups[(size_t) g];
+            auto col = cols.removeFromLeft (colW).reduced (3, 0);
+            groupLabels[(size_t) g]->setBounds (col.removeFromTop (18));
+            const int n = (int) group.controls.size();
+            const int cellH = juce::jmin (92, col.getHeight() / juce::jmax (1, n));
+            for (auto* c : group.controls)
+                c->setBounds (col.removeFromTop (cellH).reduced (1));
+        }
+    }
 }
 
-void LimiterPanel::resized()
+std::unique_ptr<ModulePanel> createPanel (TTMixProcessor& p, int index)
 {
-    auto area = getLocalBounds().reduced (8);
-    gr.setBounds (area.removeFromRight (60));
-    note.setBounds (area.removeFromBottom (24));
-    auto row = area.withSizeKeepingCentre (area.getWidth(), juce::jmin (area.getHeight(), 170));
-    layoutRow (row.withTrimmedRight (row.getWidth() / 4), { &input, &ceiling, &release });
+    if (! juce::isPositiveAndBelow (index, numModules()))
+        return {};
+    if (juce::String (modules()[(size_t) index].key) == "eq")
+        return std::make_unique<EqPanel> (p);
+    return std::make_unique<GenericPanel> (p, index);
 }
 
 // ---- ModuleSlot ---------------------------------------------------------------------
 
-namespace
-{
-juce::String onParamFor (int moduleId)
-{
-    return moduleId == moduleEq ? ids::eqOn : moduleId == moduleComp ? ids::compOn : ids::limOn;
-}
-}
-
-ModuleSlot::ModuleSlot (APVTS& state, int id)
-    : moduleId (id), power (state, onParamFor (id), juce::String())
+ModuleSlot::ModuleSlot (APVTS& state, int index)
+    : moduleIndex (index), power (state, modules()[(size_t) index].onId, juce::String())
 {
     addAndMakeVisible (power);
+    remove.setTooltip (utf8 ("G\xe1\xbb\xa1 module kh\xe1\xbb\x8fi chu\xe1\xbb\x97i"));
+    remove.onClick = [this] { if (onRemove) onRemove (moduleIndex); };
+    addAndMakeVisible (remove);
 }
 
 void ModuleSlot::setSelected (bool s)
@@ -275,30 +395,30 @@ void ModuleSlot::paint (juce::Graphics& g)
     drawHudPanel (g, area, selected || dragOver, 8.0f);
 
     const bool on = power.getButton().getToggleState();
-    auto textArea = area.reduced (12.0f, 6.0f).withTrimmedRight (50.0f);
+    auto textArea = area.reduced (10.0f, 5.0f).withTrimmedRight (44.0f);
 
     g.setColour (on ? colours::text : colours::textDim);
-    g.setFont (hudFont (15.0f, true));
-    g.drawText (moduleName (moduleId).toUpperCase(), textArea.removeFromTop (textArea.getHeight() * 0.6f),
-                juce::Justification::bottomLeft);
+    g.setFont (hudFont (13.0f, true));
+    g.drawFittedText (moduleName (moduleIndex).toUpperCase(), textArea.removeFromTop (textArea.getHeight() * 0.6f).toNearestInt(),
+                      juce::Justification::bottomLeft, 1, 0.8f);
 
-    g.setFont (hudFont (10.0f));
+    g.setFont (hudFont (9.5f));
     g.setColour (on ? colours::accent : colours::hot.withAlpha (0.8f));
-    g.drawText (on ? "ONLINE" : "OFFLINE", textArea.removeFromLeft (60.0f), juce::Justification::centredLeft);
-    g.setColour (colours::textDim);
-    g.drawText (utf8 ("k\xc3\xa9o \xc4\x91\xe1\xbb\x83 \xc4\x91\xe1\xbb\x95i th\xe1\xbb\xa9 t\xe1\xbb\xb1"), textArea,
-                juce::Justification::centredLeft);
+    g.drawText (on ? "ONLINE" : "OFFLINE", textArea, juce::Justification::centredLeft);
 }
 
 void ModuleSlot::resized()
 {
-    power.setBounds (getLocalBounds().removeFromRight (52).withSizeKeepingCentre (44, 22));
+    auto area = getLocalBounds().reduced (4);
+    auto right = area.removeFromRight (40);
+    remove.setBounds (right.removeFromTop (16).withSizeKeepingCentre (18, 16));
+    power.setBounds (right.withSizeKeepingCentre (36, 20));
 }
 
 void ModuleSlot::mouseDown (const juce::MouseEvent&)
 {
     if (onSelect)
-        onSelect (moduleId);
+        onSelect (moduleIndex);
 }
 
 void ModuleSlot::mouseDrag (const juce::MouseEvent& e)
@@ -308,12 +428,12 @@ void ModuleSlot::mouseDrag (const juce::MouseEvent& e)
 
     if (auto* container = juce::DragAndDropContainer::findParentDragContainerFor (this))
         if (! container->isDragAndDropActive())
-            container->startDragging (juce::var (moduleId), this);
+            container->startDragging (juce::var (moduleIndex), this);
 }
 
 bool ModuleSlot::isInterestedInDragSource (const SourceDetails& details)
 {
-    return details.description.isInt() && (int) details.description != moduleId;
+    return details.description.isInt() && (int) details.description != moduleIndex;
 }
 
 void ModuleSlot::itemDragEnter (const SourceDetails&)
@@ -332,65 +452,19 @@ void ModuleSlot::itemDropped (const SourceDetails& details)
 {
     dragOver = false;
     repaint();
-    if (onSwap)
-        onSwap ((int) details.description, moduleId);
+    if (onMove)
+        onMove ((int) details.description, moduleIndex);
 }
 
 // ---- ModuleStrip --------------------------------------------------------------------
 
-ModuleStrip::ModuleStrip (TTMixProcessor& p) : processor (p)
-{
-    for (int id = 0; id < numModules; ++id)
-    {
-        auto slot = std::make_unique<ModuleSlot> (p.getApvts(), id);
-        slot->onSelect = [this] (int m) { if (onSelect) onSelect (m); };
-        slot->onSwap = [this] (int from, int to)
-        {
-            auto order = processor.getModuleOrder();
-            auto a = std::find (order.begin(), order.end(), from);
-            auto b = std::find (order.begin(), order.end(), to);
-            if (a != order.end() && b != order.end())
-            {
-                std::iter_swap (a, b);
-                processor.setModuleOrder (order);
-                refreshOrder();
-            }
-        };
-        addAndMakeVisible (*slot);
-        slots[(size_t) id] = std::move (slot);
-    }
-    shownOrder = processor.getModuleOrder();
-}
-
-void ModuleStrip::select (int moduleId)
-{
-    for (auto& s : slots)
-        s->setSelected (s->getModuleId() == moduleId);
-}
-
-void ModuleStrip::refreshOrder()
-{
-    const auto order = processor.getModuleOrder();
-    if (order != shownOrder)
-    {
-        shownOrder = order;
-        resized();
-        repaint();
-    }
-
-    for (auto& s : slots)
-        s->repaint();
-}
-
-void ModuleStrip::paint (juce::Graphics& g)
+void ModuleStrip::Content::paint (juce::Graphics& g)
 {
     // Signal path: dashed line with chevrons between slots.
-    const int gap = 28;
-    const int slotW = (getWidth() - gap * (numModules + 1)) / numModules;
     const float y = (float) getHeight() * 0.5f;
-    for (int i = 0; i <= numModules; ++i)
+    for (int i = 0; i <= count; ++i)
     {
-        const float x = (float) (i * (slotW + gap));
+        const float x = (float) (i * (slotWidth + gap));
         g.setColour (colours::accentDim);
         for (float d = x + 3.0f; d < x + (float) gap - 8.0f; d += 5.0f)
             g.drawHorizontalLine ((int) y, d, d + 2.5f);
@@ -402,14 +476,134 @@ void ModuleStrip::paint (juce::Graphics& g)
     }
 }
 
+ModuleStrip::ModuleStrip (TTMixProcessor& p) : processor (p)
+{
+    viewport.setViewedComponent (&content, false);
+    viewport.setScrollBarsShown (false, true);
+    viewport.setScrollBarThickness (6);
+    addAndMakeVisible (viewport);
+
+    addButton.setTooltip (utf8 ("Th\xc3\xaam module v\xc3\xa0o chu\xe1\xbb\x97i"));
+    addButton.onClick = [this] { showAddMenu(); };
+    content.addAndMakeVisible (addButton);
+    rebuild();
+}
+
+void ModuleStrip::select (int index)
+{
+    selected = index;
+    for (auto& s : slots)
+        s->setSelected (s->getModuleIndex() == index);
+}
+
+void ModuleStrip::refreshChain()
+{
+    if (processor.getChainVersion() != shownVersion)
+        rebuild();
+
+    for (auto& s : slots)
+        s->repaint();
+}
+
+void ModuleStrip::rebuild()
+{
+    shownVersion = processor.getChainVersion();
+    const auto chain = processor.getChain();
+    slots.clear();
+
+    for (int index : chain)
+    {
+        auto slot = std::make_unique<ModuleSlot> (processor.getApvts(), index);
+        slot->onSelect = [this] (int m) { if (onSelect) onSelect (m); };
+        slot->onMove = [this] (int moving, int target)
+        {
+            auto c = processor.getChain();
+            auto from = std::find (c.begin(), c.end(), moving);
+            if (from == c.end())
+                return;
+            const int fromPos = (int) (from - c.begin());
+            const int toPos = (int) (std::find (c.begin(), c.end(), target) - c.begin());
+            c.erase (from);
+            c.insert (c.begin() + juce::jmin (toPos, (int) c.size()), moving);
+            juce::ignoreUnused (fromPos);
+            processor.getUndoManager().beginNewTransaction();
+            processor.setChain (c);
+        };
+        slot->onRemove = [this] (int m)
+        {
+            auto c = processor.getChain();
+            c.erase (std::remove (c.begin(), c.end(), m), c.end());
+            processor.getUndoManager().beginNewTransaction();
+            processor.setChain (c);
+            if (onSelect)
+                onSelect (c.empty() ? -1 : c.front());
+        };
+        slot->setSelected (index == selected);
+        content.addAndMakeVisible (*slot);
+        slots.push_back (std::move (slot));
+    }
+
+    resized();
+    content.repaint();
+}
+
+void ModuleStrip::showAddMenu()
+{
+    const auto chain = processor.getChain();
+    juce::PopupMenu menu;
+    std::map<int, juce::PopupMenu> byCategory;
+    for (int i = 0; i < numModules(); ++i)
+    {
+        const auto& m = modules()[(size_t) i];
+        const bool used = std::find (chain.begin(), chain.end(), i) != chain.end();
+        byCategory[(int) m.category].addItem (i + 1, utf8 (m.name), ! used, used);
+    }
+    for (auto& [cat, sub] : byCategory)
+        menu.addSubMenu (categoryName ((dsp::Category) cat), sub);
+
+    juce::Component::SafePointer<ModuleStrip> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addButton), [safe] (int result)
+    {
+        if (safe == nullptr || result <= 0)
+            return;
+        auto c = safe->processor.getChain();
+        const int index = result - 1;
+        if (std::find (c.begin(), c.end(), index) != c.end())
+            return;
+        // Insert before a trailing limiter / dither so the safety stage stays last.
+        auto pos = c.end();
+        while (pos != c.begin())
+        {
+            const juce::String key (modules()[(size_t) *(pos - 1)].key);
+            if (key != "lim" && key != "dither")
+                break;
+            --pos;
+        }
+        c.insert (pos, index);
+        safe->processor.getUndoManager().beginNewTransaction();
+        safe->processor.setChain (c);
+        if (safe->onSelect)
+            safe->onSelect (index);
+    });
+}
+
 void ModuleStrip::resized()
 {
-    const int gap = 28;
-    const int slotW = (getWidth() - gap * (numModules + 1)) / numModules;
-    for (int pos = 0; pos < numModules; ++pos)
+    viewport.setBounds (getLocalBounds());
+    const int count = (int) slots.size();
+    const int avail = getWidth() - 50;
+    content.gap = 22;
+    content.count = count;
+    content.slotWidth = count > 0 ? juce::jlimit (128, 190, (avail - content.gap * (count + 1)) / count) : 150;
+
+    const int h = getHeight() - (count * (content.slotWidth + content.gap) + 60 > getWidth() ? 8 : 0);
+    int x = content.gap;
+    for (auto& s : slots)
     {
-        const int id = shownOrder[(size_t) pos];
-        slots[(size_t) id]->setBounds (gap + pos * (slotW + gap), 4, slotW, getHeight() - 8);
+        s->setBounds (x, 4, content.slotWidth, h - 8);
+        x += content.slotWidth + content.gap;
     }
+    addButton.setBounds (x, h / 2 - 15, 36, 30);
+    content.setSize (juce::jmax (getWidth(), x + 50), h);
 }
 } // namespace ttmix::ui

@@ -72,6 +72,14 @@ struct BiquadCoeffs
                           1.0 + alpha, -2.0 * c, 1.0 - alpha);
     }
 
+    // Band-pass with 0 dB gain at the centre.
+    static BiquadCoeffs bandPass (double sr, double freq, double q) noexcept
+    {
+        const double w = 2.0 * pi * clampFreq (sr, freq) / sr;
+        const double alpha = std::sin (w) / (2.0 * q);
+        return normalise (alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * std::cos (w), 1.0 - alpha);
+    }
+
     static BiquadCoeffs lowPass (double sr, double freq, double q) noexcept
     {
         const double w = 2.0 * pi * clampFreq (sr, freq) / sr;
