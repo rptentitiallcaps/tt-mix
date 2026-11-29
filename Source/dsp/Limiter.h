@@ -1,0 +1,70 @@
+#pragma once
+
+#include <atomic>
+#include <vector>
+
+namespace ttmix::dsp
+{
+// Look-ahead peak limiter.
+// Gain path: required gain -> sliding minimum over the look-ahead window -> release
+// smoothing -> moving average over the same window. The moving average guarantees the
+// gain has fully reached its target when the peak leaves the delay line, so the output
+// stays under the ceiling without hard clipping (a final clamp only catches rounding).
+// The delay is always running, also when the limiter is off, so latency never changes.
+class Limiter
+{
+public:
+    struct Params
+    {
+        bool enabled = true;
+        float inputGainDb = 0.0f;
+        float ceilingDb = -1.0f;
+        float releaseMs = 50.0f;
+    };
+
+    static constexpr double lookaheadMs = 1.5;
+
+    void prepare (double sampleRate, int numChannels);
+    void reset() noexcept;
+    void setParams (const Params& p) noexcept;
+    void process (float* const* channels, int numChannels, int numSamples) noexcept;
+
+    int getLatencySamples() const noexcept { return window - 1; }
+    float popGainReductionDb() noexcept { return grMeter.exchange (0.0f); }
+
+private:
+    struct MinQueue
+    {
+        std::vector<float> values;
+        std::vector<long long> indices;
+        int head = 0, size = 0, capacity = 0;
+
+        void init (int cap);
+        void clear() noexcept { head = size = 0; }
+        float push (long long index, float value, int windowLength) noexcept;
+    };
+
+    double sampleRate = 44100.0;
+    int window = 1;
+    int channelsPrepared = 0;
+    Params params;
+
+    std::vector<std::vector<float>> delay;
+    int delayPos = 0;
+
+    MinQueue minQueue;
+    long long sampleIndex = 0;
+
+    std::vector<double> box;
+    double boxSum = 0.0;
+    int boxPos = 0;
+
+    double env = 1.0;
+    double releaseCoef = 0.0;
+    float inputGain = 1.0f, inputGainTarget = 1.0f;
+    float ceiling = 1.0f, ceilingTarget = 1.0f;
+    float smoothStep = 0.001f;
+
+    std::atomic<float> grMeter { 0.0f };
+};
+} // namespace ttmix::dsp

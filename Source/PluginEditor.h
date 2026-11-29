@@ -1,0 +1,62 @@
+#pragma once
+
+#include "PluginProcessor.h"
+#include "ui/LookAndFeel.h"
+#include "ui/ModulePanels.h"
+#include "ui/Widgets.h"
+
+namespace ttmix
+{
+class TTMixEditor : public juce::AudioProcessorEditor,
+                    public juce::DragAndDropContainer,
+                    private juce::Timer
+{
+public:
+    explicit TTMixEditor (TTMixProcessor&);
+    ~TTMixEditor() override;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    void timerCallback() override;
+    void selectModule (int moduleId);
+    void refreshPresetList();
+    void loadPresetAt (int index);
+    void stepPreset (int delta);
+    void showSavePresetDialog();
+    void updateABButtons();
+
+    TTMixProcessor& processor;
+    ui::TTLookAndFeel lookAndFeel;
+    juce::TooltipWindow tooltips { this, 600 };
+
+    // Header
+    juce::Label title;
+    juce::ComboBox roleBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> roleAttachment;
+    juce::ComboBox presetBox;
+    juce::TextButton prevPreset { "<" }, nextPreset { ">" }, savePreset;
+    juce::TextButton abA { "A" }, abB { "B" };
+    juce::TextButton undoButton, redoButton;
+    ui::Switch bypass;
+
+    // Chain and detail panels
+    ui::ModuleStrip strip;
+    ui::EqPanel eqPanel;
+    ui::CompressorPanel compPanel;
+    ui::LimiterPanel limPanel;
+    int selectedModule = moduleEq;
+
+    // Side bar
+    ui::LevelMeter inMeter { "IN" }, outMeter { "OUT" };
+    ui::LoudnessDisplay loudness;
+    ui::Knob inGain, outGain;
+    ui::Switch phase, mono;
+
+    juce::Array<PresetManager::Entry> presetEntries;
+    int lastRole = -1;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TTMixEditor)
+};
+} // namespace ttmix

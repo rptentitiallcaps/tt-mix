@@ -1,0 +1,22 @@
+# TT Mix: hướng dẫn cho Claude
+
+Người dùng là đạo diễn, rapper ở Việt Nam, không viết code. Claude viết toàn bộ code; người dùng nghe thử trên Windows. Trả lời tiếng Việt, ngắn, không emoji, hỏi xác nhận trước khi làm việc ngoài phạm vi đã giao.
+
+Đặc tả là nguồn sự thật: https://claude.ai/artifact/75st5ZHn415YZZJNPhNRrZ (lộ trình, module, quyết định đã chốt).
+
+## Quy tắc kỹ thuật
+
+- Audio thread (`processBlock` và mọi thứ trong `Source/dsp/`): không cấp phát bộ nhớ, không khóa, không I/O. Cấp phát trong `prepare`.
+- Code DSP nằm trong `Source/dsp/`, không include header UI, để test được trong `TTMixTests`.
+- Mỗi module DSP mới phải có test trong `Tests/DspTests.cpp`.
+- Tham số mới khai báo trong `Parameters.cpp` với `ParameterID{id, 1}`; không đổi ID đã phát hành (làm hỏng project cũ của người dùng).
+- Thông số thay đổi phải được làm mượt (không click khi vặn knob).
+- Độ trễ báo cho DAW phải cố định, kể cả khi bypass hay tắt module.
+- Chữ tiếng Việt trong code C++: dùng `juce::String::fromUTF8` với escape UTF-8.
+- Chỉ lấy chức năng từ plug-in thương mại; không chép giao diện, tên, preset.
+
+## Kiểm tra trước khi đẩy
+
+1. `cmake --build build` không có warning mới từ `Source/`.
+2. `TTMixTests` đạt toàn bộ.
+3. GitHub Actions (Windows) xanh, gồm pluginval strictness 5.
