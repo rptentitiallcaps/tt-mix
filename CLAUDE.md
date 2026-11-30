@@ -16,6 +16,8 @@ Người dùng là đạo diễn, rapper ở Việt Nam, không viết code. Cla
 - Chữ tiếng Việt trong code C++: dùng `juce::String::fromUTF8` với escape UTF-8.
 - Chỉ lấy chức năng từ plug-in thương mại; không chép giao diện, tên, preset.
 - Tên hiển thị "Bếp Anh Trung" (file và DAW: "Bep Anh Trung"). Không đổi PLUGIN_CODE, PLUGIN_MANUFACTURER_CODE, tên target CMake hay tag state "TTMixState": project cũ cần chúng.
+- Font giao diện: Be Vietnam Pro (OFL, nhúng từ Resources/Fonts qua BinaryData). Dùng `hudFont (size, bold)`; bold = SemiBold cho chữ nổi bật. Không dùng font hệ thống.
+- Preset module: pack nằm trong `Source/dsp/ModulePresets.cpp` (test kiểm ID, khoảng giá trị). Module mới cần ít nhất 3 preset.
 - Giao diện v2: mỗi module là một thiết bị (Source/ui/Device): họ màu theo key, màn hình DeviceScreen vẽ từ tham số. Module mới cần thêm vào familyOf và một nhánh vẽ trong DeviceScreen::drawModule.
 
 ## Kiểm tra trước khi đẩy

@@ -48,7 +48,9 @@ set(TTMIX_DSP_SOURCES
     Source/dsp/PitchModules.cpp
     Source/dsp/MasterModules.cpp
     Source/dsp/SpectralModules.cpp
-    Source/dsp/VocoderModule.cpp)
+    Source/dsp/VocoderModule.cpp
+    Source/dsp/ModulePresets.h
+    Source/dsp/ModulePresets.cpp)
 
 juce_add_plugin(TTMix
     COMPANY_NAME "tai thung studio"
@@ -98,8 +100,16 @@ target_compile_definitions(TTMix PUBLIC
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0)
 
+# Interface font: Be Vietnam Pro (SIL Open Font License, see Resources/Fonts/OFL.txt).
+juce_add_binary_data(TTMixFonts
+    NAMESPACE TTMixFonts
+    SOURCES
+        Resources/Fonts/BeVietnamPro-Regular.ttf
+        Resources/Fonts/BeVietnamPro-SemiBold.ttf)
+
 target_link_libraries(TTMix
     PRIVATE
+        TTMixFonts
         juce::juce_audio_utils
         juce::juce_dsp
     PUBLIC

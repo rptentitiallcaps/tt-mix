@@ -19,7 +19,7 @@ RefMatchPanel::RefMatchPanel (TTMixProcessor& p, int index)
 {
     loadButton.setButtonText (utf8 ("N\xe1\xba\xa1p b\xc3\xa0i tham chi\xe1\xba\xbfu..."));
     loadButton.onClick = [this] { chooseFile(); };
-    clearButton.setButtonText (utf8 ("Xo\xc3\xa1"));
+    clearButton.setButtonText (utf8 ("X\xc3\xb3" "a"));
     clearButton.onClick = [this]
     {
         processor.clearReference();

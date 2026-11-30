@@ -381,7 +381,7 @@ private:
 
 ModuleInfo makeSaturationInfo()
 {
-    return { "sat", "Saturation", "Saturation", "B\xc3\xa3o h\xc3\xb2" "a: Tape \xe1\xba\xa5m, Tube \xe1\xba\xa5m c\xc3\xb3 h\xc3\xa0i ch\xe1\xba\xb5n, Hard g\xe1\xba\xaft, Fuzz b\xe1\xbb\xa5i (808, vocal rap)", Category::Tone, "sat_on", true,
+    return { "sat", "Saturation", "Saturation", "B\xc3\xa3o h\xc3\xb2" "a: Tape \xe1\xba\xa5m, Tube \xe1\xba\xa5m c\xc3\xb3 h\xc3\xa0i ch\xe1\xba\xb5n, Hard g\xe1\xba\xaft, Fuzz r\xc3\xa8 (808, vocal rap)", Category::Tone, "sat_on", true,
              {
                  P::db ("sat_drive", "Sat Drive", "Drive", 0.0f, 36.0f, 6.0f),
                  P::choice ("sat_type", "Sat Type", "Type", "Tape|Tube|Hard|Fuzz", 0),
@@ -394,7 +394,7 @@ ModuleInfo makeSaturationInfo()
 
 ModuleInfo makeTelephoneInfo()
 {
-    return { "tele", "Telephone", "Telephone", "Ti\xe1\xba\xbfng \xc4\x91i\xe1\xbb\x87n tho\xe1\xba\xa1i / radio / lo-fi: c\xe1\xba\xaft d\xe1\xba\xa3i, b\xc3\xb3p, gi\xe1\xba\xa3m bit", Category::Creative, "tele_on", true,
+    return { "tele", "Telephone", "Telephone", "Ti\xe1\xba\xbfng \xc4\x91i\xe1\xbb\x87n tho\xe1\xba\xa1i / radio / lo-fi: c\xe1\xba\xaft d\xe1\xba\xa3i, l\xc3\xa0m m\xc3\xa9o, gi\xe1\xba\xa3m bit", Category::Creative, "tele_on", true,
              {
                  P::hz ("tele_lowcut", "Tele Low Cut", "Low Cut", 100.0f, 2000.0f, 400.0f),
                  P::hz ("tele_highcut", "Tele High Cut", "High Cut", 1000.0f, 12000.0f, 3200.0f),

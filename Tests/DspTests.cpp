@@ -9,6 +9,7 @@
 #include "dsp/DspUtil.h"
 #include "dsp/Pitch.h"
 #include "dsp/Modules.h"
+#include "dsp/ModulePresets.h"
 
 #include <algorithm>
 #include <cstring>
@@ -930,6 +931,52 @@ void testMixRules()
            "Rules: input light judges -12 good, -40 low, 0 clipping", 0);
 }
 
+// Every module preset must name a real module, use only that module's parameters and stay in range.
+void testModulePresets()
+{
+    using namespace ttmix::dsp;
+    int bad = 0, modulesWithPack = 0;
+    for (const auto& info : moduleRegistry())
+    {
+        int count = 0;
+        std::vector<std::string> names;
+        for (const auto& preset : modulePresets())
+        {
+            if (std::strcmp (preset.moduleKey, info.key) != 0)
+                continue;
+            ++count;
+            if (preset.name == nullptr || *preset.name == 0
+                || std::find (names.begin(), names.end(), preset.name) != names.end())
+            {
+                std::printf ("  bad name in %s pack\n", info.key);
+                ++bad;
+            }
+            names.push_back (preset.name);
+            for (const auto& [id, value] : preset.values)
+            {
+                const auto it = std::find_if (info.params.begin(), info.params.end(),
+                                              [id = id] (const ParamSpec& sp) { return std::strcmp (sp.id, id) == 0; });
+                const bool found = it != info.params.end();
+                const float hi = found ? (it->unit == Unit::Choice ? (float) (countChoices (it->choices) - 1) : it->max) : 0.0f;
+                const float lo = found ? (it->unit == Unit::Choice ? 0.0f : it->min) : 0.0f;
+                if (! found || value < lo || value > hi)
+                {
+                    std::printf ("  %s / %s: %s = %g\n", info.key, preset.name, id, (double) value);
+                    ++bad;
+                }
+            }
+        }
+        if (count >= 3)
+            ++modulesWithPack;
+    }
+    for (const auto& preset : modulePresets())
+        if (moduleIndexForKey (preset.moduleKey) < 0)
+            ++bad;
+
+    check (bad == 0, "Module presets: valid IDs, ranges and names", bad);
+    check (modulesWithPack == (int) moduleRegistry().size(), "Module presets: every module has a pack of 3 or more", modulesWithPack);
+}
+
 void testVocoder()
 {
     {
@@ -1022,6 +1069,7 @@ int main (int argc, char** argv)
     testRefMatch();
     testMixRules();
     testVocoder();
+    testModulePresets();
 
     std::printf (failures == 0 ? "All DSP tests passed\n" : "%d DSP test(s) failed\n", failures);
     return failures == 0 ? 0 : 1;

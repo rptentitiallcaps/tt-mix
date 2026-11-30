@@ -25,7 +25,7 @@ private:
     void selectModule (int moduleIndex);
     juce::Rectangle<int> panelBounds() const;
     void refreshPresetList();
-    void loadPresetAt (int index);
+    void loadPresetById (int itemId);
     void stepPreset (int delta);
     void showSavePresetDialog();
     void updateABButtons();
@@ -66,7 +66,9 @@ private:
     ui::InputLight inputLight;
     ui::LevelMatchControl levelMatch;
 
-    juce::Array<PresetManager::Entry> presetEntries;
+    juce::Array<PresetManager::Entry> presetEntries, moduleEntries;
+    int presetModule = -1; // module whose pack the preset box shows
+    static constexpr int moduleIdBase = 1, chainIdBase = 1001;
     int lastRole = -1;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TTMixEditor)

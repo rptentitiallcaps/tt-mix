@@ -468,7 +468,7 @@ ModuleInfo makeDelayInfo()
 
 ModuleInfo makeThrowInfo()
 {
-    return { "throw", "Throw Delay", "Throw", "N\xc3\xa9m delay v\xc3\xa0o t\xe1\xbb\xab cu\xe1\xbb\x91i c\xc3\xa2u. Auto: t\xe1\xbb\xb1 vang khi ng\xe1\xbb\xab" "ng h\xc3\xa1t. Throw: b\xe1\xba\xadt \xc4\x91\xe1\xbb\x83 n\xc3\xa9m (automation)", Category::Creative, "throw_on", true,
+    return { "throw", "Throw Delay", "Throw", "N\xc3\xa9m delay v\xc3\xa0o cu\xe1\xbb\x91i c\xc3\xa2u. Auto: t\xe1\xbb\xb1 vang khi ng\xe1\xbb\xabng h\xc3\xa1t. Throw: b\xe1\xba\xadt \xc4\x91\xe1\xbb\x83 n\xc3\xa9m (automation)", Category::Creative, "throw_on", true,
              {
                  P::toggle ("throw_throw", "Throw", "Throw", false),
                  P::toggle ("throw_auto", "Throw Auto", "Auto", true),

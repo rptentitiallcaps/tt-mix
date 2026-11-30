@@ -1,17 +1,19 @@
 #include "PresetManager.h"
 #include "PluginProcessor.h"
+#include "dsp/ModulePresets.h"
 
 namespace ttmix
 {
 namespace
 {
 const juce::String presetExtension { ".ttpreset" };
+const juce::String modulePresetExtension { ".ttmodule" };
 
 juce::String utf8 (const char* s) { return juce::String::fromUTF8 (s); }
 } // namespace
 
 PresetManager::PresetManager (TTMixProcessor& p)
-    : processor (p), factory (makeFactoryPresets()), currentName (utf8 ("M\xe1\xba\xb7" "c \xc4\x91\xe1\xbb\x8b" "nh"))
+    : processor (p), factory (makeFactoryPresets()), currentName (utf8 ("M\xe1\xba\xb7" "c \xc4\x91\xe1\xbb\x8bnh"))
 {
 }
 
@@ -30,10 +32,10 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
     // Names use plain Vietnamese with diacritics (UTF-8). Values use parameter IDs; any
     // parameter not listed returns to its default. `order` is the module chain.
     return {
-        { utf8 ("M\xe1\xba\xb7" "c \xc4\x91\xe1\xbb\x8b" "nh"), -1, {}, "eq,comp,lim" },
+        { utf8 ("M\xe1\xba\xb7" "c \xc4\x91\xe1\xbb\x8bnh"), -1, {}, "eq,comp,lim" },
 
         // ---- Vocal ----
-        { utf8 ("Vocal Rap - C\xc6\xa1 b\xe1\xba\xa3n"), vocal,
+        { utf8 ("Vocal rap - C\xc6\xa1 b\xe1\xba\xa3n"), vocal,
           { { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 90 },
             { eqBand (1, "freq"), 200 }, { eqBand (1, "gain"), -1.5f },
             { eqBand (2, "freq"), 300 }, { eqBand (2, "gain"), -2.0f }, { eqBand (2, "q"), 1.2f },
@@ -46,7 +48,7 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
             { limCeiling, -1 } },
           "gate,eq,deess,comp,sat,lim" },
 
-        { utf8 ("Vocal Hook - S\xc3\xa1ng"), vocal,
+        { utf8 ("Vocal hook - S\xc3\xa1ng"), vocal,
           { { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 100 },
             { eqBand (2, "freq"), 300 }, { eqBand (2, "gain"), -2.5f },
             { eqBand (5, "freq"), 5000 }, { eqBand (5, "gain"), 1.5f },
@@ -70,7 +72,7 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
             { limCeiling, -1 } },
           "tune,eq,deess,comp,sat,delay,reverb,lim" },
 
-        { utf8 ("Vocal d\xc3\xa2n gian - Gi\xe1\xbb\xaf lu\xe1\xbb\xb3" "n l\xc3\xa1y"), vocal,
+        { utf8 ("Vocal d\xc3\xa2n gian - Gi\xe1\xbb\xaf luy\xe1\xba\xbfn l\xc3\xa1y"), vocal,
           { { "tune_mode", 2 }, { "tune_scale", 3 }, { "tune_speed", 80 }, { "tune_humanize", 50 },
             { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 90 },
             { eqBand (6, "gain"), 2.0f },
@@ -88,7 +90,7 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
             { limCeiling, -1 } },
           "tune,eq,comp,harmony,reverb,lim" },
 
-        { utf8 ("Adlib - M\xe1\xbb\x8f" "ng"), vocal,
+        { utf8 ("Adlib - M\xe1\xbb\x8fng"), vocal,
           { { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 250 },
             { eqBand (7, "on"), 1 }, { eqBand (7, "freq"), 8000 },
             { eqBand (3, "freq"), 1500 }, { eqBand (3, "gain"), 3.0f },
@@ -177,18 +179,18 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
           "eq,duck,rfilter,lim" },
 
         // ---- Bus ----
-        { utf8 ("Bus Tr\xe1\xbb\x91ng - Keo d\xc3\xadnh"), bus,
+        { utf8 ("Bus tr\xe1\xbb\x91ng - Keo d\xc3\xadnh"), bus,
           { { "glue_threshold", -14 }, { "glue_ratio", 1 }, { "glue_attack", 5 }, { "glue_release", 6 }, { "glue_makeup", 2 }, { "glue_mix", 70 },
             { limCeiling, -1 } },
           "glue,eq,lim" },
 
-        { utf8 ("Bus Beat - Nh\xc6\xb0\xe1\xbb\x9dng vocal"), bus,
+        { utf8 ("Bus beat - Nh\xc6\xb0\xe1\xbb\x9dng vocal"), bus,
           { { "unmask_amount", 60 },
             { "glue_threshold", -12 }, { "glue_makeup", 1 },
             { limCeiling, -1 } },
           "unmask,glue,lim" },
 
-        { utf8 ("Bus Nh\xe1\xba\xa1" "c c\xe1\xbb\xa5 - OTT nh\xe1\xba\xb9"), bus,
+        { utf8 ("Bus nh\xe1\xba\xa1" "c c\xe1\xbb\xa5 - OTT nh\xe1\xba\xb9"), bus,
           { { "mband_depth", 25 },
             { "glue_threshold", -12 },
             { limCeiling, -1 } },
@@ -208,7 +210,7 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
             { limCeiling, -1 }, { limInput, 6 } },
           "mseq,glue,mband,imager,lim,dither" },
 
-        { utf8 ("Master - So b\xc3\xa0i tham chi\xe1\xba\xbfu"), master,
+        { utf8 ("Master - Theo b\xc3\xa0i tham chi\xe1\xba\xbfu"), master,
           { { "refmatch_amount", 60 },
             { "glue_threshold", -12 }, { "glue_makeup", 1 },
             { limCeiling, -1 }, { limInput, 4 } },
@@ -282,6 +284,7 @@ bool PresetManager::load (const Entry& entry)
     }
 
     currentName = entry.name;
+    moduleNames.clear(); // every module took values from the chain preset
     return true;
 }
 
@@ -308,5 +311,134 @@ bool PresetManager::saveUserPreset (const juce::String& name)
 
     currentName = trimmed;
     return true;
+}
+
+// ---- Module presets ----
+
+juce::File PresetManager::modulePresetFolder (int moduleIndex)
+{
+    const auto& reg = dsp::moduleRegistry();
+    if (! juce::isPositiveAndBelow (moduleIndex, (int) reg.size()))
+        return {};
+    return userPresetFolder().getChildFile ("Modules").getChildFile (reg[(size_t) moduleIndex].key);
+}
+
+juce::Array<PresetManager::Entry> PresetManager::getModulePresets (int moduleIndex) const
+{
+    juce::Array<Entry> list;
+    const auto& reg = dsp::moduleRegistry();
+    if (! juce::isPositiveAndBelow (moduleIndex, (int) reg.size()))
+        return list;
+
+    const juce::String key (reg[(size_t) moduleIndex].key);
+    list.add ({ utf8 ("M\xe1\xba\xb7" "c \xc4\x91\xe1\xbb\x8bnh"), true, -1, {} });
+
+    const auto& pack = dsp::modulePresets();
+    for (size_t i = 0; i < pack.size(); ++i)
+        if (key == pack[i].moduleKey)
+            list.add ({ utf8 (pack[i].name), true, (int) i, {} });
+
+    const auto folder = modulePresetFolder (moduleIndex);
+    if (folder.isDirectory())
+    {
+        auto files = folder.findChildFiles (juce::File::findFiles, false, "*" + modulePresetExtension);
+        files.sort();
+        for (const auto& f : files)
+            if (auto xml = juce::XmlDocument::parse (f))
+                if (xml->getStringAttribute ("module") == key)
+                    list.add ({ xml->getStringAttribute ("presetName", f.getFileNameWithoutExtension()), false, -1, f });
+    }
+    return list;
+}
+
+void PresetManager::resetModule (int moduleIndex)
+{
+    auto& apvts = processor.getApvts();
+    for (const auto& spec : dsp::moduleRegistry()[(size_t) moduleIndex].params)
+        if (auto* param = apvts.getParameter (spec.id))
+            param->setValueNotifyingHost (param->getDefaultValue());
+}
+
+bool PresetManager::loadModulePreset (int moduleIndex, const Entry& entry)
+{
+    const auto& reg = dsp::moduleRegistry();
+    if (! juce::isPositiveAndBelow (moduleIndex, (int) reg.size()))
+        return false;
+
+    std::unique_ptr<juce::XmlElement> xml;
+    if (! entry.factory)
+    {
+        xml = juce::XmlDocument::parse (entry.file);
+        if (xml == nullptr || xml->getStringAttribute ("module") != juce::String (reg[(size_t) moduleIndex].key))
+            return false;
+    }
+    else if (entry.factoryIndex >= (int) dsp::modulePresets().size())
+    {
+        return false;
+    }
+
+    processor.getUndoManager().beginNewTransaction();
+    resetModule (moduleIndex);
+    auto& apvts = processor.getApvts();
+
+    if (entry.factory)
+    {
+        if (entry.factoryIndex >= 0)
+            for (const auto& [id, value] : dsp::modulePresets()[(size_t) entry.factoryIndex].values)
+                if (auto* param = apvts.getParameter (id))
+                    param->setValueNotifyingHost (param->convertTo0to1 (value));
+    }
+    else
+    {
+        // Only this module's own parameters are taken from the file.
+        for (const auto& spec : reg[(size_t) moduleIndex].params)
+            if (auto* child = xml->getChildByAttribute ("id", spec.id))
+                if (auto* param = apvts.getParameter (spec.id))
+                    param->setValueNotifyingHost (param->convertTo0to1 ((float) child->getDoubleAttribute ("value")));
+    }
+
+    moduleNames[moduleIndex] = entry.name;
+    return true;
+}
+
+bool PresetManager::saveModulePreset (int moduleIndex, const juce::String& name)
+{
+    const auto trimmed = name.trim();
+    const auto& reg = dsp::moduleRegistry();
+    if (trimmed.isEmpty() || ! juce::isPositiveAndBelow (moduleIndex, (int) reg.size()))
+        return false;
+
+    const auto folder = modulePresetFolder (moduleIndex);
+    if (! folder.createDirectory())
+        return false;
+
+    juce::XmlElement xml ("TTModulePreset");
+    xml.setAttribute ("presetName", trimmed);
+    xml.setAttribute ("module", reg[(size_t) moduleIndex].key);
+    auto& apvts = processor.getApvts();
+    for (const auto& spec : reg[(size_t) moduleIndex].params)
+    {
+        if (auto* param = apvts.getParameter (spec.id))
+        {
+            auto* child = xml.createNewChildElement ("Param");
+            child->setAttribute ("id", spec.id);
+            child->setAttribute ("value", (double) param->convertFrom0to1 (param->getValue()));
+        }
+    }
+
+    const auto file = folder.getChildFile (juce::File::createLegalFileName (trimmed) + modulePresetExtension);
+    if (! xml.writeTo (file))
+        return false;
+
+    moduleNames[moduleIndex] = trimmed;
+    return true;
+}
+
+juce::String PresetManager::getModuleCurrentName (int moduleIndex) const
+{
+    // A module never set on its own carries the values of the last chain preset.
+    if (const auto it = moduleNames.find (moduleIndex); it != moduleNames.end())
+        return it->second;
+    return currentName;
 }
 } // namespace ttmix

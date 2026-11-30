@@ -28,21 +28,25 @@ Mức thường gặp chỉ là điểm xuất phát. Tai anh vẫn là người
 
 ## Vai trò và preset
 
-Chọn vai trò (Vocal, Nhạc cụ, Bus, Master) để lọc preset. Preset nạp cả giá trị lẫn chuỗi module.
+Ô preset trên thanh đầu đi theo module đang chọn. Bấm vào module nào, ô preset hiện pack của module đó ở trên (nút < > chuyển qua lại trong pack), phần dưới là preset cả chuỗi theo vai trò.
+
+- Preset module: chỉ đổi thông số của module đó, không đụng tới module khác. Mỗi module có sẵn 3 đến 7 preset, cộng "Mặc định".
+- Preset cả chuỗi: nạp cả chuỗi module lẫn mọi thông số. Chọn vai trò (Vocal, Nhạc cụ, Bus, Master) để lọc.
+- Nút Lưu: chọn "Lưu cho <module>" để lưu preset riêng của module, hoặc "Lưu cả chuỗi". Preset của anh nằm trong Documents/Bep Anh Trung/Presets (preset module ở thư mục Modules).
 
 | Vai trò | Preset có sẵn |
 | --- | --- |
 | Vocal | Rap cơ bản, Hook sáng, Auto-Tune cứng, Dân gian giữ luyến láy, Bè 4 giọng, Adlib mỏng, Điện thoại, Robot vocoder, Giọng dày (formant), Khử ồn phòng |
 | Nhạc cụ | 808 dày, 808 distortion, Beat gọn, Trống đập mạnh, Guitar rock, Guitar metal, Synth pump house |
 | Bus | Bus trống keo dính, Bus beat nhường vocal, Bus nhạc cụ OTT nhẹ |
-| Master | An toàn, Lớn (streaming), So bài tham chiếu |
+| Master | An toàn, Lớn (streaming), Theo bài tham chiếu |
 
 ## Ghi chú từng module
 
 | Module | Ghi chú |
 | --- | --- |
 | Pitch Correction | Chọn Key và Scale đúng bài. Natural: Speed càng lớn càng tự nhiên. Hard: kiểu Auto-Tune giật nốt. Ornament: chỉ kéo cao độ trung bình về nốt, giữ nguyên luyến láy, rung. Scale "Pentatonic" là ngũ cung. Bật MIDI rồi gửi nốt MIDI vào plug-in để ép đúng nốt. |
-| Harmony | Interval tính theo bậc trong điệu (2 = quãng 3, 4 = quãng 5, -7 = quãng 8 dưới). Mode Semitones: số nửa cung cố định. Mode MIDI: mỗi giọng hát nốt MIDI đang giữ (giọng 1 = nốt thấp nhất). |
+| Harmony | Interval tính theo bậc trong thang âm (2 = quãng 3, 4 = quãng 5, -7 = quãng 8 dưới). Mode Semitones: số nửa cung cố định. Mode MIDI: mỗi giọng hát nốt MIDI đang giữ (giọng 1 = nốt thấp nhất). |
 | Vocoder | Giọng điều khiển tiếng synth. Carrier Pitch: synth tự theo cao độ giọng (Chord chọn hợp âm). MIDI: chơi nốt từ keyboard. Sidechain: dùng track synth gửi vào ngõ sidechain. Noise: giọng thì thầm. Sibilance giữ phụ âm s, x cho rõ lời. |
 | Formant Shift | Formant âm: giọng dày, tối; dương: giọng mỏng. Pitch đổi cao độ, giữ formant. |
 | Throw Delay | Auto: delay chỉ nghe khi ngừng hát (vang từ cuối câu). Throw: bật bằng automation đúng chữ cần ném. |

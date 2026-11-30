@@ -37,9 +37,9 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
     presetBox.setTextWhenNothingSelected ("Preset");
     presetBox.onChange = [this]
     {
-        const int index = presetBox.getSelectedItemIndex();
-        if (index >= 0)
-            loadPresetAt (index);
+        const int id = presetBox.getSelectedId();
+        if (id > 0)
+            loadPresetById (id);
     };
     addAndMakeVisible (presetBox);
 
@@ -122,6 +122,12 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
     }
     refreshPresetList();
     updateABButtons();
+    if (p.wrapperType == juce::AudioProcessor::wrapperType_Standalone
+        && juce::SystemStats::getEnvironmentVariable ("TTMIX_DEV_PRESETS", {}).isNotEmpty())
+    {
+        juce::Component::SafePointer<juce::ComboBox> box (&presetBox);
+        juce::Timer::callAfterDelay (1500, [box] { if (box != nullptr) box->showPopup(); });
+    }
 
     setResizable (true, true);
     setResizeLimits (1000, 600, 1800, 1150);
@@ -149,6 +155,8 @@ void TTMixEditor::selectModule (int moduleIndex)
         return;
 
     selectedModule = moduleIndex;
+    if (moduleIndex != presetModule)
+        refreshPresetList();
     panel = ui::createPanel (processor, moduleIndex);
     if (panel != nullptr)
     {
@@ -158,73 +166,116 @@ void TTMixEditor::selectModule (int moduleIndex)
     }
 }
 
+// The preset box follows the selected module: its pack comes first (stepped by < and >),
+// then the whole-chain presets for the channel's role.
 void TTMixEditor::refreshPresetList()
 {
+    auto& pm = processor.getPresetManager();
     lastRole = processor.getRole();
-    presetEntries = processor.getPresetManager().getPresets (lastRole);
+    presetEntries = pm.getPresets (lastRole);
+    presetModule = selectedModule;
+    moduleEntries = presetModule >= 0 ? pm.getModulePresets (presetModule) : juce::Array<PresetManager::Entry>();
 
     presetBox.clear (juce::dontSendNotification);
-    int factoryCount = 0;
-    for (const auto& e : presetEntries)
-        if (e.factory)
-            ++factoryCount;
 
-    for (int i = 0; i < presetEntries.size(); ++i)
+    const auto addList = [this] (const juce::Array<PresetManager::Entry>& list, int idBase)
     {
-        if (i == factoryCount && factoryCount > 0)
-            presetBox.addSeparator();
-        presetBox.addItem (presetEntries[i].name, i + 1);
-    }
+        bool userStarted = false;
+        for (int i = 0; i < list.size(); ++i)
+        {
+            if (! list[i].factory && ! userStarted)
+            {
+                userStarted = true;
+                if (i > 0)
+                    presetBox.addSeparator();
+            }
+            presetBox.addItem (list[i].name, idBase + i);
+        }
+    };
 
-    const auto current = processor.getPresetManager().getCurrentName();
-    for (int i = 0; i < presetEntries.size(); ++i)
-        if (presetEntries[i].name == current)
-            presetBox.setSelectedId (i + 1, juce::dontSendNotification);
+    if (presetModule >= 0)
+    {
+        const juce::String name = juce::String::fromUTF8 (dsp::moduleRegistry()[(size_t) presetModule].name);
+        presetBox.addSectionHeading ("PRESET " + name.toUpperCase());
+        addList (moduleEntries, moduleIdBase);
+        presetBox.addSeparator();
+    }
+    presetBox.addSectionHeading (juce::String::fromUTF8 ("C\xe1\xba\xa2 CHU\xe1\xbb\x96I: ") + roleNames()[lastRole].toUpperCase());
+    addList (presetEntries, chainIdBase);
+
+    // Show the module's current preset; with no module, the chain preset.
+    const auto current = presetModule >= 0 ? pm.getModuleCurrentName (presetModule) : pm.getCurrentName();
+    const auto& list = presetModule >= 0 ? moduleEntries : presetEntries;
+    const int base = presetModule >= 0 ? moduleIdBase : chainIdBase;
+    for (int i = 0; i < list.size(); ++i)
+        if (list[i].name == current)
+            presetBox.setSelectedId (base + i, juce::dontSendNotification);
 
     if (presetBox.getSelectedId() == 0)
         presetBox.setText (current, juce::dontSendNotification);
 }
 
-void TTMixEditor::loadPresetAt (int index)
+void TTMixEditor::loadPresetById (int id)
 {
-    if (! juce::isPositiveAndBelow (index, presetEntries.size()))
-        return;
-
-    processor.getPresetManager().load (presetEntries[index]);
-
-    presetBox.setSelectedId (index + 1, juce::dontSendNotification);
+    auto& pm = processor.getPresetManager();
+    if (id >= chainIdBase)
+    {
+        const int index = id - chainIdBase;
+        if (juce::isPositiveAndBelow (index, presetEntries.size()))
+            pm.load (presetEntries[index]);
+    }
+    else
+    {
+        const int index = id - moduleIdBase;
+        if (juce::isPositiveAndBelow (index, moduleEntries.size()))
+            pm.loadModulePreset (presetModule, moduleEntries[index]);
+    }
+    refreshPresetList();
 }
 
 void TTMixEditor::stepPreset (int delta)
 {
-    if (presetEntries.isEmpty())
+    const bool modulePack = presetModule >= 0;
+    const auto& list = modulePack ? moduleEntries : presetEntries;
+    const int base = modulePack ? moduleIdBase : chainIdBase;
+    if (list.isEmpty())
         return;
 
-    const int current = presetBox.getSelectedItemIndex();
-    const int next = current < 0 ? 0 : (current + delta + presetEntries.size()) % presetEntries.size();
-    loadPresetAt (next);
+    const int selected = presetBox.getSelectedId();
+    const int current = (selected >= base && selected < base + list.size()) ? selected - base : -1;
+    const int next = current < 0 ? 0 : (current + delta + list.size()) % list.size();
+    loadPresetById (base + next);
 }
 
 void TTMixEditor::showSavePresetDialog()
 {
-    auto* dialog = new juce::AlertWindow (utf8 ("L\xc6\xb0u preset"), utf8 ("T\xc3\xaan preset:"),
+    auto& pm = processor.getPresetManager();
+    const int module = presetModule;
+    const bool hasModule = module >= 0;
+    const auto moduleName = hasModule ? juce::String::fromUTF8 (dsp::moduleRegistry()[(size_t) module].name) : juce::String();
+
+    auto* dialog = new juce::AlertWindow (juce::String::fromUTF8 ("L\xc6\xb0u preset"), juce::String::fromUTF8 ("T\xc3\xaan preset:"),
                                           juce::MessageBoxIconType::NoIcon, this);
-    dialog->addTextEditor ("name", processor.getPresetManager().getCurrentName());
-    dialog->addButton (utf8 ("L\xc6\xb0u"), 1, juce::KeyPress (juce::KeyPress::returnKey));
-    dialog->addButton (utf8 ("Hu\xe1\xbb\xb7"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    dialog->addTextEditor ("name", hasModule ? pm.getModuleCurrentName (module) : pm.getCurrentName());
+    if (hasModule)
+        dialog->addButton (juce::String::fromUTF8 ("L\xc6\xb0u cho ") + moduleName, 2, juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton (juce::String::fromUTF8 ("L\xc6\xb0u c\xe1\xba\xa3 chu\xe1\xbb\x97i"), 1, hasModule ? juce::KeyPress() : juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton (juce::String::fromUTF8 ("H\xe1\xbb\xa7y"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
 
     juce::Component::SafePointer<TTMixEditor> safeThis (this);
-    dialog->enterModalState (true, juce::ModalCallbackFunction::create ([safeThis, dialog] (int result)
+    dialog->enterModalState (true, juce::ModalCallbackFunction::create ([safeThis, dialog, module] (int result)
     {
-        if (safeThis == nullptr || result != 1)
+        if (safeThis == nullptr || result == 0)
             return;
 
+        auto& presets = safeThis->processor.getPresetManager();
         const auto name = dialog->getTextEditorContents ("name");
-        if (safeThis->processor.getPresetManager().saveUserPreset (name))
+        const bool ok = result == 2 ? presets.saveModulePreset (module, name) : presets.saveUserPreset (name);
+        if (ok)
             safeThis->refreshPresetList();
         else
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, utf8 ("B\xe1\xba\xbfp Anh Trung"),
-                                                    juce::String::fromUTF8 ("Kh\xc3\xb4ng l\xc6\xb0u \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c preset."));
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, juce::String::fromUTF8 ("B\xe1\xba\xbfp Anh Trung"),
+                                                    juce::String::fromUTF8 ("Kh\xc3\xb4ng l\xc6\xb0u \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c preset. H\xc3\xa3y \xc4\x91\xe1\xba\xb7t t\xc3\xaan cho preset."));
     }), true);
 }
 

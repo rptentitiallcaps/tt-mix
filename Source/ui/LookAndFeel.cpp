@@ -1,11 +1,21 @@
 #include "LookAndFeel.h"
 
+#include <BinaryData.h>
+
 namespace ttmix::ui
 {
+juce::Typeface::Ptr interfaceTypeface (bool semiBold)
+{
+    static const auto regular = juce::Typeface::createSystemTypefaceFor (TTMixFonts::BeVietnamProRegular_ttf,
+                                                                          (size_t) TTMixFonts::BeVietnamProRegular_ttfSize);
+    static const auto semi = juce::Typeface::createSystemTypefaceFor (TTMixFonts::BeVietnamProSemiBold_ttf,
+                                                                       (size_t) TTMixFonts::BeVietnamProSemiBold_ttfSize);
+    return semiBold ? semi : regular;
+}
+
 juce::Font hudFont (float height, bool bold)
 {
-    return juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), height,
-                                          bold ? juce::Font::bold : juce::Font::plain));
+    return juce::Font (juce::FontOptions (interfaceTypeface (bold)).withHeight (height));
 }
 
 void strokeGlow (juce::Graphics& g, const juce::Path& path, juce::Colour colour, float thickness, float glowAlpha)
@@ -283,5 +293,10 @@ juce::Label* TTLookAndFeel::createSliderTextBox (juce::Slider& slider)
     label->setColour (juce::Label::backgroundColourId, juce::Colours::transparentBlack);
     label->setColour (juce::Label::textColourId, colours::accent);
     return label;
+}
+
+juce::Typeface::Ptr TTLookAndFeel::getTypefaceForFont (const juce::Font& font)
+{
+    return interfaceTypeface (font.isBold());
 }
 } // namespace ttmix::ui

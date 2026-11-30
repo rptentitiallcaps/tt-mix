@@ -21,7 +21,8 @@ namespace colours
     inline const juce::Colour hot { 0xffff4d5e };
 }
 
-// Monospaced font for numbers and HUD labels.
+// Interface font (Be Vietnam Pro, embedded). bold = the SemiBold weight, for emphasis.
+juce::Typeface::Ptr interfaceTypeface (bool semiBold);
 juce::Font hudFont (float height, bool bold = false);
 
 // Stroke a path with a soft glow around it.
@@ -58,6 +59,9 @@ public:
     juce::Font getPopupMenuFont() override;
 
     juce::Label* createSliderTextBox (juce::Slider&) override;
+
+    // Every font JUCE draws without an explicit typeface (alert windows, tooltips) uses ours too.
+    juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override;
 };
 // Makes a look-and-feel the default while it is alive, so components created
 // afterwards (slider text boxes included) pick it up from the start.

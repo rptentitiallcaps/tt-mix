@@ -169,7 +169,7 @@ private:
 
 ModuleInfo makeDuckInfo()
 {
-    return { "duck", "Rhythm Duck", "Duck", "Nh\xe1\xbb\x8bp n\xc3\xa9n theo ph\xc3\xa1" "ch (sidechain gi\xe1\xba\xa3 l\xe1\xba\xadp) ho\xe1\xba\xb7" "c theo kick qua sidechain th\xe1\xba\xadt", Category::Creative, "duck_on", true,
+    return { "duck", "Rhythm Duck", "Duck", "N\xc3\xa9n theo ph\xc3\xa1" "ch (sidechain gi\xe1\xba\xa3 l\xe1\xba\xadp) ho\xe1\xba\xb7" "c theo kick qua sidechain th\xe1\xba\xadt", Category::Creative, "duck_on", true,
              {
                  P::choice ("duck_source", "Duck Source", "Source", "Tempo|Sidechain", 0),
                  P::choice ("duck_division", "Duck Division", "Note", divisionChoices, 4),

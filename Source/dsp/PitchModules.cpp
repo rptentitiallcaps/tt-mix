@@ -422,7 +422,7 @@ std::vector<ParamSpec> harmonyParams()
 
 ModuleInfo makeTuneInfo()
 {
-    return { "tune", "Pitch Correction", "Tune", "Ch\xe1\xbb\x89nh cao \xc4\x91\xe1\xbb\x99: Natural t\xe1\xbb\xb1 nhi\xc3\xaan, Hard ki\xe1\xbb\x83u Auto-Tune, Ornament gi\xe1\xbb\xaf lu\xe1\xbb\xb3" "n l\xc3\xa1y. C\xc3\xb3 ng\xc5\xa9 cung, nh\xe1\xba\xadn n\xe1\xbb\x91t MIDI", Category::Pitch, "tune_on", true,
+    return { "tune", "Pitch Correction", "Tune", "Ch\xe1\xbb\x89nh cao \xc4\x91\xe1\xbb\x99: Natural t\xe1\xbb\xb1 nhi\xc3\xaan, Hard ki\xe1\xbb\x83u Auto-Tune, Ornament gi\xe1\xbb\xaf luy\xe1\xba\xbfn l\xc3\xa1y. C\xc3\xb3 thang ng\xc5\xa9 cung, nh\xe1\xba\xadn n\xe1\xbb\x91t MIDI", Category::Pitch, "tune_on", true,
              {
                  P::choice ("tune_key", "Tune Key", "Key", keyChoices, 0),
                  P::choice ("tune_scale", "Tune Scale", "Scale", scaleChoices, 0),
@@ -448,7 +448,7 @@ ModuleInfo makeFormantInfo()
 
 ModuleInfo makeHarmonyInfo()
 {
-    return { "harmony", "Harmony", "Harmony", "B\xc3\xa8 8 gi\xe1\xbb\x8dng (m\xe1\xba\xb7" "c \xc4\x91\xe1\xbb\x8bnh 4): theo gi\xe1\xbb\x8dng \xc4\x91i\xe1\xbb\x87u, b\xc3\xa1n cung c\xe1\xbb\x91 \xc4\x91\xe1\xbb\x8bnh ho\xe1\xba\xb7" "c theo n\xe1\xbb\x91t MIDI. Interval = s\xe1\xbb\x91 b\xe1\xba\xad" "c trong \xc4\x91i\xe1\xbb\x87u", Category::Pitch, "harmony_on", true,
+    return { "harmony", "Harmony", "Harmony", "B\xc3\xa8 8 gi\xe1\xbb\x8dng (m\xe1\xba\xb7" "c \xc4\x91\xe1\xbb\x8bnh 4): theo thang \xc3\xa2m, theo s\xe1\xbb\x91 b\xc3\xa1n cung c\xe1\xbb\x91 \xc4\x91\xe1\xbb\x8bnh ho\xe1\xba\xb7" "c theo n\xe1\xbb\x91t MIDI. Interval = s\xe1\xbb\x91 b\xe1\xba\xad" "c trong thang \xc3\xa2m", Category::Pitch, "harmony_on", true,
              harmonyParams(), [] { return std::make_unique<Harmony>(); }, MeterKind::None };
 }
 
