@@ -1033,6 +1033,40 @@ void testMixRules()
         }
     }
     check (wrong == 0, "Rules: no instrument flags its own normal low end as too loud", wrong);
+
+    // Master: each genre accepts its own curve; a released cinematic master reads OK and the
+    // darker first remix (measured: sub-heavy, 4 dB short from 2.5 kHz up) is caught.
+    int masterWrong = 0;
+    for (int g = 0; g < r::numGenres; ++g)
+    {
+        buildFrom (r::zoneTargets (3, 0, g), 0, 0.0f);
+        for (const auto& z : r::analyseZones (p.data(), bins, sr, n, 3, 0, g).zone)
+            masterWrong += z.state != r::ZoneState::Ok ? 1 : 0;
+    }
+    check (masterWrong == 0 && (int) r::genreNames().size() == r::numGenres, "Rules: every genre accepts its own master curve", masterWrong);
+    buildFrom ({ 0.0f, 4.3f, 3.2f, 3.0f, 0.8f, -5.2f, -8.0f }, 0, 0.0f);
+    int refWrong = 0;
+    for (const auto& z : r::analyseZones (p.data(), bins, sr, n, 3, 0, r::Cinematic).zone)
+        refWrong += z.state != r::ZoneState::Ok ? 1 : 0;
+    check (refWrong == 0, "Rules: a released cinematic master reads balanced", refWrong);
+    buildFrom ({ 0.0f, 2.4f, 0.8f, -0.5f, -5.7f, -11.5f, -13.6f }, 0, 0.0f);
+    const auto dark = r::analyseZones (p.data(), bins, sr, n, 3, 0, r::Cinematic);
+    int darkLow = 0;
+    for (int z = 4; z < r::numZones; ++z)
+        darkLow += dark.zone[(size_t) z].state == r::ZoneState::Low ? 1 : 0;
+    check (darkLow >= 2 && r::zoneFixable (r::ZoneState::Low, 3) && ! r::zoneFixable (r::ZoneState::Low, 1),
+           "Rules: a dull master is flagged short in the highs, fixable on the master only", darkLow);
+    const auto lift = r::suggestEqFix (5, -4.0f, 3, freqs, gains);
+    check (lift.band >= 2 && lift.gainDb >= 1.0f && lift.gainDb <= 4.0f, "Rules: a short zone gets a gentle boost", lift.gainDb);
+    const auto shelf = r::suggestEqFix (0, -4.0f, 0, freqs, gains);
+    check (shelf.band == 1 && shelf.gainDb > 0.0f, "Rules: a short low end is lifted with the shelf, never the high-pass", shelf.gainDb);
+
+    // Big-system safety: mono lows, mono-compatible width, phase.
+    using SI = r::StereoIssue;
+    check (r::judgeStereo (-30.0f, -8.0f) == SI::None && r::judgeStereo (-8.0f, -8.0f) == SI::LowNotMono
+               && r::judgeStereo (-30.0f, -2.0f) == SI::TooWide && r::judgeStereo (-30.0f, 1.0f) == SI::OutOfPhase
+               && std::string (r::stereoAdvice (SI::LowNotMono)).size() > 10 && std::string (r::stereoAdvice (SI::None)).empty(),
+           "Rules: stereo checks for mono subs, width and phase", 0);
     check (r::judgeInput (-12.0f) == r::InputState::Good && r::judgeInput (-40.0f) == r::InputState::TooLow
                && r::judgeInput (0.0f) == r::InputState::Clipping,
            "Rules: input light judges -12 good, -40 low, 0 clipping", 0);

@@ -128,6 +128,10 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
     if (p.wrapperType == juce::AudioProcessor::wrapperType_Standalone
         && juce::SystemStats::getEnvironmentVariable ("TTMIX_DEV_FREQ", {}).isNotEmpty())
     {
+        const auto devRole = juce::SystemStats::getEnvironmentVariable ("TTMIX_DEV_ROLE", {});
+        if (devRole.isNotEmpty())
+            if (auto* param = p.getApvts().getParameter (ids::role))
+                param->setValueNotifyingHost (param->convertTo0to1 ((float) devRole.getIntValue()));
         frequencyButton.setToggleState (true, juce::dontSendNotification);
         showFrequencyMap (true);
     }

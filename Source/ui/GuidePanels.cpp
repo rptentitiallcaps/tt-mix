@@ -111,6 +111,8 @@ void LevelMatchControl::paint (juce::Graphics& g)
 FrequencyMap::FrequencyMap (TTMixProcessor& p) : processor (p)
 {
     ring.assign ((size_t) fftSize, 0.0f);
+    sideRing.assign ((size_t) fftSize, 0.0f);
+    sideSlow.assign ((size_t) bins, 0.0f);
     window.resize ((size_t) fftSize);
     for (int i = 0; i < fftSize; ++i)
         window[(size_t) i] = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / (float) fftSize);
@@ -122,6 +124,11 @@ FrequencyMap::FrequencyMap (TTMixProcessor& p) : processor (p)
     resetButton.setTooltip (utf8 ("\xc4\x90o l\xe1\xba\xa1i t\xe1\xbb\xab \xc4\x91\xe1\xba\xa7u"));
     resetButton.onClick = [this] { frames = 0; analysis = {}; repaint(); };
     addAndMakeVisible (resetButton);
+
+    genreBox.addItemList (genreNames(), 1);
+    genreBox.setTooltip (utf8 ("Th\xe1\xbb\x83 lo\xe1\xba\xa1i c\xe1\xbb\xa7" "a b\xc3\xa0i: master \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c so v\xe1\xbb\x9bi \xc4\x91\xc6\xb0\xe1\xbb\x9dng c\xc3\xa2n b\xe1\xba\xb1ng c\xe1\xbb\xa7" "a b\xc3\xa0i ph\xc3\xa1t h\xc3\xa0nh c\xc3\xb9ng th\xe1\xbb\x83 lo\xe1\xba\xa1i"));
+    genreAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (p.getApvts(), ids::genre, genreBox);
+    addChildComponent (genreBox);
 }
 
 FrequencyMap::~FrequencyMap()
@@ -134,22 +141,25 @@ void FrequencyMap::setActive (bool active)
     processor.setSpectrumWanted (active);
     if (active)
     {
-        std::vector<float> discard (8192);
-        while (processor.readSpectrumSamples (discard.data(), (int) discard.size()) > 0) {}
+        std::vector<float> discard (8192), discardSide (8192);
+        while (processor.readSpectrumSamples (discard.data(), (int) discard.size(), discardSide.data()) > 0) {}
     }
 }
 
 void FrequencyMap::refresh()
 {
-    float buffer[2048];
+    genreBox.setVisible (processor.getRole() == (int) Role::Master);
+
+    float buffer[2048], side[2048];
     for (;;)
     {
-        const int n = processor.readSpectrumSamples (buffer, 2048);
+        const int n = processor.readSpectrumSamples (buffer, 2048, side);
         if (n <= 0)
             break;
         for (int i = 0; i < n; ++i)
         {
             ring[(size_t) ringPos] = buffer[i];
+            sideRing[(size_t) ringPos] = side[i];
             ringPos = (ringPos + 1) % fftSize;
             if (++newSamples >= fftSize / 4)
             {
@@ -163,21 +173,30 @@ void FrequencyMap::refresh()
 
 void FrequencyMap::analyse()
 {
-    const int role = processor.getRole(), instrument = processor.getInstrument();
-    if (role != lastRole || instrument != lastInstrument)
+    const int role = processor.getRole(), instrument = processor.getInstrument(), genre = processor.getGenre();
+    if (role != lastRole || instrument != lastInstrument || genre != lastGenre)
     {
         lastRole = role;
         lastInstrument = instrument;
+        lastGenre = genre;
         frames = 0;
     }
+
+    // About 2 s of averaging for the judgement; the drawn line reacts faster.
+    const float a = frames < 50 ? 1.0f / (float) (frames + 1) : 0.01f;
+
+    // Side spectrum first (work is reused), averaged the same way.
+    for (int i = 0; i < fftSize; ++i)
+        work[(size_t) i] = sideRing[(size_t) ((ringPos + i) % fftSize)] * window[(size_t) i];
+    std::fill (work.begin() + fftSize, work.end(), 0.0f);
+    fft.performFrequencyOnlyForwardTransform (work.data(), true);
+    for (int k = 0; k < bins; ++k)
+        sideSlow[(size_t) k] += a * (work[(size_t) k] * work[(size_t) k] - sideSlow[(size_t) k]);
 
     for (int i = 0; i < fftSize; ++i)
         work[(size_t) i] = ring[(size_t) ((ringPos + i) % fftSize)] * window[(size_t) i];
     std::fill (work.begin() + fftSize, work.end(), 0.0f);
     fft.performFrequencyOnlyForwardTransform (work.data(), true);
-
-    // About 2 s of averaging for the judgement; the drawn line reacts faster.
-    const float a = frames < 50 ? 1.0f / (float) (frames + 1) : 0.01f;
     for (int k = 0; k < bins; ++k)
     {
         const float p = work[(size_t) k] * work[(size_t) k];
@@ -186,8 +205,31 @@ void FrequencyMap::analyse()
     }
     ++frames;
 
-    analysis = frames >= 20 ? dsp::rules::analyseZones (slow.data(), bins, processor.getSampleRateForUi(), fftSize, role, instrument)
+    analysis = frames >= 20 ? dsp::rules::analyseZones (slow.data(), bins, processor.getSampleRateForUi(), fftSize, role, instrument, genre)
                             : dsp::rules::ZoneAnalysis {};
+
+    // Mono safety on buses and the master (big systems sum subs, and often everything, to mono).
+    stereo = dsp::rules::StereoIssue::None;
+    if (analysis.valid && role >= (int) Role::Bus)
+    {
+        const double binHz = processor.getSampleRateForUi() / fftSize;
+        double lowMid = 0, lowSide = 0, allMid = 0, allSide = 0;
+        for (int k = 1; k < bins; ++k)
+        {
+            allMid += slow[(size_t) k];
+            allSide += sideSlow[(size_t) k];
+            if (k * binHz < 120.0)
+            {
+                lowMid += slow[(size_t) k];
+                lowSide += sideSlow[(size_t) k];
+            }
+        }
+        auto ratio = [] (double s, double m) { return (float) (10.0 * std::log10 ((s + 1.0e-20) / (m + 1.0e-20))); };
+        if (lowMid > allMid * 1.0e-4) // only judge lows that are really there
+            stereo = dsp::rules::judgeStereo (ratio (lowSide, lowMid), ratio (allSide, allMid));
+        else
+            stereo = dsp::rules::judgeStereo (-100.0f, ratio (allSide, allMid));
+    }
 }
 
 juce::Rectangle<float> FrequencyMap::plotArea() const
@@ -214,7 +256,10 @@ int FrequencyMap::zoneAt (juce::Point<float> p) const
 
 void FrequencyMap::resized()
 {
-    resetButton.setBounds (getLocalBounds().reduced (18, 12).removeFromTop (24).removeFromRight (70));
+    auto top = getLocalBounds().reduced (18, 12).removeFromTop (24);
+    resetButton.setBounds (top.removeFromRight (70));
+    top.removeFromRight (8);
+    genreBox.setBounds (top.removeFromRight (190));
 }
 
 void FrequencyMap::mouseMove (const juce::MouseEvent& e)
@@ -223,7 +268,7 @@ void FrequencyMap::mouseMove (const juce::MouseEvent& e)
     if (z != hoverZone)
     {
         hoverZone = z;
-        const bool fixable = z >= 0 && analysis.valid && analysis.zone[(size_t) z].state >= dsp::rules::ZoneState::High;
+        const bool fixable = z >= 0 && analysis.valid && dsp::rules::zoneFixable (analysis.zone[(size_t) z].state, processor.getRole());
         setMouseCursor (fixable ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
         repaint();
     }
@@ -238,7 +283,7 @@ void FrequencyMap::mouseExit (const juce::MouseEvent&)
 void FrequencyMap::mouseUp (const juce::MouseEvent& e)
 {
     const int z = zoneAt (e.position);
-    if (z >= 0 && analysis.valid && analysis.zone[(size_t) z].state >= dsp::rules::ZoneState::High)
+    if (z >= 0 && analysis.valid && dsp::rules::zoneFixable (analysis.zone[(size_t) z].state, processor.getRole()))
         applyFix (z);
 }
 
@@ -334,7 +379,7 @@ void FrequencyMap::paint (juce::Graphics& g)
             g.setFont (hudFont (10.5f));
             const float d = zr.deviation;
             String label = (d >= 0.0f ? "+" : "") + String (d, 0) + " dB";
-            if (zr.state >= ZS::High && i == hoverZone)
+            if (dsp::rules::zoneFixable (zr.state, role) && i == hoverZone)
                 label = utf8 ("B\xe1\xba\xa5m \xc4\x91\xe1\xbb\x83 s\xe1\xbb\xad" "a");
             g.drawFittedText (label, col.withHeight (16.0f).translated (0.0f, 22.0f).toNearestInt(), Justification::centred, 1, 0.7f);
         }
@@ -397,13 +442,23 @@ void FrequencyMap::paint (juce::Graphics& g)
         status = utf8 ("Ph\xc3\xa1t nh\xe1\xba\xa1" "c \xc4\x91\xe1\xbb\x83 \xc4\x91o...");
     else
     {
-        bool high = false;
+        bool high = false, low = false;
         for (const auto& zr : analysis.zone)
+        {
             high = high || zr.state >= ZS::High;
-        status = high ? utf8 ("V\xc3\xb9ng cam, \xc4\x91\xe1\xbb\x8f \xc4\x91" "ang th\xe1\xbb\xab" "a so v\xe1\xbb\x9bi m\xe1\xbb\xa9" "c th\xc6\xb0\xe1\xbb\x9dng g\xe1\xba\xb7p. B\xe1\xba\xa5m v\xc3\xa0o v\xc3\xb9ng \xc4\x91\xc3\xb3 \xc4\x91\xe1\xbb\x83 EQ \xc4\x91\xe1\xba\xb7t \xc4\x91i\xe1\xbb\x83m s\xe1\xbb\xad" "a.")
-                      : utf8 ("C\xc3\xa2n b\xe1\xba\xb1ng t\xe1\xba\xa7n s\xe1\xbb\x91 \xe1\xbb\x95n.");
+            low = low || zr.state == ZS::Low;
+        }
+        const bool master = role == (int) Role::Master;
+        if (stereo != dsp::rules::StereoIssue::None)
+            status = utf8 (dsp::rules::stereoAdvice (stereo));
+        else if (high)
+            status = utf8 ("V\xc3\xb9ng cam, \xc4\x91\xe1\xbb\x8f \xc4\x91" "ang th\xe1\xbb\xab" "a so v\xe1\xbb\x9bi m\xe1\xbb\xa9" "c th\xc6\xb0\xe1\xbb\x9dng g\xe1\xba\xb7p. B\xe1\xba\xa5m v\xc3\xa0o v\xc3\xb9ng \xc4\x91\xc3\xb3 \xc4\x91\xe1\xbb\x83 EQ \xc4\x91\xe1\xba\xb7t \xc4\x91i\xe1\xbb\x83m s\xe1\xbb\xad" "a.");
+        else if (low && master)
+            status = utf8 ("V\xc3\xb9ng x\xc3\xa1m \xc4\x91" "ang thi\xe1\xba\xbfu so v\xe1\xbb\x9bi b\xc3\xa0i ph\xc3\xa1t h\xc3\xa0nh c\xc3\xb9ng th\xe1\xbb\x83 lo\xe1\xba\xa1i. B\xe1\xba\xa5m v\xc3\xa0o \xc4\x91\xe1\xbb\x83 EQ b\xc3\xb9 nh\xe1\xba\xb9.");
+        else
+            status = utf8 ("C\xc3\xa2n b\xe1\xba\xb1ng t\xe1\xba\xa7n s\xe1\xbb\x91 \xe1\xbb\x95n.");
     }
-    g.setColour (colours::text);
+    g.setColour (stereo != dsp::rules::StereoIssue::None ? colours::warn : colours::text);
     g.setFont (hudFont (12.0f));
     g.drawFittedText (status, bounds.reduced (18.0f, 12.0f).removeFromBottom (20.0f).toNearestInt(), Justification::centredLeft, 1, 0.8f);
 }

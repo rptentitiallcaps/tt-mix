@@ -104,6 +104,14 @@ StringArray instrumentNames()
     return names;
 }
 
+StringArray genreNames()
+{
+    StringArray names;
+    for (const auto* n : dsp::rules::genreNames())
+        names.add (utf8 (n));
+    return names;
+}
+
 AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
 {
     AudioProcessorValueTreeState::ParameterLayout layout;
@@ -112,6 +120,8 @@ AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { ids::bypass, 1 }, "Bypass", false));
     // Added after release: older projects simply load with the generic instrument.
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::instrument, 1 }, "Instrument", instrumentNames(), 0));
+    // Master tonal target for the frequency map; only read by the UI.
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::genre, 1 }, "Genre", genreNames(), 0));
     layout.add (makeParam (dsp::P::db ("in_gain", "Input Gain", "Input", -24.0f, 24.0f, 0.0f)));
     layout.add (makeParam (dsp::P::db ("out_gain", "Output Gain", "Output", -24.0f, 24.0f, 0.0f)));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { ids::phaseInvert, 1 }, "Phase Invert", false));

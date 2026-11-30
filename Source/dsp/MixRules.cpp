@@ -158,8 +158,27 @@ const std::array<const char*, numInstruments>& instrumentNames()
     return n;
 }
 
-const std::array<float, numZones>& zoneTargets (int role, int instrument)
+const std::array<const char*, numGenres>& genreNames()
 {
+    static const std::array<const char*, numGenres> n { {
+        "Pop / Chung", "Cinematic / H\xc3\xa0o h\xc3\xb9ng", "Hip-hop / Trap", "EDM / House", "Rock / Metal", "Ballad / Acoustic",
+    } };
+    return n;
+}
+
+const std::array<float, numZones>& zoneTargets (int role, int instrument, int genre)
+{
+    // Finished masters, dB per octave. Measured long-term balance of released songs: roughly
+    // flat from 120 Hz to 2.5 kHz, then falling about 5 dB per octave; the low end depends on
+    // the genre (trap and EDM sit on their subs, rock and ballads keep them back).
+    static const std::array<std::array<float, numZones>, numGenres> master { {
+        { -3.0f, 0.0f, -1.0f, -2.0f, -4.0f, -9.0f, -12.0f },  // pop / general
+        { -4.0f, 0.0f, -1.0f, -1.5f, -3.5f, -9.5f, -12.0f },  // cinematic, orchestral hybrid
+        { 0.0f, -2.0f, -4.0f, -4.0f, -6.0f, -10.0f, -13.0f }, // hip-hop / trap
+        { 0.0f, -2.0f, -3.0f, -3.0f, -5.0f, -8.0f, -11.0f },  // EDM / house
+        { -5.0f, -1.0f, 0.0f, -1.0f, -3.0f, -8.0f, -12.0f },  // rock / metal
+        { -7.0f, -1.0f, -1.0f, -2.0f, -4.0f, -9.0f, -12.0f }, // ballad / acoustic
+    } };
     // dB per octave. Typical finished mixes fall about 3 dB per octave above the low end;
     // a lead vocal has little real content under 120 Hz.
     // Zones: low 30-120, warmth 120-250, mud 250-500, clarity 1k-2.5k, harsh 2.5k-5k, sss 5k-9k, air 9k-16k.
@@ -188,11 +207,12 @@ const std::array<float, numZones>& zoneTargets (int role, int instrument)
     {
         case 0: return vocal;
         case 1: return inst[(size_t) std::clamp (instrument, 0, numInstruments - 1)];
+        case 3: return master[(size_t) std::clamp (genre, 0, numGenres - 1)];
         default: return mix;
     }
 }
 
-ZoneAnalysis analyseZones (const float* p, int bins, double sampleRate, int fftSize, int role, int instrument)
+ZoneAnalysis analyseZones (const float* p, int bins, double sampleRate, int fftSize, int role, int instrument, int genre)
 {
     ZoneAnalysis a;
     if (p == nullptr || bins < 2 || fftSize < 2 || sampleRate <= 0.0)
@@ -210,7 +230,7 @@ ZoneAnalysis analyseZones (const float* p, int bins, double sampleRate, int fftS
         return a;
 
     const auto& z = zones();
-    const auto& target = zoneTargets (role, instrument);
+    const auto& target = zoneTargets (role, instrument, genre);
     std::array<float, numZones> dev {};
     for (int i = 0; i < numZones; ++i)
     {
@@ -239,6 +259,9 @@ ZoneAnalysis analyseZones (const float* p, int bins, double sampleRate, int fftS
             std::swap (main[(size_t) j - 1], main[(size_t) j]);
     const float median = mainCount % 2 == 1 ? main[(size_t) (mainCount / 2)]
                                             : 0.5f * (main[(size_t) (mainCount / 2 - 1)] + main[(size_t) (mainCount / 2)]);
+    // A master is the finished product: 3 dB off is already audible on a big system.
+    const bool master = role == 3;
+    const float high = master ? 3.0f : 4.0f, tooHigh = master ? 6.0f : 7.0f, low = master ? -3.0f : -8.0f;
     for (int i = 0; i < numZones; ++i)
     {
         auto& r = a.zone[(size_t) i];
@@ -246,10 +269,10 @@ ZoneAnalysis analyseZones (const float* p, int bins, double sampleRate, int fftS
         // Zones far outside the source's range: only a clear excess (bleed, hiss) counts.
         const bool outside = target[(size_t) i] < top - 20.0f;
         r.state = outside                ? (r.deviation >= 10.0f ? ZoneState::High : ZoneState::Ok)
-                  : r.deviation >= 7.0f  ? ZoneState::TooHigh
-                  : r.deviation >= 4.0f  ? ZoneState::High
-                  : r.deviation <= -8.0f ? ZoneState::Low
-                                         : ZoneState::Ok;
+                  : r.deviation >= tooHigh ? ZoneState::TooHigh
+                  : r.deviation >= high    ? ZoneState::High
+                  : r.deviation <= low     ? ZoneState::Low
+                                           : ZoneState::Ok;
     }
     a.valid = true;
     return a;
@@ -264,14 +287,16 @@ EqFix suggestEqFix (int zoneIndex, float deviationDb, int role,
 
     const auto& z = zones()[(size_t) zoneIndex];
     const float centre = std::sqrt (z.lo * z.hi);
-    const float cut = -std::clamp (deviationDb * 0.6f, 2.0f, 6.0f);
+    // Cuts can be generous; boosts stay gentle (a boost also adds level and limiter work).
+    const bool boost = deviationDb < 0.0f;
+    const float cut = boost ? std::clamp (-deviationDb * 0.6f, 1.0f, 4.0f) : -std::clamp (deviationDb * 0.6f, 2.0f, 6.0f);
 
     // Sources with no real low end: remove the rumble with the high-pass rather than a shelf.
     const bool highPassLows = role == 0
         || (role == 1 && (instrument == Snare || instrument == HiHat || instrument == Percussion || instrument == ElectricGuitar
                           || instrument == AcousticGuitar || instrument == SynthLead || instrument == Brass
                           || instrument == Woodwind || instrument == Folk));
-    if (zoneIndex == 0 && highPassLows)
+    if (zoneIndex == 0 && highPassLows && ! boost)
     {
         fix.band = 0;
         fix.freq = (role == 1 && instrument == HiHat) ? 300.0f : (role == 1 && instrument == Snare) ? 80.0f : 100.0f;
@@ -317,6 +342,37 @@ EqFix suggestEqFix (int zoneIndex, float deviationDb, int role,
     fix.gainDb = cut;
     fix.q = std::clamp (1.4f * centre / (z.hi - z.lo), 0.7f, 4.0f);
     return fix;
+}
+
+bool zoneFixable (ZoneState state, int role)
+{
+    return state >= ZoneState::High || (role == 3 && state == ZoneState::Low);
+}
+
+StereoIssue judgeStereo (float lowSideToMidDb, float sideToMidDb)
+{
+    // Side louder than mid: the channels cancel when summed, the mix vanishes in mono.
+    if (sideToMidDb > 0.0f)
+        return StereoIssue::OutOfPhase;
+    // Subs on a PA or club rig are mono: stereo lows lose punch and can cancel.
+    if (lowSideToMidDb > -15.0f)
+        return StereoIssue::LowNotMono;
+    // About -3 dB of side costs more than 1.5 dB when summed to mono.
+    if (sideToMidDb > -3.0f)
+        return StereoIssue::TooWide;
+    return StereoIssue::None;
+}
+
+const char* stereoAdvice (StereoIssue issue)
+{
+    switch (issue)
+    {
+        case StereoIssue::OutOfPhase: return "L\xe1\xbb\x87" "ch pha: hai k\xc3\xaanh tri\xe1\xbb\x87t nhau, g\xe1\xbb\x99p mono s\xe1\xba\xbd m\xe1\xba\xa5t ti\xe1\xba\xbfng. Ki\xe1\xbb\x83m tra Imager v\xc3\xa0 plug-in l\xc3\xa0m r\xe1\xbb\x99ng.";
+        case StereoIssue::LowNotMono: return "Tr\xe1\xba\xa7m ch\xc6\xb0" "a mono: loa sub s\xc3\xa2n kh\xe1\xba\xa5u, club ph\xc3\xa1t mono n\xc3\xaan s\xe1\xba\xbd m\xe1\xba\xa5t l\xe1\xbb\xb1" "c. B\xe1\xba\xadt Bass Mono trong Imager.";
+        case StereoIssue::TooWide: return "Qu\xc3\xa1 r\xe1\xbb\x99ng: g\xe1\xbb\x99p mono m\xe1\xba\xa5t tr\xc3\xaan 1.5 dB. Gi\xe1\xba\xa3m Width ho\xe1\xba\xb7" "c thu h\xe1\xba\xb9p side.";
+        case StereoIssue::None: break;
+    }
+    return "";
 }
 
 bool typicalLevelVsVocal (int role, const std::string& trackName, float& offsetDb, int instrument)

@@ -65,10 +65,13 @@ private:
 
     TTMixProcessor& processor;
     juce::dsp::FFT fft { fftOrder };
-    std::vector<float> ring, window, work, fast, slow;
-    int ringPos = 0, newSamples = 0, frames = 0, lastRole = -1, lastInstrument = -1;
+    std::vector<float> ring, sideRing, window, work, fast, slow, sideSlow;
+    int ringPos = 0, newSamples = 0, frames = 0, lastRole = -1, lastInstrument = -1, lastGenre = -1;
+    dsp::rules::StereoIssue stereo = dsp::rules::StereoIssue::None;
     dsp::rules::ZoneAnalysis analysis;
     int hoverZone = -1;
     juce::TextButton resetButton;
+    juce::ComboBox genreBox; // master only: which finished-song curve to judge against
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> genreAttachment;
 };
 } // namespace ttmix::ui

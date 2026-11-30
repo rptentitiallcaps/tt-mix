@@ -58,6 +58,7 @@ public:
 
     int getRole() const noexcept;
     int getInstrument() const noexcept; // dsp::rules::Instrument, used with the Instrument role
+    int getGenre() const noexcept;      // dsp::rules::Genre, master target of the frequency map
 
     // Module chain (message thread). Adding or removing a module with look-ahead changes the
     // reported latency; switching a module off or bypassing never does.
@@ -90,7 +91,8 @@ public:
 
     // Guidance: output samples (mono) for the frequency map, only while the UI asks for them.
     void setSpectrumWanted (bool wanted) noexcept { spectrumWanted.store (wanted); }
-    int readSpectrumSamples (float* dest, int maxSamples) noexcept;
+    // Mid (L+R)/2 and, when side != nullptr, side (L-R)/2 for the frequency map.
+    int readSpectrumSamples (float* dest, int maxSamples, float* side = nullptr) noexcept;
     double getSampleRateForUi() const noexcept { return currentSampleRate; }
 
     InstanceHub::Slot* getHubSlot() noexcept { return hubSlot; }
@@ -155,6 +157,7 @@ private:
     std::atomic<float>* pMono = nullptr;
     std::atomic<float>* pRole = nullptr;
     std::atomic<float>* pInstrument = nullptr;
+    std::atomic<float>* pGenre = nullptr;
 
     std::vector<Slot> slots;
 
@@ -200,7 +203,7 @@ private:
 
     std::atomic<bool> spectrumWanted { false };
     juce::AbstractFifo spectrumFifo { 1 << 15 };
-    std::vector<float> spectrumBuffer;
+    std::vector<float> spectrumBuffer, spectrumSideBuffer;
     void pushSpectrum (const float* const* ch, int nch, int n) noexcept;
     static double meanSquare (const float* const* ch, int nch, int n) noexcept;
 

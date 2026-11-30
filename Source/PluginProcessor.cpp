@@ -25,6 +25,7 @@ TTMixProcessor::TTMixProcessor()
     pMono = apvts.getRawParameterValue (ids::mono);
     pRole = apvts.getRawParameterValue (ids::role);
     pInstrument = apvts.getRawParameterValue (ids::instrument);
+    pGenre = apvts.getRawParameterValue (ids::genre);
 
     const auto& infos = modules();
     slots.resize (infos.size());
@@ -41,6 +42,7 @@ TTMixProcessor::TTMixProcessor()
 
     hubSlot = InstanceHub::get().acquire();
     spectrumBuffer.assign ((size_t) spectrumFifo.getTotalSize(), 0.0f);
+    spectrumSideBuffer.assign ((size_t) spectrumFifo.getTotalSize(), 0.0f);
 
     apvts.state.setProperty (orderProperty, chainToString (defaultChain()), nullptr);
     syncChainFromState();
@@ -155,16 +157,23 @@ void TTMixProcessor::pushSpectrum (const float* const* ch, int numChannels, int 
     int i = 0;
     for (auto [start, size] : { std::pair { scope.startIndex1, scope.blockSize1 }, std::pair { scope.startIndex2, scope.blockSize2 } })
         for (int k = 0; k < size; ++k, ++i)
+        {
             spectrumBuffer[(size_t) (start + k)] = (ch[0][i] + (numChannels > 1 ? ch[1][i] : 0.0f)) * scale;
+            spectrumSideBuffer[(size_t) (start + k)] = numChannels > 1 ? (ch[0][i] - ch[1][i]) * 0.5f : 0.0f;
+        }
 }
 
-int TTMixProcessor::readSpectrumSamples (float* dest, int maxSamples) noexcept
+int TTMixProcessor::readSpectrumSamples (float* dest, int maxSamples, float* side) noexcept
 {
     const auto scope = spectrumFifo.read (juce::jmin (maxSamples, spectrumFifo.getNumReady()));
     int i = 0;
     for (auto [start, size] : { std::pair { scope.startIndex1, scope.blockSize1 }, std::pair { scope.startIndex2, scope.blockSize2 } })
         for (int k = 0; k < size; ++k, ++i)
+        {
             dest[i] = spectrumBuffer[(size_t) (start + k)];
+            if (side != nullptr)
+                side[i] = spectrumSideBuffer[(size_t) (start + k)];
+        }
     return i;
 }
 
@@ -512,6 +521,11 @@ int TTMixProcessor::getRole() const noexcept
     return juce::roundToInt (pRole->load());
 }
 
+int TTMixProcessor::getGenre() const noexcept
+{
+    return juce::roundToInt (pGenre->load());
+}
+
 int TTMixProcessor::getInstrument() const noexcept
 {
     return juce::roundToInt (pInstrument->load());
@@ -701,7 +715,7 @@ bool TTMixProcessor::loadStateFromXml (const juce::XmlElement& xml, bool keepRol
     if (! tree.isValid())
         return false;
 
-    const int role = getRole(), instrument = getInstrument();
+    const int role = getRole(), instrument = getInstrument(), genre = getGenre();
     apvts.replaceState (tree);
     syncChainFromState();
 
@@ -714,6 +728,8 @@ bool TTMixProcessor::loadStateFromXml (const juce::XmlElement& xml, bool keepRol
             param->setValueNotifyingHost (param->convertTo0to1 ((float) role));
         if (auto* param = apvts.getParameter (ids::instrument))
             param->setValueNotifyingHost (param->convertTo0to1 ((float) instrument));
+        if (auto* param = apvts.getParameter (ids::genre))
+            param->setValueNotifyingHost (param->convertTo0to1 ((float) genre));
     }
 
     applyExtraState();

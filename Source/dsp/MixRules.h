@@ -41,6 +41,10 @@ enum Instrument
 // UTF-8 display names, in enum order.
 const std::array<const char*, numInstruments>& instrumentNames();
 
+// Master target style: finished mixes of different genres sit on different tonal curves.
+enum Genre { Pop, Cinematic, HipHop, Edm, Rock, Ballad, numGenres };
+const std::array<const char*, numGenres>& genreNames();
+
 // ---- Frequency map -----------------------------------------------------------------
 
 constexpr int numZones = 7;
@@ -56,7 +60,8 @@ const std::array<Zone, numZones>& zones();
 // Typical tonal balance per role (Vocal, Instrument, Bus, Master): level of each zone,
 // in dB of power per octave, relative to the other zones. For the Instrument role the
 // instrument type picks its own balance (a kick is not a hi-hat).
-const std::array<float, numZones>& zoneTargets (int role, int instrument = General);
+// For the Master role the genre picks the curve.
+const std::array<float, numZones>& zoneTargets (int role, int instrument = General, int genre = Pop);
 
 enum class ZoneState { Low = -1, Ok = 0, High = 1, TooHigh = 2 };
 
@@ -74,8 +79,9 @@ struct ZoneAnalysis
 };
 
 // powerSpectrum: bin powers (magnitude squared) of a real FFT, bins = fftSize / 2 + 1.
+// Master is judged tighter (3 dB) than single sources, in both directions.
 ZoneAnalysis analyseZones (const float* powerSpectrum, int bins, double sampleRate, int fftSize, int role,
-                          int instrument = General);
+                          int instrument = General, int genre = Pop);
 
 struct EqFix
 {
@@ -83,10 +89,22 @@ struct EqFix
     float freq = 1000.0f, gainDb = 0.0f, q = 1.0f;
 };
 
-// The EQ move that brings an over-loud zone back. currentFreqs/currentGains: the EQ bands now.
+// The EQ move that brings a zone back: a cut for a positive deviation, a gentle boost for a
+// negative one (only offered on the master). currentFreqs/currentGains: the EQ bands now.
 EqFix suggestEqFix (int zoneIndex, float deviationDb, int role,
                     const std::array<float, 8>& currentFreqs, const std::array<float, 8>& currentGains,
                     int instrument = General);
+
+// True when the frequency map offers a click-to-fix for this zone state and role.
+bool zoneFixable (ZoneState state, int role);
+
+// ---- Stereo / big-system safety -----------------------------------------------------
+
+// Large and outdoor systems run their subs in mono and are often summed to mono. Inputs:
+// side-to-mid power below 120 Hz and over the whole band, in dB.
+enum class StereoIssue { None, LowNotMono, TooWide, OutOfPhase };
+StereoIssue judgeStereo (float lowSideToMidDb, float sideToMidDb);
+const char* stereoAdvice (StereoIssue issue); // UTF-8, Vietnamese; empty for None
 
 // ---- Track balance (Mix Overview) --------------------------------------------------
 

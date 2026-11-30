@@ -21,7 +21,7 @@ Dành cho người không rành quy tắc mix. Mọi gợi ý dựa trên luật
 | Sắp xếp | Nút bên phải dải module | Module đặt sai thứ tự hiện viền cam và chữ "! THỨ TỰ" (rê chuột để xem lý do). Bấm Sắp xếp để xếp lại: sửa lỗi, cao độ, EQ, nén, màu tiếng, không gian, Limiter, Dither. Thêm module mới bằng + cũng tự vào đúng chỗ. |
 | Đèn mức vào | Dưới núm Input | Xanh là tốt. Vàng "nhỏ" thì tăng Input, đỏ "quá to" thì giảm Input. |
 | Cân âm lượng | Cuối cột bên phải | Bật để nghe trước và sau ở cùng độ to, tránh bị tai lừa là to hơn thì hay hơn. Tắt khi xuất bài. Không lưu vào project. |
-| Tần số | Nút TẦN SỐ trên cùng | Phổ tần chia 7 vùng: Trầm, Ấm, Đục, Rõ lời, Chói, Xì, Sáng. So với mức thường gặp theo vai trò kênh (Vocal, Instrument, Bus, Master). Vùng cam, đỏ là đang thừa; bấm vào để EQ tự đặt điểm cắt, rồi chỉnh tiếp trong EQ. |
+| Tần số | Nút TẦN SỐ trên cùng | Phổ tần chia 7 vùng: Trầm, Ấm, Đục, Rõ lời, Chói, Xì, Sáng. So với mức thường gặp theo vai trò kênh (Vocal, Instrument, Bus, Master). Vùng cam, đỏ là đang thừa; bấm vào để EQ tự đặt điểm cắt, rồi chỉnh tiếp trong EQ. Ở vai trò Master: chọn thể loại (Pop, Cinematic, Hip-hop/Trap, EDM/House, Rock/Metal, Ballad/Acoustic) ở góc phải, sai lệch 3 dB đã báo, vùng xám là thiếu và bấm vào để EQ bù nhẹ. Ở Bus và Master còn kiểm tra trầm có mono không, gộp mono có mất tiếng không, có lệch pha không (quan trọng khi phát loa ngoài trời, sân khấu, club). |
 | Gợi ý cân bằng | OVERVIEW, cột cuối | Lấy vocal chính làm mốc, so độ to từng kênh với mức thường gặp. Đặt tên kênh trong DAW có chữ kick, 808, snare, hat, pad, adlib... để gợi ý chính xác hơn. |
 
 Mức thường gặp chỉ là điểm xuất phát. Tai anh vẫn là người quyết định cuối.
@@ -31,6 +31,7 @@ Mức thường gặp chỉ là điểm xuất phát. Tai anh vẫn là người
 Ô preset trên thanh đầu đi theo module đang chọn. Bấm vào module nào, ô preset hiện pack của module đó ở trên (nút < > chuyển qua lại trong pack), phần dưới là preset cả chuỗi theo vai trò.
 
 - Preset module: chỉ đổi thông số của module đó, không đụng tới module khác. Mỗi module có sẵn 3 đến 7 preset, cộng "Mặc định".
+- Master cho loa ngoài trời, sân khấu: preset "Master - Loa ngoài trời, sân khấu" (trầm mono dưới 150 Hz, độ rộng 100%, dải 3 kHz nhỉnh lên cho tiếng đi xa, side dải cao bớt 1 dB).
 - Preset cả chuỗi: nạp cả chuỗi module lẫn mọi thông số. Chọn vai trò (Vocal, Bus, Master) hoặc loại nhạc cụ (Kick, Snare, Hi-hat, 808, Bass, Guitar, Piano, Kèn đồng, Sáo, nhạc cụ dân gian...) trong ô đầu tiên để lọc. Loại nhạc cụ cũng đổi cách chấm bản đồ tần số và gợi ý cân bằng.
 - Nút Lưu: chọn "Lưu cho <module>" để lưu preset riêng của module, hoặc "Lưu cả chuỗi". Preset của anh nằm trong Documents/Bep Anh Trung/Presets (preset module ở thư mục Modules).
 

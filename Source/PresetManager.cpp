@@ -451,6 +451,15 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
             { "glue_threshold", -12 }, { "glue_makeup", 1 },
             { limCeiling, -1 }, { limInput, 4 } },
           "refmatch,glue,lim,dither" },
+
+        // Stage and outdoor rigs: mono subs, moderate width, presence that carries, peaks kept.
+        { utf8 ("Master - Loa ngo\xc3\xa0i tr\xe1\xbb\x9di, s\xc3\xa2n kh\xe1\xba\xa5u"), master,
+          { { "mseq_side_lowcut", 150 }, { "mseq_mid_bell_freq", 3000 }, { "mseq_mid_bell_gain", 1 },
+            { "mseq_side_high_freq", 8000 }, { "mseq_side_high_gain", -1 },
+            { "glue_threshold", -16 },
+            { "imager_bass_mono", 1 }, { "imager_mono_freq", 150 }, { "imager_width", 100 },
+            { limCeiling, -1 }, { "lim_release", 80 }, { limInput, 3 } },
+          "mseq,glue,imager,lim,dither" },
     };
 }
 
@@ -495,7 +504,8 @@ void PresetManager::applyFactory (const FactoryPreset& preset)
     {
         if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
         {
-            if (ranged->getParameterID() == ids::role || ranged->getParameterID() == ids::instrument)
+            if (ranged->getParameterID() == ids::role || ranged->getParameterID() == ids::instrument
+                || ranged->getParameterID() == ids::genre)
                 continue;
             ranged->setValueNotifyingHost (ranged->getDefaultValue());
         }

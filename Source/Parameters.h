@@ -12,6 +12,7 @@ namespace ids
 {
     inline const juce::String role { "role" };
     inline const juce::String instrument { "instrument" };
+    inline const juce::String genre { "genre" };
     inline const juce::String bypass { "bypass" };
     inline const juce::String inGain { "in_gain" };
     inline const juce::String outGain { "out_gain" };
@@ -63,6 +64,7 @@ juce::String moduleName (int moduleIndex);
 juce::String categoryName (dsp::Category);
 juce::StringArray roleNames();
 juce::StringArray instrumentNames();
+juce::StringArray genreNames();
 juce::String formatValue (dsp::Unit unit, float value);
 
 juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
