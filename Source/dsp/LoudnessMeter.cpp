@@ -48,7 +48,7 @@ void LoudnessMeter::prepare (double newSampleRate, int maxBlockSize, int numChan
     gatedPowers.reserve (maxGatedBlocks);
 
     oversampler = std::make_unique<juce::dsp::Oversampling<float>> (
-        (size_t) channelsPrepared, 2, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, false);
+        (size_t) channelsPrepared, 2, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true);
     oversampler->initProcessing ((size_t) maxBlock);
     scratch.setSize (channelsPrepared, maxBlock);
 

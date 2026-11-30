@@ -153,6 +153,44 @@ void testLimiter()
     check (peak <= ceiling + 1.0e-6, "Limiter: output never exceeds -1 dBFS ceiling", 20.0 * std::log10 (peak));
     check (lim.getLatencySamples() == 72, "Limiter: latency is 1.5 ms at 48 kHz", lim.getLatencySamples());
 
+    // True peak: bright material (inter-sample peaks between samples) stays under -1 dBTP.
+    {
+        Limiter tp;
+        Limiter::Params pt;
+        pt.ceilingDb = -1.0f;
+        pt.inputGainDb = 14.0f;
+        tp.setParams (pt);
+        tp.prepare (44100.0, 2);
+        const int len = 44100 * 3;
+        std::vector<std::vector<float>> bright (2, std::vector<float> ((size_t) len));
+        unsigned rs = 11;
+        for (int i = 0; i < len; ++i)
+            for (auto& c : bright)
+            {
+                rs = rs * 1664525u + 1013904223u;
+                // Music-like: tones up high (fs/4 at an odd phase is the classic inter-sample case)
+                // over a little noise.
+                c[(size_t) i] = 0.05f * (((float) (rs >> 8) / 16777216.0f) * 2.0f - 1.0f)
+                              + 0.3f * (float) std::sin (2.0 * BiquadCoeffs::pi * 3000.0 * i / 44100.0)
+                              + 0.35f * (float) std::sin (2.0 * BiquadCoeffs::pi * 11025.0 * i / 44100.0 + 0.7)
+                               + 0.25f * (float) std::sin (2.0 * BiquadCoeffs::pi * 17000.0 * i / 44100.0);
+            }
+        auto bp = pointers (bright);
+        for (int start = 0; start < len; start += 256)
+        {
+            float* block[2] = { bp[0] + start, bp[1] + start };
+            tp.process (block, 2, std::min (256, len - start));
+        }
+        LoudnessMeter meter;
+        meter.prepare (44100.0, 256, 2);
+        for (int start = 0; start < len; start += 256)
+        {
+            const float* block[2] = { bp[0] + start, bp[1] + start };
+            meter.process (block, 2, std::min (256, len - start));
+        }
+        check (meter.getTruePeakDb() <= -0.85f, "Limiter: bright signal stays under -1 dBTP (true peak)", meter.getTruePeakDb());
+    }
+
     // Off: just a delay, signal untouched.
     Limiter off;
     off.prepare (sr, 1);

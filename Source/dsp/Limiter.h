@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <vector>
 
@@ -11,6 +12,8 @@ namespace ttmix::dsp
 // gain has fully reached its target when the peak leaves the delay line, so the output
 // stays under the ceiling without hard clipping (a final clamp only catches rounding).
 // The delay is always running, also when the limiter is off, so latency never changes.
+// Peaks are detected between samples too (4x, Lanczos-8 interpolation), so the ceiling holds
+// as a true-peak (dBTP) ceiling, not only on the stored samples.
 class Limiter
 {
 public:
@@ -44,8 +47,16 @@ private:
         float push (long long index, float value, int windowLength) noexcept;
     };
 
+    // Inter-sample detection: 16 taps (Lanczos-8) around each sample interval, 3 phases
+    // (1/4, 1/2, 3/4). Shorter kernels miss up to 0.5 dB on content close to Nyquist.
+    static constexpr int ispTaps = 16, ispPhases = 3, ispDelay = ispTaps / 2;
+    std::array<std::array<float, ispTaps>, ispPhases> ispCoeffs {};
+    std::vector<std::array<float, ispTaps>> history; // last input samples per channel, oldest first
+    std::vector<float> lastIntervalPeak;             // per channel, interval ending at the detected sample
+
     double sampleRate = 44100.0;
-    int window = 1;
+    int window = 1;       // audio delay length
+    int detectWindow = 1; // gain path length: the detection runs ispDelay samples behind
     int channelsPrepared = 0;
     Params params;
 
