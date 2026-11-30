@@ -17,6 +17,7 @@ InstanceHub::Slot* InstanceHub::acquire()
         if (! s.used.load())
         {
             s.role = 0;
+            s.instrument = 0;
             s.shortTerm = -100.0f;
             s.integrated = -100.0f;
             s.peakDb = -100.0f;

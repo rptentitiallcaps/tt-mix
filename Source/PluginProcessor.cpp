@@ -24,6 +24,7 @@ TTMixProcessor::TTMixProcessor()
     pPhase = apvts.getRawParameterValue (ids::phaseInvert);
     pMono = apvts.getRawParameterValue (ids::mono);
     pRole = apvts.getRawParameterValue (ids::role);
+    pInstrument = apvts.getRawParameterValue (ids::instrument);
 
     const auto& infos = modules();
     slots.resize (infos.size());
@@ -304,6 +305,7 @@ void TTMixProcessor::updateLinkAnalysis (const float* const* ch, int nch, int n)
 
     const int role = juce::roundToInt (pRole->load());
     hubSlot->role.store (role);
+    hubSlot->instrument.store (juce::roundToInt (pInstrument->load()));
     hubSlot->heartbeat.fetch_add (1);
 
     if (role == (int) Role::Vocal)
@@ -510,6 +512,11 @@ int TTMixProcessor::getRole() const noexcept
     return juce::roundToInt (pRole->load());
 }
 
+int TTMixProcessor::getInstrument() const noexcept
+{
+    return juce::roundToInt (pInstrument->load());
+}
+
 float TTMixProcessor::readParam (const char* id) const noexcept
 {
     if (auto* v = apvts.getRawParameterValue (id))
@@ -694,7 +701,7 @@ bool TTMixProcessor::loadStateFromXml (const juce::XmlElement& xml, bool keepRol
     if (! tree.isValid())
         return false;
 
-    const int role = getRole();
+    const int role = getRole(), instrument = getInstrument();
     apvts.replaceState (tree);
     syncChainFromState();
 
@@ -702,8 +709,12 @@ bool TTMixProcessor::loadStateFromXml (const juce::XmlElement& xml, bool keepRol
         presets.setCurrentName (tree.getProperty (presetProperty).toString());
 
     if (keepRole)
+    {
         if (auto* param = apvts.getParameter (ids::role))
             param->setValueNotifyingHost (param->convertTo0to1 ((float) role));
+        if (auto* param = apvts.getParameter (ids::instrument))
+            param->setValueNotifyingHost (param->convertTo0to1 ((float) instrument));
+    }
 
     applyExtraState();
     return true;

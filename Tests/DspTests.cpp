@@ -926,6 +926,15 @@ void testMixRules()
     check (r::balanceHint (1, "808 Bass", -14.0f, -12.0f).text == "\xe1\xbb\x94n", "Rules: 808 3 dB under the vocal is OK", 0);
     const auto hat = r::balanceHint (1, "Hi Hat", -14.0f, -12.0f);
     check (hat.show && hat.differenceDb > 9.0f, "Rules: hi-hat 2 dB under the vocal is too loud", hat.differenceDb);
+    // Instrument types: own balance, own high-pass, own typical level.
+    check (r::zoneTargets (1, r::HiHat)[0] < r::zoneTargets (1, r::Kick)[0] - 20.0f && r::zoneTargets (1, r::Kick)[0] > -1.0f,
+           "Rules: kick keeps its low end, hi-hat expects none", r::zoneTargets (1, r::HiHat)[0]);
+    const auto hatFix = r::suggestEqFix (0, 8.0f, 1, freqs, gains, r::HiHat);
+    check (hatFix.band == 0 && hatFix.freq >= 250.0f, "Rules: hi-hat rumble fix is a high-pass near 300 Hz", hatFix.freq);
+    check (r::suggestEqFix (0, 8.0f, 1, freqs, gains, r::Bass808).band == 1, "Rules: 808 low fix keeps the shelf, not a high-pass", 0);
+    const auto namedHat = r::balanceHint (1, "Track 7", -14.0f, -12.0f, r::HiHat);
+    check (namedHat.show && namedHat.differenceDb > 9.0f, "Rules: instrument type sets the typical level without a track name", namedHat.differenceDb);
+    check ((int) r::instrumentNames().size() == r::numInstruments, "Rules: every instrument type has a name", r::numInstruments);
     check (r::judgeInput (-12.0f) == r::InputState::Good && r::judgeInput (-40.0f) == r::InputState::TooLow
                && r::judgeInput (0.0f) == r::InputState::Clipping,
            "Rules: input light judges -12 good, -40 low, 0 clipping", 0);

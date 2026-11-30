@@ -57,6 +57,7 @@ public:
     PresetManager& getPresetManager() noexcept { return presets; }
 
     int getRole() const noexcept;
+    int getInstrument() const noexcept; // dsp::rules::Instrument, used with the Instrument role
 
     // Module chain (message thread). Adding or removing a module with look-ahead changes the
     // reported latency; switching a module off or bypassing never does.
@@ -153,6 +154,7 @@ private:
     std::atomic<float>* pPhase = nullptr;
     std::atomic<float>* pMono = nullptr;
     std::atomic<float>* pRole = nullptr;
+    std::atomic<float>* pInstrument = nullptr;
 
     std::vector<Slot> slots;
 

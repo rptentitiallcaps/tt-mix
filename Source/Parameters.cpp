@@ -1,4 +1,5 @@
 #include "Parameters.h"
+#include "dsp/MixRules.h"
 
 namespace ttmix
 {
@@ -95,12 +96,22 @@ StringArray roleNames()
     return { "Vocal", utf8 ("Nh\xe1\xba\xa1" "c c\xe1\xbb\xa5"), "Bus", "Master" };
 }
 
+StringArray instrumentNames()
+{
+    StringArray names;
+    for (const auto* n : dsp::rules::instrumentNames())
+        names.add (utf8 (n));
+    return names;
+}
+
 AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
 {
     AudioProcessorValueTreeState::ParameterLayout layout;
 
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::role, 1 }, "Role", roleNames(), 0));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { ids::bypass, 1 }, "Bypass", false));
+    // Added after release: older projects simply load with the generic instrument.
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::instrument, 1 }, "Instrument", instrumentNames(), 0));
     layout.add (makeParam (dsp::P::db ("in_gain", "Input Gain", "Input", -24.0f, 24.0f, 0.0f)));
     layout.add (makeParam (dsp::P::db ("out_gain", "Output Gain", "Output", -24.0f, 24.0f, 0.0f)));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { ids::phaseInvert, 1 }, "Phase Invert", false));

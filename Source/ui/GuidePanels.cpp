@@ -163,10 +163,11 @@ void FrequencyMap::refresh()
 
 void FrequencyMap::analyse()
 {
-    const int role = processor.getRole();
-    if (role != lastRole)
+    const int role = processor.getRole(), instrument = processor.getInstrument();
+    if (role != lastRole || instrument != lastInstrument)
     {
         lastRole = role;
+        lastInstrument = instrument;
         frames = 0;
     }
 
@@ -185,7 +186,7 @@ void FrequencyMap::analyse()
     }
     ++frames;
 
-    analysis = frames >= 20 ? dsp::rules::analyseZones (slow.data(), bins, processor.getSampleRateForUi(), fftSize, role)
+    analysis = frames >= 20 ? dsp::rules::analyseZones (slow.data(), bins, processor.getSampleRateForUi(), fftSize, role, instrument)
                             : dsp::rules::ZoneAnalysis {};
 }
 
@@ -266,7 +267,8 @@ void FrequencyMap::applyFix (int zone)
         freqs[(size_t) b] = state.getRawParameterValue (ids::eqBand (b, "freq"))->load();
         gains[(size_t) b] = state.getRawParameterValue (ids::eqBand (b, "gain"))->load();
     }
-    const auto fix = dsp::rules::suggestEqFix (zone, analysis.zone[(size_t) zone].deviation, processor.getRole(), freqs, gains);
+    const auto fix = dsp::rules::suggestEqFix (zone, analysis.zone[(size_t) zone].deviation, processor.getRole(), freqs, gains,
+                                               processor.getInstrument());
     if (fix.band < 0)
         return;
 
@@ -290,9 +292,11 @@ void FrequencyMap::paint (juce::Graphics& g)
 
     const auto roles = roleNames();
     const int role = jlimit (0, roles.size() - 1, processor.getRole());
+    const int instrument = processor.getInstrument();
+    const auto roleText = role == (int) Role::Instrument && instrument > 0 ? instrumentNames()[instrument] : roles[role];
     g.setColour (colours::accent);
     g.setFont (hudFont (13.0f, true));
-    g.drawText (utf8 ("// B\xe1\xba\xa2N \xc4\x90\xe1\xbb\x92 T\xe1\xba\xa6N S\xe1\xbb\x90 \xc2\xb7 ") + roles[role].toUpperCase(),
+    g.drawText (utf8 ("// B\xe1\xba\xa2N \xc4\x90\xe1\xbb\x92 T\xe1\xba\xa6N S\xe1\xbb\x90 \xc2\xb7 ") + roleText.toUpperCase(),
                 bounds.reduced (18.0f, 12.0f).removeFromTop (24.0f), Justification::centredLeft);
 
     const auto r = plotArea();

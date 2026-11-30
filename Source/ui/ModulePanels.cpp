@@ -556,10 +556,20 @@ ModuleStrip::ModuleStrip (TTMixProcessor& p) : processor (p)
     addButton.onClick = [this] { showAddMenu(); };
     content.addAndMakeVisible (addButton);
 
-    sortButton.setButtonText (utf8 ("S\xe1\xba\xafp x\xe1\xba\xbfp"));
-    sortButton.setTooltip (utf8 ("X\xe1\xba\xbfp chu\xe1\xbb\x97i theo th\xe1\xbb\xa9 t\xe1\xbb\xb1 chu\xe1\xba\xa9n: s\xe1\xbb\xad" "a l\xe1\xbb\x97i, cao \xc4\x91\xe1\xbb\x99, EQ, n\xc3\xa9n, m\xc3\xa0u ti\xe1\xba\xbfng, kh\xc3\xb4ng gian, b\xe1\xba\xa3o v\xe1\xbb\x87 cu\xe1\xbb\x91i"));
-    sortButton.onClick = [this] { sortStandard(); };
+    sortButton.setClickingTogglesState (false);
+    sortButton.onClick = [this] { toggleSortMode(); };
     addAndMakeVisible (sortButton);
+    cancelSortButton.setButtonText (juce::String::fromUTF8 ("H\xe1\xbb\xa7y"));
+    cancelSortButton.setTooltip (juce::String::fromUTF8 ("Tho\xc3\xa1t ch\xe1\xba\xbf \xc4\x91\xe1\xbb\x99 s\xe1\xba\xafp x\xe1\xba\xbfp, tr\xe1\xba\xa3 l\xe1\xba\xa1i th\xe1\xbb\xa9 t\xe1\xbb\xb1 c\xc5\xa9"));
+    cancelSortButton.onClick = [this] { cancelSortMode(); };
+    addChildComponent (cancelSortButton);
+    sortHint.setText (juce::String::fromUTF8 ("K\xc3\xa9o \xc4\x91\xe1\xbb\x83 \xc4\x91\xe1\xbb\x95i ch\xe1\xbb\x97"), juce::dontSendNotification);
+    sortHint.setFont (hudFont (10.5f));
+    sortHint.setColour (juce::Label::textColourId, colours::warn);
+    sortHint.setJustificationType (juce::Justification::centredRight);
+    sortHint.setInterceptsMouseClicks (false, false);
+    addChildComponent (sortHint);
+    updateSortButtons();
     rebuild();
 }
 
@@ -630,27 +640,81 @@ void ModuleStrip::rebuild()
                 text << (text.isEmpty() ? "" : "\n") << juce::String::fromUTF8 (w.message.c_str());
         s->setWarning (text);
     }
-    const bool standard = dsp::rules::standardOrder (keys) == keys;
-    sortButton.setEnabled (! standard);
-    sortButton.setToggleState (! warnings.empty(), juce::dontSendNotification);
+    hasOrderWarning = ! warnings.empty();
+    updateSortButtons();
 
     resized();
     content.repaint();
 }
 
-void ModuleStrip::sortStandard()
+void ModuleStrip::toggleSortMode()
 {
-    const auto chain = processor.getChain();
+    if (sorting)
+    {
+        // Second press: keep the order as it is now and leave the mode.
+        sorting = false;
+        processor.getUndoManager().beginNewTransaction();
+        updateSortButtons();
+        resized();
+        repaint();
+        return;
+    }
+
+    sorting = true;
+    chainBeforeSort = processor.getChain();
     std::vector<std::string> keys;
-    for (int index : chain)
+    for (int index : chainBeforeSort)
         keys.push_back (modules()[(size_t) index].key);
     TTMixProcessor::Chain sorted;
     for (const auto& k : dsp::rules::standardOrder (keys))
         sorted.push_back (moduleIndex (k.c_str()));
-    if (sorted == chain)
-        return;
+
     processor.getUndoManager().beginNewTransaction();
-    processor.setChain (sorted);
+    if (sorted != chainBeforeSort)
+        processor.setChain (sorted);
+    updateSortButtons();
+    resized();
+    repaint();
+}
+
+void ModuleStrip::cancelSortMode()
+{
+    if (! sorting)
+        return;
+    sorting = false;
+    if (processor.getChain() != chainBeforeSort)
+        processor.setChain (chainBeforeSort);
+    processor.getUndoManager().beginNewTransaction();
+    updateSortButtons();
+    resized();
+    repaint();
+}
+
+void ModuleStrip::updateSortButtons()
+{
+    sortButton.setButtonText (juce::String::fromUTF8 (sorting ? "L\xc6\xb0u th\xe1\xbb\xa9 t\xe1\xbb\xb1" : "S\xe1\xba\xafp x\xe1\xba\xbfp"));
+    sortButton.setTooltip (juce::String::fromUTF8 (sorting
+        ? "L\xc6\xb0u th\xe1\xbb\xa9 t\xe1\xbb\xb1 hi\xe1\xbb\x87n t\xe1\xba\xa1i v\xc3\xa0 tho\xc3\xa1t ch\xe1\xba\xbf \xc4\x91\xe1\xbb\x99 s\xe1\xba\xafp x\xe1\xba\xbfp"
+        : "V\xc3\xa0o ch\xe1\xba\xbf \xc4\x91\xe1\xbb\x99 s\xe1\xba\xafp x\xe1\xba\xbfp: x\xe1\xba\xbfp chu\xe1\xbb\x97i theo th\xe1\xbb\xa9 t\xe1\xbb\xb1 chu\xe1\xba\xa9n (s\xe1\xbb\xad" "a l\xe1\xbb\x97i, cao \xc4\x91\xe1\xbb\x99, EQ, n\xc3\xa9n, m\xc3\xa0u ti\xe1\xba\xbfng, kh\xc3\xb4ng gian, b\xe1\xba\xa3o v\xe1\xbb\x87 cu\xe1\xbb\x91i), r\xe1\xbb\x93i k\xc3\xa9o \xc4\x91\xe1\xbb\x83 ch\xe1\xbb\x89nh th\xc3\xaam. B\xe1\xba\xa5m l\xe1\xba\xa7n n\xe1\xbb\xaf" "a \xc4\x91\xe1\xbb\x83 l\xc6\xb0u."));
+    // Lit while sorting, or when the current order has a clear mistake.
+    sortButton.setToggleState (sorting || hasOrderWarning, juce::dontSendNotification);
+    cancelSortButton.setVisible (sorting);
+    sortHint.setVisible (sorting);
+}
+
+void ModuleStrip::paint (juce::Graphics& g)
+{
+    if (! sorting)
+        return;
+    // Sort mode: dashed amber frame around the chain.
+    auto frame = viewport.getBounds().toFloat().reduced (1.0f);
+    juce::Path outline;
+    outline.addRoundedRectangle (frame, 6.0f);
+    juce::Path dashed;
+    const float dashes[] = { 5.0f, 4.0f };
+    juce::PathStrokeType (1.2f).createDashedStroke (dashed, outline, dashes, 2);
+    g.setColour (colours::warn.withAlpha (0.8f));
+    g.fillPath (dashed);
 }
 
 void ModuleStrip::showAddMenu()
@@ -691,7 +755,13 @@ void ModuleStrip::showAddMenu()
 void ModuleStrip::resized()
 {
     auto bounds = getLocalBounds();
-    sortButton.setBounds (bounds.removeFromRight (90).withSizeKeepingCentre (80, 30).translated (0, -3));
+    sortButton.setBounds (bounds.removeFromRight (100).withSizeKeepingCentre (92, 30).translated (0, -3));
+    if (sorting)
+    {
+        cancelSortButton.setBounds (bounds.removeFromRight (64).withSizeKeepingCentre (56, 30).translated (0, -3));
+        sortHint.setBounds (cancelSortButton.getBounds().translated (-104, 0).withWidth (100));
+        bounds.removeFromRight (104);
+    }
     viewport.setBounds (bounds);
     const int count = (int) slots.size();
     const int avail = viewport.getWidth() - 50;

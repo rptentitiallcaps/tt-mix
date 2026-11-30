@@ -248,6 +248,7 @@ void MixOverview::refresh()
         r.slot = i;
         r.name = hub.getName (i);
         r.role = s.role.load();
+        r.instrument = s.instrument.load();
         r.shortTerm = s.shortTerm.load();
         r.integrated = s.integrated.load();
         r.peak = s.peakDb.load();
@@ -328,7 +329,9 @@ void MixOverview::paint (juce::Graphics& g)
         g.setColour (r.idle ? colours::textDim : colours::text);
         g.drawText (r.name + (r.self ? "  <" : "") + (r.idle ? "  (idle)" : ""), cell (0), Justification::centredLeft);
         g.setColour (colours::textDim);
-        g.drawText (roles[jlimit (0, roles.size() - 1, r.role)], cell (1), Justification::centredLeft);
+        g.drawFittedText (r.role == (int) Role::Instrument && r.instrument > 0 ? instrumentNames()[r.instrument]
+                                                                             : roles[jlimit (0, roles.size() - 1, r.role)],
+                          cell (1).toNearestInt(), Justification::centredLeft, 1, 0.8f);
         g.setColour (colours::accent);
         g.drawText (fmt (r.shortTerm), cell (2), Justification::centredLeft);
         g.drawText (fmt (r.integrated), cell (3), Justification::centredLeft);
@@ -359,7 +362,7 @@ void MixOverview::paint (juce::Graphics& g)
         }
         else if (! r.idle)
         {
-            const auto hint = dsp::rules::balanceHint (r.role, r.name.toStdString(), r.shortTerm, vocalLufs);
+            const auto hint = dsp::rules::balanceHint (r.role, r.name.toStdString(), r.shortTerm, vocalLufs, r.instrument);
             if (hint.show)
             {
                 g.setColour (std::abs (hint.differenceDb) < 2.5f ? Colour (0xff3dff8a) : colours::warn);

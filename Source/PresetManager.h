@@ -26,7 +26,9 @@ public:
 
     static juce::File userPresetFolder();
 
-    juce::Array<Entry> getPresets (int role) const;
+    // Chain presets for a role. For the Instrument role, a chosen instrument type keeps only its
+    // own presets and the generic ones; the generic type lists them all.
+    juce::Array<Entry> getPresets (int role, int instrument = 0) const;
     bool load (const Entry& entry);
     bool saveUserPreset (const juce::String& name);
 
@@ -47,6 +49,7 @@ private:
         int role; // -1 = every role
         std::vector<std::pair<juce::String, float>> values;
         juce::String order;
+        int instrument = -1; // instrument type (Instrument role); -1 = any
     };
 
     static std::vector<FactoryPreset> makeFactoryPresets();

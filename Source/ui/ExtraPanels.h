@@ -46,7 +46,7 @@ private:
     {
         int slot = -1;
         juce::String name;
-        int role = 0;
+        int role = 0, instrument = 0;
         float shortTerm = -100.0f, integrated = -100.0f, peak = -100.0f;
         std::array<float, 6> bands {};
         bool self = false, idle = false;

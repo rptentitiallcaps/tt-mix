@@ -66,7 +66,7 @@ private:
     TTMixProcessor& processor;
     juce::dsp::FFT fft { fftOrder };
     std::vector<float> ring, window, work, fast, slow;
-    int ringPos = 0, newSamples = 0, frames = 0, lastRole = -1;
+    int ringPos = 0, newSamples = 0, frames = 0, lastRole = -1, lastInstrument = -1;
     dsp::rules::ZoneAnalysis analysis;
     int hoverZone = -1;
     juce::TextButton resetButton;

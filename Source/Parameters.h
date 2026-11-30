@@ -11,6 +11,7 @@ enum class Role { Vocal = 0, Instrument, Bus, Master };
 namespace ids
 {
     inline const juce::String role { "role" };
+    inline const juce::String instrument { "instrument" };
     inline const juce::String bypass { "bypass" };
     inline const juce::String inGain { "in_gain" };
     inline const juce::String outGain { "out_gain" };
@@ -61,6 +62,7 @@ inline int moduleIndex (const char* key) { return dsp::moduleIndexForKey (key); 
 juce::String moduleName (int moduleIndex);
 juce::String categoryName (dsp::Category);
 juce::StringArray roleNames();
+juce::StringArray instrumentNames();
 juce::String formatValue (dsp::Unit unit, float value);
 
 juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();

@@ -26,6 +26,8 @@ private:
     juce::Rectangle<int> panelBounds() const;
     void refreshPresetList();
     void loadPresetById (int itemId);
+    void showRole();     // role box follows the role and instrument parameters
+    void applyRoleBox(); // role box choice -> parameters
     void stepPreset (int delta);
     void showSavePresetDialog();
     void updateABButtons();
@@ -40,7 +42,6 @@ private:
     // Header
     juce::Label title;
     juce::ComboBox roleBox;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> roleAttachment;
     juce::ComboBox presetBox;
     juce::TextButton prevPreset { "<" }, nextPreset { ">" }, savePreset;
     juce::TextButton abA { "A" }, abB { "B" };
@@ -69,7 +70,8 @@ private:
     juce::Array<PresetManager::Entry> presetEntries, moduleEntries;
     int presetModule = -1; // module whose pack the preset box shows
     static constexpr int moduleIdBase = 1, chainIdBase = 1001;
-    int lastRole = -1;
+    int lastRole = -1, lastInstrument = -1;
+    static constexpr int roleIdBase = 1, instrumentIdBase = 101;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TTMixEditor)
 };

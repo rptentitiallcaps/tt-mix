@@ -1,6 +1,7 @@
 #include "PresetManager.h"
 #include "PluginProcessor.h"
 #include "dsp/ModulePresets.h"
+#include "dsp/MixRules.h"
 
 namespace ttmix
 {
@@ -27,6 +28,7 @@ juce::File PresetManager::userPresetFolder()
 std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
 {
     using namespace ids;
+    namespace R = dsp::rules;
     const int vocal = (int) Role::Vocal, instrument = (int) Role::Instrument, bus = (int) Role::Bus, master = (int) Role::Master;
 
     // Names use plain Vietnamese with diacritics (UTF-8). Values use parameter IDs; any
@@ -136,14 +138,14 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
             { "sat_drive", 8 }, { "sat_mix", 60 },
             { compThreshold, -18 }, { compRatio, 4 }, { compAttack, 20 }, { compRelease, 150 }, { compMakeup, 3 },
             { limCeiling, -1 } },
-          "eq,sat,comp,lim" },
+          "eq,sat,comp,lim", R::Bass808 },
 
         { utf8 ("808 - Distortion"), instrument,
           { { "sat_type", 3 }, { "sat_drive", 18 }, { "sat_mix", 70 }, { "sat_tone", -20 },
             { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 28 },
             { compThreshold, -16 }, { compRatio, 3 }, { compMakeup, 2 },
             { limCeiling, -1 } },
-          "sat,eq,comp,lim" },
+          "sat,eq,comp,lim", R::Bass808 },
 
         { utf8 ("Beat - G\xe1\xbb\x8dn"), instrument,
           { { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 30 },
@@ -159,24 +161,258 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
             { limCeiling, -1 } },
           "trans,eq,parallel,lim" },
 
-        { utf8 ("Guitar - Rock"), instrument,
+        { utf8 ("Guitar \xc4\x91i\xe1\xbb\x87n - Rock"), instrument,
           { { "gate_threshold", -55 }, { "gate_range", 40 },
             { "amp_character", 1 }, { "amp_gain", 60 },
             { compThreshold, -18 }, { compRatio, 2 },
             { limCeiling, -1 } },
-          "gate,amp,eq,comp,lim" },
+          "gate,amp,eq,comp,lim", R::ElectricGuitar },
 
-        { utf8 ("Guitar - Metal"), instrument,
+        { utf8 ("Guitar \xc4\x91i\xe1\xbb\x87n - Metal"), instrument,
           { { "gate_threshold", -50 }, { "gate_range", 60 }, { "gate_release", 60 },
             { "amp_character", 3 }, { "amp_gain", 75 }, { "amp_mid", 4 },
             { limCeiling, -1 } },
-          "gate,amp,eq,lim" },
+          "gate,amp,eq,lim", R::ElectricGuitar },
 
         { utf8 ("Synth - Pump house"), instrument,
           { { "duck_depth", 70 }, { "duck_division", 4 },
             { "rfilter_depth", 25 }, { "rfilter_cutoff", 3000 }, { "rfilter_division", 2 },
             { limCeiling, -1 } },
-          "eq,duck,rfilter,lim" },
+          "eq,duck,rfilter,lim", R::Pad },
+
+        // ---- Instrument types ----
+        { utf8 ("Kick - Ch\xe1\xba\xaf" "c, \xc4\x91\xe1\xba\xadp"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 30 }, { "eq2_freq", 60 }, { "eq2_gain", 3 }, { "eq3_freq", 350 }, { "eq3_gain", -4 }, { "eq3_q", 1.2f },
+            { "eq5_freq", 4000 }, { "eq5_gain", 3 }, { "eq5_q", 1.5f },
+            { "trans_attack", 30 },
+            { compThreshold, -18 }, { compRatio, 4 }, { compAttack, 20 }, { compRelease, 80 }, { compMakeup, 3 },
+            { limCeiling, -1 } },
+          "eq,comp,trans,lim", R::Kick },
+        { utf8 ("Kick - Trap s\xc3\xa2u"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 30 }, { "eq2_freq", 55 }, { "eq2_gain", 4 }, { "eq3_freq", 300 }, { "eq3_gain", -5 },
+            { compThreshold, -16 }, { compRatio, 3 }, { compAttack, 25 }, { compRelease, 100 }, { compMakeup, 2 },
+            { "sat_drive", 6 }, { "sat_mix", 50 },
+            { limCeiling, -1 } },
+          "eq,comp,sat,lim", R::Kick },
+        { utf8 ("Kick - Rock, live"), instrument,
+          { { "gate_threshold", -40 }, { "gate_range", 50 }, { "gate_hold", 30 }, { "gate_release", 80 },
+            { "eq1_on", 1 }, { "eq1_freq", 35 }, { "eq2_freq", 70 }, { "eq2_gain", 2 }, { "eq3_freq", 400 }, { "eq3_gain", -5 }, { "eq3_q", 1.5f },
+            { "eq5_freq", 3500 }, { "eq5_gain", 4 },
+            { compThreshold, -20 }, { compRatio, 4 }, { compAttack, 10 }, { compRelease, 80 }, { compMakeup, 4 },
+            { limCeiling, -1 } },
+          "gate,eq,comp,lim", R::Kick },
+
+        { utf8 ("Snare - Gi\xc3\xb2n"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 90 }, { "eq3_freq", 200 }, { "eq3_gain", 2 }, { "eq3_q", 1.2f },
+            { "eq4_freq", 900 }, { "eq4_gain", -2 }, { "eq6_freq", 5000 }, { "eq6_gain", 3 },
+            { "trans_attack", 35 },
+            { compThreshold, -18 }, { compRatio, 4 }, { compAttack, 10 }, { compRelease, 90 }, { compMakeup, 3 },
+            { limCeiling, -1 } },
+          "eq,comp,trans,lim", R::Snare },
+        { utf8 ("Snare - Ph\xc3\xb2ng to"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 100 },
+            { compThreshold, -20 }, { compRatio, 3 }, { compAttack, 15 }, { compRelease, 120 }, { compMakeup, 3 },
+            { "reverb_predelay", 10 }, { "reverb_size", 40 }, { "reverb_decay", 1.0f }, { "reverb_lowcut", 300 }, { "reverb_wet", 25 },
+            { limCeiling, -1 } },
+          "eq,comp,reverb,lim", R::Snare },
+        { utf8 ("Clap - R\xe1\xbb\x99ng"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 150 },
+            { "doubler_amount", 40 }, { "doubler_width", 100 }, { "doubler_detune", 6 }, { "doubler_delay", 12 },
+            { "reverb_decay", 1.2f }, { "reverb_wet", 20 },
+            { limCeiling, -1 } },
+          "eq,doubler,reverb,lim", R::Snare },
+
+        { utf8 ("Hi-hat - S\xe1\xba\xa1" "ch, m\xc6\xb0\xe1\xbb\xa3t"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 300 }, { "eq6_freq", 7000 }, { "eq6_gain", -2 }, { "eq7_freq", 12000 }, { "eq7_gain", 1.5f },
+            { "deess_freq", 8000 }, { "deess_threshold", -32 }, { "deess_range", 6 },
+            { limCeiling, -1 } },
+          "eq,deess,lim", R::HiHat },
+        { utf8 ("Hi-hat - Nh\xc3\xban theo nh\xe1\xbb\x8bp"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 400 },
+            { "duck_depth", 30 }, { "duck_division", 7 },
+            { "imager_width", 120 },
+            { limCeiling, -1 } },
+          "eq,duck,imager,lim", R::HiHat },
+
+        { utf8 ("Percussion - R\xe1\xbb\x99ng, s\xc3\xa1ng"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 200 }, { "eq7_freq", 10000 }, { "eq7_gain", 2 },
+            { "imager_width", 130 },
+            { "reverb_size", 25 }, { "reverb_decay", 0.6f }, { "reverb_wet", 15 },
+            { limCeiling, -1 } },
+          "eq,reverb,imager,lim", R::Percussion },
+        { utf8 ("Percussion - \xc4\x90\xe1\xba\xadp r\xc3\xb5"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 150 },
+            { "trans_attack", 30 },
+            { compThreshold, -18 }, { compRatio, 3 }, { compAttack, 15 }, { compRelease, 100 }, { compMakeup, 2 },
+            { limCeiling, -1 } },
+          "eq,comp,trans,lim", R::Percussion },
+
+        { utf8 ("808 - S\xe1\xba\xa1" "ch, mono"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 25 }, { "eq3_freq", 300 }, { "eq3_gain", -3 },
+            { compThreshold, -18 }, { compRatio, 3 }, { compAttack, 20 }, { compRelease, 150 }, { compMakeup, 2 },
+            { "imager_bass_mono", 1 }, { "imager_mono_freq", 200 },
+            { limCeiling, -1 } },
+          "eq,comp,imager,lim", R::Bass808 },
+        { utf8 ("808 - B\xc3\xa1m n\xe1\xbb\x91t"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 25 },
+            { "trackeq_harmonic", 2 }, { "trackeq_gain", 3 },
+            { "sat_drive", 8 }, { "sat_mix", 50 },
+            { compThreshold, -18 }, { compRatio, 3 }, { compAttack, 20 }, { compRelease, 150 }, { compMakeup, 2 },
+            { limCeiling, -1 } },
+          "eq,trackeq,comp,sat,lim", R::Bass808 },
+
+        { utf8 ("Bass - Tr\xc3\xb2n, \xc4\x91\xe1\xbb\x81u"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 30 }, { "eq3_freq", 250 }, { "eq3_gain", -3 },
+            { compThreshold, -22 }, { compRatio, 4 }, { compAttack, 20 }, { compRelease, 150 }, { compMakeup, 4 },
+            { "sat_drive", 4 }, { "sat_mix", 40 },
+            { limCeiling, -1 } },
+          "eq,comp,sat,lim", R::Bass },
+        { utf8 ("Bass - R\xc3\xb5 n\xe1\xbb\x91t"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 35 }, { "eq3_freq", 300 }, { "eq3_gain", -3 }, { "eq4_freq", 900 }, { "eq4_gain", 2.5f },
+            { compThreshold, -20 }, { compRatio, 4 }, { compAttack, 10 }, { compRelease, 120 }, { compMakeup, 3 },
+            { limCeiling, -1 } },
+          "eq,comp,lim", R::Bass },
+
+        { utf8 ("Guitar \xc4\x91i\xe1\xbb\x87n - Clean"), instrument,
+          { { "amp_character", 0 }, { "amp_gain", 30 }, { "amp_cabinet", 1 },
+            { compThreshold, -18 }, { compRatio, 2.5f }, { compAttack, 15 }, { compRelease, 120 }, { compMakeup, 2 },
+            { "delay_division", 7 }, { "delay_wet", 10 }, { "delay_feedback", 25 },
+            { "reverb_wet", 12 },
+            { limCeiling, -1 } },
+          "amp,eq,comp,delay,reverb,lim", R::ElectricGuitar },
+
+        { utf8 ("Guitar m\xe1\xbb\x99" "c - S\xc3\xa1ng, g\xe1\xbb\x8dn"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 90 }, { "eq3_freq", 250 }, { "eq3_gain", -3 }, { "eq7_freq", 10000 }, { "eq7_gain", 2.5f },
+            { compThreshold, -20 }, { compRatio, 3 }, { compAttack, 15 }, { compRelease, 120 }, { compMakeup, 3 },
+            { limCeiling, -1 } },
+          "eq,comp,lim", R::AcousticGuitar },
+        { utf8 ("Guitar m\xe1\xbb\x99" "c - R\xe1\xbb\x99ng"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 90 }, { "eq3_freq", 250 }, { "eq3_gain", -2 },
+            { compThreshold, -20 }, { compRatio, 2.5f }, { compMakeup, 2 },
+            { "doubler_amount", 40 }, { "doubler_width", 100 }, { "doubler_detune", 4 }, { "doubler_delay", 14 },
+            { "reverb_size", 30 }, { "reverb_decay", 0.8f }, { "reverb_wet", 15 },
+            { limCeiling, -1 } },
+          "eq,comp,doubler,reverb,lim", R::AcousticGuitar },
+
+        { utf8 ("Piano - S\xe1\xba\xa1" "ch"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 60 }, { "eq3_freq", 300 }, { "eq3_gain", -2 }, { "eq7_freq", 10000 }, { "eq7_gain", 1.5f },
+            { compThreshold, -20 }, { compRatio, 2 }, { compAttack, 20 }, { compRelease, 150 }, { compMakeup, 2 },
+            { "reverb_wet", 15 },
+            { limCeiling, -1 } },
+          "eq,comp,reverb,lim", R::Keys },
+        { utf8 ("Keys - Lo-fi"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 80 }, { "eq8_on", 1 }, { "eq8_freq", 8000 },
+            { "sat_drive", 8 }, { "sat_tone", -40 },
+            { "tele_lowcut", 200 }, { "tele_highcut", 6000 }, { "tele_drive", 4 }, { "tele_bits", 12 }, { "tele_mix", 30 },
+            { "reverb_wet", 18 },
+            { limCeiling, -1 } },
+          "eq,sat,tele,reverb,lim", R::Keys },
+
+        { utf8 ("Synth lead - N\xe1\xbb\x95i"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 150 }, { "eq5_freq", 3000 }, { "eq5_gain", 2 },
+            { "sat_type", 1 }, { "sat_drive", 6 }, { "sat_mix", 40 },
+            { "delay_division", 8 }, { "delay_wet", 15 }, { "delay_feedback", 35 }, { "delay_pingpong", 1 },
+            { limCeiling, -1 } },
+          "eq,sat,delay,lim", R::SynthLead },
+        { utf8 ("Synth lead - R\xe1\xbb\x99ng"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 150 },
+            { "doubler_amount", 50 }, { "doubler_width", 100 }, { "doubler_detune", 12 },
+            { "reverb_size", 85 }, { "reverb_decay", 3.0f }, { "reverb_wet", 18 },
+            { limCeiling, -1 } },
+          "eq,doubler,reverb,lim", R::SynthLead },
+
+        { utf8 ("Pad - M\xe1\xbb\x9d, r\xe1\xbb\x99ng"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 120 }, { "eq3_freq", 300 }, { "eq3_gain", -2 },
+            { "reverb_size", 85 }, { "reverb_decay", 4.0f }, { "reverb_wet", 25 },
+            { "imager_width", 140 }, { "imager_bass_mono", 1 },
+            { limCeiling, -1 } },
+          "eq,reverb,imager,lim", R::Pad },
+        { utf8 ("Pad - Nh\xc6\xb0\xe1\xbb\x9dng vocal"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 150 },
+            { "unmask_amount", 60 },
+            { limCeiling, -1 } },
+          "eq,unmask,lim", R::Pad },
+
+        { utf8 ("D\xc3\xa2y - \xe1\xba\xa4m, m\xc6\xb0\xe1\xbb\xa3t"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 80 }, { "eq6_freq", 6000 }, { "eq6_gain", -2 }, { "eq7_freq", 10000 }, { "eq7_gain", 1 },
+            { compThreshold, -22 }, { compRatio, 2 }, { compAttack, 30 }, { compRelease, 200 }, { compMakeup, 2 },
+            { "reverb_size", 80 }, { "reverb_decay", 2.5f }, { "reverb_wet", 20 },
+            { limCeiling, -1 } },
+          "eq,comp,reverb,lim", R::Strings },
+        { utf8 ("D\xc3\xa2y - Pizzicato r\xc3\xb5"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 100 },
+            { "trans_attack", 25 },
+            { "reverb_size", 30 }, { "reverb_decay", 0.8f }, { "reverb_wet", 15 },
+            { limCeiling, -1 } },
+          "eq,trans,reverb,lim", R::Strings },
+
+        { utf8 ("Trumpet - S\xc3\xa1ng, n\xe1\xbb\x95i"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 150 }, { "eq3_freq", 400 }, { "eq3_gain", -2 }, { "eq5_freq", 2500 }, { "eq5_gain", 2 },
+            { "eq6_freq", 6000 }, { "eq6_gain", -1.5f },
+            { compThreshold, -20 }, { compRatio, 3 }, { compAttack, 10 }, { compRelease, 100 }, { compMakeup, 3 },
+            { "reverb_decay", 1.6f }, { "reverb_wet", 16 },
+            { limCeiling, -1 } },
+          "eq,comp,reverb,lim", R::Brass },
+        { utf8 ("K\xc3\xa8n \xc4\x91\xe1\xbb\x93ng - \xe1\xba\xa4m (jazz)"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 120 }, { "eq7_freq", 10000 }, { "eq7_gain", -2 },
+            { compThreshold, -22 }, { compRatio, 2.5f }, { compAttack, 20 }, { compRelease, 150 }, { compMakeup, 2 },
+            { "sat_drive", 6 }, { "sat_mix", 50 }, { "sat_tone", -20 },
+            { "reverb_size", 30 }, { "reverb_decay", 0.9f }, { "reverb_wet", 18 },
+            { limCeiling, -1 } },
+          "eq,comp,sat,reverb,lim", R::Brass },
+        { utf8 ("Sax - M\xc6\xb0\xe1\xbb\xa3t"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 100 }, { "eq3_freq", 300 }, { "eq3_gain", -2 }, { "eq6_freq", 5500 }, { "eq6_gain", -2 },
+            { "deess_freq", 6000 },
+            { compThreshold, -20 }, { compRatio, 3 }, { compAttack, 15 }, { compRelease, 120 }, { compMakeup, 3 },
+            { "reverb_decay", 1.6f }, { "reverb_wet", 18 },
+            { limCeiling, -1 } },
+          "eq,comp,deess,reverb,lim", R::Brass },
+
+        { utf8 ("S\xc3\xa1o - Tho\xc3\xa1ng"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 200 }, { "eq7_freq", 12000 }, { "eq7_gain", 2 },
+            { "breath_reduction", 6 },
+            { compThreshold, -20 }, { compRatio, 2 }, { compAttack, 20 }, { compRelease, 150 }, { compMakeup, 2 },
+            { "reverb_predelay", 30 }, { "reverb_decay", 2.2f }, { "reverb_wet", 22 },
+            { limCeiling, -1 } },
+          "breath,eq,comp,reverb,lim", R::Woodwind },
+        { utf8 ("S\xc3\xa1o - Kh\xc3\xb3i, xa"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 250 }, { "eq8_on", 1 }, { "eq8_freq", 9000 },
+            { "delay_division", 5 }, { "delay_wet", 15 }, { "delay_feedback", 40 }, { "delay_highcut", 4000 },
+            { "reverb_size", 90 }, { "reverb_decay", 4.0f }, { "reverb_wet", 30 },
+            { limCeiling, -1 } },
+          "eq,delay,reverb,lim", R::Woodwind },
+
+        { utf8 ("\xc4\x90\xc3\xa0n tranh - Trong"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 120 }, { "eq3_freq", 300 }, { "eq3_gain", -2 }, { "eq7_freq", 10000 }, { "eq7_gain", 2 },
+            { compThreshold, -20 }, { compRatio, 2.5f }, { compAttack, 10 }, { compRelease, 120 }, { compMakeup, 2 },
+            { "reverb_decay", 2.0f }, { "reverb_wet", 18 },
+            { limCeiling, -1 } },
+          "eq,comp,reverb,lim", R::Folk },
+        { utf8 ("\xc4\x90\xc3\xa0n b\xe1\xba\xa7u - Ng\xc3\xa2n d\xc3\xa0i"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 150 },
+            { compThreshold, -24 }, { compRatio, 3 }, { compAttack, 20 }, { compRelease, 200 }, { compMakeup, 3 },
+            { "delay_division", 4 }, { "delay_wet", 12 }, { "delay_feedback", 30 },
+            { "reverb_size", 80 }, { "reverb_decay", 3.0f }, { "reverb_wet", 22 },
+            { limCeiling, -1 } },
+          "eq,comp,delay,reverb,lim", R::Folk },
+        { utf8 ("\xc4\x90\xc3\xa0n nguy\xe1\xbb\x87t, t\xe1\xbb\xb3 b\xc3\xa0 - R\xc3\xb5 ti\xe1\xba\xbfng g\xe1\xba\xa3y"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 100 }, { "eq5_freq", 3000 }, { "eq5_gain", 2 },
+            { "trans_attack", 25 },
+            { "reverb_size", 30 }, { "reverb_decay", 0.8f }, { "reverb_wet", 15 },
+            { limCeiling, -1 } },
+          "eq,trans,reverb,lim", R::Folk },
+
+        { utf8 ("FX - R\xe1\xbb\x99ng, xa"), instrument,
+          { { "eq1_on", 1 }, { "eq1_freq", 150 },
+            { "reverb_size", 90 }, { "reverb_decay", 5.0f }, { "reverb_wet", 35 },
+            { "imager_width", 150 },
+            { limCeiling, -1 } },
+          "eq,reverb,imager,lim", R::SampleFx },
+        { utf8 ("Sample - Lo-fi"), instrument,
+          { { "sat_drive", 6 },
+            { "tele_lowcut", 200 }, { "tele_highcut", 6000 }, { "tele_drive", 6 }, { "tele_bits", 10 }, { "tele_mix", 60 },
+            { limCeiling, -1 } },
+          "eq,sat,tele,lim", R::SampleFx },
 
         // ---- Bus ----
         { utf8 ("Bus tr\xe1\xbb\x91ng - Keo d\xc3\xadnh"), bus,
@@ -218,12 +454,18 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
     };
 }
 
-juce::Array<PresetManager::Entry> PresetManager::getPresets (int role) const
+juce::Array<PresetManager::Entry> PresetManager::getPresets (int role, int instrument) const
 {
     juce::Array<Entry> list;
+    const auto fits = [role, instrument] (int presetRole, int presetInstrument)
+    {
+        if (presetRole >= 0 && presetRole != role)
+            return false;
+        return role != (int) Role::Instrument || instrument <= 0 || presetInstrument < 0 || presetInstrument == instrument;
+    };
 
     for (size_t i = 0; i < factory.size(); ++i)
-        if (factory[i].role < 0 || factory[i].role == role)
+        if (fits (factory[i].role, factory[i].instrument))
             list.add ({ factory[i].name, true, (int) i, {} });
 
     const auto folder = userPresetFolder();
@@ -236,7 +478,7 @@ juce::Array<PresetManager::Entry> PresetManager::getPresets (int role) const
             if (auto xml = juce::XmlDocument::parse (f))
             {
                 const int presetRole = xml->getIntAttribute ("presetRole", -1);
-                if (presetRole < 0 || presetRole == role)
+                if (fits (presetRole, xml->getIntAttribute ("presetInstrument", -1)))
                     list.add ({ xml->getStringAttribute ("presetName", f.getFileNameWithoutExtension()), false, -1, f });
             }
         }
@@ -253,7 +495,7 @@ void PresetManager::applyFactory (const FactoryPreset& preset)
     {
         if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
         {
-            if (ranged->getParameterID() == ids::role)
+            if (ranged->getParameterID() == ids::role || ranged->getParameterID() == ids::instrument)
                 continue;
             ranged->setValueNotifyingHost (ranged->getDefaultValue());
         }
@@ -304,6 +546,8 @@ bool PresetManager::saveUserPreset (const juce::String& name)
 
     xml->setAttribute ("presetName", trimmed);
     xml->setAttribute ("presetRole", processor.getRole());
+    if (processor.getRole() == (int) Role::Instrument && processor.getInstrument() > 0)
+        xml->setAttribute ("presetInstrument", processor.getInstrument());
 
     const auto file = folder.getChildFile (juce::File::createLegalFileName (trimmed) + presetExtension);
     if (! xml->writeTo (file))

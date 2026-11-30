@@ -29,9 +29,20 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
     title.setInterceptsMouseClicks (false, false);
     addAndMakeVisible (title);
 
-    roleBox.addItemList (roleNames(), 1);
-    roleBox.setTooltip (utf8 ("Vai tr\xc3\xb2 c\xe1\xbb\xa7" "a k\xc3\xaanh n\xc3\xa0y, d\xc3\xb9ng \xc4\x91\xe1\xbb\x83 l\xe1\xbb\x8d" "c preset"));
-    roleAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (p.getApvts(), ids::role, roleBox);
+    // One box for the role and, for instruments, the instrument type.
+    {
+        const auto roles = roleNames();
+        roleBox.addSectionHeading (juce::String::fromUTF8 ("VAI TR\xc3\x92"));
+        roleBox.addItem (roles[(int) Role::Vocal], roleIdBase + (int) Role::Vocal);
+        roleBox.addItem (roles[(int) Role::Bus], roleIdBase + (int) Role::Bus);
+        roleBox.addItem (roles[(int) Role::Master], roleIdBase + (int) Role::Master);
+        roleBox.addSectionHeading (juce::String::fromUTF8 ("NH\xe1\xba\xa0" "C C\xe1\xbb\xa4"));
+        const auto instruments = instrumentNames();
+        for (int i = 0; i < instruments.size(); ++i)
+            roleBox.addItem (instruments[i], instrumentIdBase + i);
+    }
+    roleBox.setTooltip (juce::String::fromUTF8 ("Vai tr\xc3\xb2 c\xe1\xbb\xa7" "a k\xc3\xaanh: Vocal, Bus, Master ho\xe1\xba\xb7" "c lo\xe1\xba\xa1i nh\xe1\xba\xa1" "c c\xe1\xbb\xa5. D\xc3\xb9ng \xc4\x91\xe1\xbb\x83 l\xe1\xbb\x8d" "c preset, ch\xe1\xba\xa5m b\xe1\xba\xa3n \xc4\x91\xe1\xbb\x93 t\xe1\xba\xa7n s\xe1\xbb\x91 v\xc3\xa0 g\xe1\xbb\xa3i \xc3\xbd c\xc3\xa2n b\xe1\xba\xb1ng"));
+    roleBox.onChange = [this] { applyRoleBox(); };
     addAndMakeVisible (roleBox);
 
     presetBox.setTextWhenNothingSelected ("Preset");
@@ -121,6 +132,7 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
         showFrequencyMap (true);
     }
     refreshPresetList();
+    showRole();
     updateABButtons();
     if (p.wrapperType == juce::AudioProcessor::wrapperType_Standalone
         && juce::SystemStats::getEnvironmentVariable ("TTMIX_DEV_PRESETS", {}).isNotEmpty())
@@ -128,6 +140,15 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
         juce::Component::SafePointer<juce::ComboBox> box (&presetBox);
         juce::Timer::callAfterDelay (1500, [box] { if (box != nullptr) box->showPopup(); });
     }
+    if (p.wrapperType == juce::AudioProcessor::wrapperType_Standalone
+        && juce::SystemStats::getEnvironmentVariable ("TTMIX_DEV_ROLES", {}).isNotEmpty())
+    {
+        juce::Component::SafePointer<juce::ComboBox> box (&roleBox);
+        juce::Timer::callAfterDelay (1500, [box] { if (box != nullptr) box->showPopup(); });
+    }
+    if (p.wrapperType == juce::AudioProcessor::wrapperType_Standalone
+        && juce::SystemStats::getEnvironmentVariable ("TTMIX_DEV_SORT", {}).isNotEmpty())
+        strip.toggleSortMode();
 
     setResizable (true, true);
     setResizeLimits (1000, 600, 1800, 1150);
@@ -172,7 +193,8 @@ void TTMixEditor::refreshPresetList()
 {
     auto& pm = processor.getPresetManager();
     lastRole = processor.getRole();
-    presetEntries = pm.getPresets (lastRole);
+    lastInstrument = processor.getInstrument();
+    presetEntries = pm.getPresets (lastRole, lastInstrument);
     presetModule = selectedModule;
     moduleEntries = presetModule >= 0 ? pm.getModulePresets (presetModule) : juce::Array<PresetManager::Entry>();
 
@@ -200,7 +222,7 @@ void TTMixEditor::refreshPresetList()
         addList (moduleEntries, moduleIdBase);
         presetBox.addSeparator();
     }
-    presetBox.addSectionHeading (juce::String::fromUTF8 ("C\xe1\xba\xa2 CHU\xe1\xbb\x96I: ") + roleNames()[lastRole].toUpperCase());
+    presetBox.addSectionHeading (juce::String::fromUTF8 ("C\xe1\xba\xa2 CHU\xe1\xbb\x96I: ") + (lastRole == (int) Role::Instrument && lastInstrument > 0 ? instrumentNames()[lastInstrument] : roleNames()[lastRole]).toUpperCase());
     addList (presetEntries, chainIdBase);
 
     // Show the module's current preset; with no module, the chain preset.
@@ -213,6 +235,35 @@ void TTMixEditor::refreshPresetList()
 
     if (presetBox.getSelectedId() == 0)
         presetBox.setText (current, juce::dontSendNotification);
+}
+
+void TTMixEditor::showRole()
+{
+    const int role = processor.getRole();
+    roleBox.setSelectedId (role == (int) Role::Instrument ? instrumentIdBase + processor.getInstrument() : roleIdBase + role,
+                           juce::dontSendNotification);
+}
+
+void TTMixEditor::applyRoleBox()
+{
+    const int id = roleBox.getSelectedId();
+    if (id <= 0)
+        return;
+    const bool isInstrument = id >= instrumentIdBase;
+    const int role = isInstrument ? (int) Role::Instrument : id - roleIdBase;
+    const int instrument = isInstrument ? id - instrumentIdBase : processor.getInstrument();
+
+    auto& apvts = processor.getApvts();
+    for (const auto& [paramId, value] : { std::pair<juce::String, int> { ids::role, role }, { ids::instrument, instrument } })
+    {
+        if (auto* param = apvts.getParameter (paramId))
+        {
+            param->beginChangeGesture();
+            param->setValueNotifyingHost (param->convertTo0to1 ((float) value));
+            param->endChangeGesture();
+        }
+    }
+    refreshPresetList();
 }
 
 void TTMixEditor::loadPresetById (int id)
@@ -343,8 +394,11 @@ void TTMixEditor::timerCallback()
         selectModule (selectedModule);
     }
 
-    if (processor.getRole() != lastRole)
+    if (processor.getRole() != lastRole || processor.getInstrument() != lastInstrument)
+    {
         refreshPresetList();
+        showRole();
+    }
 
     auto& undo = processor.getUndoManager();
     undoButton.setEnabled (undo.canUndo());
@@ -399,14 +453,14 @@ void TTMixEditor::resized()
     auto area = getLocalBounds();
 
     auto header = area.removeFromTop (headerHeight).reduced (10, 10);
-    title.setBounds (header.removeFromLeft (160));
-    roleBox.setBounds (header.removeFromLeft (108));
-    header.removeFromLeft (16);
-    prevPreset.setBounds (header.removeFromLeft (28));
+    title.setBounds (header.removeFromLeft (150));
+    roleBox.setBounds (header.removeFromLeft (140));
+    header.removeFromLeft (8);
+    prevPreset.setBounds (header.removeFromLeft (24));
     presetBox.setBounds (header.removeFromLeft (150).reduced (4, 0));
-    nextPreset.setBounds (header.removeFromLeft (28));
+    nextPreset.setBounds (header.removeFromLeft (24));
     header.removeFromLeft (6);
-    savePreset.setBounds (header.removeFromLeft (56));
+    savePreset.setBounds (header.removeFromLeft (48));
 
     bypass.setBounds (header.removeFromRight (90));
     header.removeFromRight (10);

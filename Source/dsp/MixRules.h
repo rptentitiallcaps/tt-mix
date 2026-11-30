@@ -28,6 +28,19 @@ struct ChainWarning
 // Only clear mistakes are reported, not every difference from the standard order.
 std::vector<ChainWarning> checkChain (const std::vector<std::string>& keys);
 
+// ---- Instrument type (role Instrument) ----------------------------------------------
+
+// Refines the Instrument role. Index 0 = generic. The list order is saved in projects:
+// only append new types at the end.
+enum Instrument
+{
+    General = 0, Kick, Snare, HiHat, Percussion, Bass808, Bass, ElectricGuitar, AcousticGuitar,
+    Keys, SynthLead, Pad, Strings, Brass, Woodwind, Folk, SampleFx, numInstruments
+};
+
+// UTF-8 display names, in enum order.
+const std::array<const char*, numInstruments>& instrumentNames();
+
 // ---- Frequency map -----------------------------------------------------------------
 
 constexpr int numZones = 7;
@@ -41,8 +54,9 @@ struct Zone
 const std::array<Zone, numZones>& zones();
 
 // Typical tonal balance per role (Vocal, Instrument, Bus, Master): level of each zone,
-// in dB of power per octave, relative to the other zones.
-const std::array<float, numZones>& zoneTargets (int role);
+// in dB of power per octave, relative to the other zones. For the Instrument role the
+// instrument type picks its own balance (a kick is not a hi-hat).
+const std::array<float, numZones>& zoneTargets (int role, int instrument = General);
 
 enum class ZoneState { Low = -1, Ok = 0, High = 1, TooHigh = 2 };
 
@@ -60,7 +74,8 @@ struct ZoneAnalysis
 };
 
 // powerSpectrum: bin powers (magnitude squared) of a real FFT, bins = fftSize / 2 + 1.
-ZoneAnalysis analyseZones (const float* powerSpectrum, int bins, double sampleRate, int fftSize, int role);
+ZoneAnalysis analyseZones (const float* powerSpectrum, int bins, double sampleRate, int fftSize, int role,
+                          int instrument = General);
 
 struct EqFix
 {
@@ -70,13 +85,15 @@ struct EqFix
 
 // The EQ move that brings an over-loud zone back. currentFreqs/currentGains: the EQ bands now.
 EqFix suggestEqFix (int zoneIndex, float deviationDb, int role,
-                    const std::array<float, 8>& currentFreqs, const std::array<float, 8>& currentGains);
+                    const std::array<float, 8>& currentFreqs, const std::array<float, 8>& currentGains,
+                    int instrument = General);
 
 // ---- Track balance (Mix Overview) --------------------------------------------------
 
 // Typical short-term loudness of a track relative to the lead vocal, in dB. The track name
-// refines it (kick, 808, hat, adlib...). Returns false for tracks without a typical level.
-bool typicalLevelVsVocal (int role, const std::string& trackName, float& offsetDb);
+// refines it (kick, 808, hat, adlib...); a chosen instrument type wins over the name.
+// Returns false for tracks without a typical level.
+bool typicalLevelVsVocal (int role, const std::string& trackName, float& offsetDb, int instrument = General);
 
 struct BalanceHint
 {
@@ -85,7 +102,7 @@ struct BalanceHint
     std::string text;          // UTF-8, Vietnamese
 };
 
-BalanceHint balanceHint (int role, const std::string& trackName, float trackLufs, float vocalLufs);
+BalanceHint balanceHint (int role, const std::string& trackName, float trackLufs, float vocalLufs, int instrument = General);
 
 // ---- Input level -------------------------------------------------------------------
 

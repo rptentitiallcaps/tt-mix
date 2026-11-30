@@ -31,15 +31,19 @@ Mức thường gặp chỉ là điểm xuất phát. Tai anh vẫn là người
 Ô preset trên thanh đầu đi theo module đang chọn. Bấm vào module nào, ô preset hiện pack của module đó ở trên (nút < > chuyển qua lại trong pack), phần dưới là preset cả chuỗi theo vai trò.
 
 - Preset module: chỉ đổi thông số của module đó, không đụng tới module khác. Mỗi module có sẵn 3 đến 7 preset, cộng "Mặc định".
-- Preset cả chuỗi: nạp cả chuỗi module lẫn mọi thông số. Chọn vai trò (Vocal, Nhạc cụ, Bus, Master) để lọc.
+- Preset cả chuỗi: nạp cả chuỗi module lẫn mọi thông số. Chọn vai trò (Vocal, Bus, Master) hoặc loại nhạc cụ (Kick, Snare, Hi-hat, 808, Bass, Guitar, Piano, Kèn đồng, Sáo, nhạc cụ dân gian...) trong ô đầu tiên để lọc. Loại nhạc cụ cũng đổi cách chấm bản đồ tần số và gợi ý cân bằng.
 - Nút Lưu: chọn "Lưu cho <module>" để lưu preset riêng của module, hoặc "Lưu cả chuỗi". Preset của anh nằm trong Documents/Bep Anh Trung/Presets (preset module ở thư mục Modules).
 
 | Vai trò | Preset có sẵn |
 | --- | --- |
 | Vocal | Rap cơ bản, Hook sáng, Auto-Tune cứng, Dân gian giữ luyến láy, Bè 4 giọng, Adlib mỏng, Điện thoại, Robot vocoder, Giọng dày (formant), Khử ồn phòng |
-| Nhạc cụ | 808 dày, 808 distortion, Beat gọn, Trống đập mạnh, Guitar rock, Guitar metal, Synth pump house |
+| Nhạc cụ | Kick (chắc, trap sâu, rock), Snare/Clap (giòn, phòng to, clap rộng), Hi-hat (sạch, nhún theo nhịp), Percussion, 808 (dày, distortion, sạch mono, bám nốt), Bass (tròn, rõ nốt), Guitar điện (clean, rock, metal), Guitar mộc, Piano/Keys, Synth lead, Pad, Dây, Kèn đồng (trumpet, jazz, sax), Sáo, Đàn tranh, Đàn bầu, Đàn nguyệt/tỳ bà, FX/Sample, Beat gọn, Trống đập mạnh |
 | Bus | Bus trống keo dính, Bus beat nhường vocal, Bus nhạc cụ OTT nhẹ |
 | Master | An toàn, Lớn (streaming), Theo bài tham chiếu |
+
+## Sắp xếp chuỗi
+
+Bấm "Sắp xếp" để vào chế độ sắp xếp: chuỗi tự xếp theo thứ tự chuẩn, khung chuỗi có viền cam, anh kéo module để chỉnh thêm. Bấm "Lưu thứ tự" (cùng nút đó) để lưu và thoát, hoặc "Hủy" để trả lại thứ tự cũ.
 
 ## Ghi chú từng module
 

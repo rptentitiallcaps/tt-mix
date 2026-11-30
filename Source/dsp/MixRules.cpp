@@ -148,22 +148,51 @@ const std::array<Zone, numZones>& zones()
     return z;
 }
 
-const std::array<float, numZones>& zoneTargets (int role)
+const std::array<const char*, numInstruments>& instrumentNames()
+{
+    static const std::array<const char*, numInstruments> n { {
+        "Nh\xe1\xba\xa1" "c c\xe1\xbb\xa5 chung", "Kick", "Snare / Clap", "Hi-hat / Cymbal", "Percussion", "808", "Bass",
+        "Guitar \xc4\x91i\xe1\xbb\x87n", "Guitar m\xe1\xbb\x99" "c", "Piano / Keys", "Synth lead", "Pad", "D\xc3\xa2y (Strings)",
+        "K\xc3\xa8n \xc4\x91\xe1\xbb\x93ng (Trumpet, Sax)", "S\xc3\xa1o / K\xc3\xa8n g\xe1\xbb\x97", "Nh\xe1\xba\xa1" "c c\xe1\xbb\xa5 d\xc3\xa2n gian", "Sample / FX",
+    } };
+    return n;
+}
+
+const std::array<float, numZones>& zoneTargets (int role, int instrument)
 {
     // dB per octave. Typical finished mixes fall about 3 dB per octave above the low end;
     // a lead vocal has little real content under 120 Hz.
+    // Zones: low 30-120, warmth 120-250, mud 250-500, clarity 1k-2.5k, harsh 2.5k-5k, sss 5k-9k, air 9k-16k.
     static const std::array<float, numZones> vocal { -18.0f, 0.0f, -1.0f, -6.0f, -9.0f, -14.0f, -20.0f };
-    static const std::array<float, numZones> instrument { 0.0f, -3.0f, -5.0f, -9.0f, -12.0f, -15.0f, -20.0f };
     static const std::array<float, numZones> mix { 0.0f, -2.0f, -4.0f, -9.0f, -12.0f, -15.0f, -20.0f };
+    static const std::array<std::array<float, numZones>, numInstruments> inst { {
+        { 0.0f, -3.0f, -5.0f, -9.0f, -12.0f, -15.0f, -20.0f },     // general
+        { 0.0f, -4.0f, -10.0f, -14.0f, -13.0f, -17.0f, -24.0f },   // kick: body low, scooped mids, click
+        { -16.0f, -2.0f, -3.0f, -7.0f, -8.0f, -11.0f, -18.0f },    // snare / clap
+        { -30.0f, -26.0f, -20.0f, -12.0f, -6.0f, -3.0f, -5.0f },   // hi-hat / cymbal
+        { -18.0f, -10.0f, -8.0f, -6.0f, -6.0f, -8.0f, -12.0f },    // percussion
+        { 0.0f, -4.0f, -12.0f, -20.0f, -24.0f, -28.0f, -34.0f },   // 808
+        { 0.0f, -2.0f, -6.0f, -13.0f, -18.0f, -22.0f, -28.0f },    // bass
+        { -18.0f, -4.0f, -2.0f, -4.0f, -7.0f, -12.0f, -20.0f },    // electric guitar
+        { -14.0f, -3.0f, -3.0f, -6.0f, -8.0f, -11.0f, -16.0f },    // acoustic guitar
+        { -8.0f, -2.0f, -3.0f, -7.0f, -10.0f, -14.0f, -20.0f },    // piano / keys
+        { -18.0f, -6.0f, -3.0f, -4.0f, -6.0f, -10.0f, -16.0f },    // synth lead
+        { -10.0f, -2.0f, -2.0f, -7.0f, -11.0f, -15.0f, -20.0f },   // pad
+        { -14.0f, -3.0f, -2.0f, -5.0f, -8.0f, -12.0f, -18.0f },    // strings
+        { -22.0f, -6.0f, -2.0f, -2.0f, -5.0f, -10.0f, -18.0f },    // brass
+        { -26.0f, -12.0f, -4.0f, -2.0f, -5.0f, -9.0f, -15.0f },    // woodwind / flute
+        { -22.0f, -6.0f, -3.0f, -3.0f, -5.0f, -9.0f, -15.0f },     // Vietnamese folk (dan tranh, dan bau...)
+        { 0.0f, -3.0f, -5.0f, -9.0f, -12.0f, -15.0f, -20.0f },     // sample / fx
+    } };
     switch (role)
     {
         case 0: return vocal;
-        case 1: return instrument;
+        case 1: return inst[(size_t) std::clamp (instrument, 0, numInstruments - 1)];
         default: return mix;
     }
 }
 
-ZoneAnalysis analyseZones (const float* p, int bins, double sampleRate, int fftSize, int role)
+ZoneAnalysis analyseZones (const float* p, int bins, double sampleRate, int fftSize, int role, int instrument)
 {
     ZoneAnalysis a;
     if (p == nullptr || bins < 2 || fftSize < 2 || sampleRate <= 0.0)
@@ -181,7 +210,7 @@ ZoneAnalysis analyseZones (const float* p, int bins, double sampleRate, int fftS
         return a;
 
     const auto& z = zones();
-    const auto& target = zoneTargets (role);
+    const auto& target = zoneTargets (role, instrument);
     std::array<float, numZones> dev {};
     for (int i = 0; i < numZones; ++i)
     {
@@ -214,7 +243,7 @@ ZoneAnalysis analyseZones (const float* p, int bins, double sampleRate, int fftS
 }
 
 EqFix suggestEqFix (int zoneIndex, float deviationDb, int role,
-                    const std::array<float, 8>& freqs, const std::array<float, 8>& gains)
+                    const std::array<float, 8>& freqs, const std::array<float, 8>& gains, int instrument)
 {
     EqFix fix;
     if (zoneIndex < 0 || zoneIndex >= numZones)
@@ -224,11 +253,15 @@ EqFix suggestEqFix (int zoneIndex, float deviationDb, int role,
     const float centre = std::sqrt (z.lo * z.hi);
     const float cut = -std::clamp (deviationDb * 0.6f, 2.0f, 6.0f);
 
-    if (zoneIndex == 0 && role == 0)
+    // Sources with no real low end: remove the rumble with the high-pass rather than a shelf.
+    const bool highPassLows = role == 0
+        || (role == 1 && (instrument == Snare || instrument == HiHat || instrument == Percussion || instrument == ElectricGuitar
+                          || instrument == AcousticGuitar || instrument == SynthLead || instrument == Brass
+                          || instrument == Woodwind || instrument == Folk));
+    if (zoneIndex == 0 && highPassLows)
     {
-        // A lead vocal: remove the rumble with the high-pass rather than a bell.
         fix.band = 0;
-        fix.freq = 100.0f;
+        fix.freq = (role == 1 && instrument == HiHat) ? 300.0f : (role == 1 && instrument == Snare) ? 80.0f : 100.0f;
         fix.gainDb = 0.0f;
         fix.q = 0.707f;
         return fix;
@@ -273,7 +306,7 @@ EqFix suggestEqFix (int zoneIndex, float deviationDb, int role,
     return fix;
 }
 
-bool typicalLevelVsVocal (int role, const std::string& trackName, float& offsetDb)
+bool typicalLevelVsVocal (int role, const std::string& trackName, float& offsetDb, int instrument)
 {
     const auto name = lower (trackName);
     if (role == 3)
@@ -286,6 +319,14 @@ bool typicalLevelVsVocal (int role, const std::string& trackName, float& offsetD
                        : 0.0f;
         return true;
     }
+    if (role == 1 && instrument > General && instrument < numInstruments)
+    {
+        // Short-term loudness under the lead vocal, per instrument type.
+        static const float typical[numInstruments] { -6.0f, -3.0f, -5.0f, -12.0f, -10.0f, -3.0f, -4.0f, -8.0f, -8.0f,
+                                                      -8.0f, -7.0f, -12.0f, -10.0f, -8.0f, -9.0f, -7.0f, -10.0f };
+        offsetDb = typical[instrument];
+        return true;
+    }
     if (contains (name, { "kick", "kik" }))
         offsetDb = -3.0f;
     else if (contains (name, { "808", "bass", "sub" }))
@@ -294,7 +335,8 @@ bool typicalLevelVsVocal (int role, const std::string& trackName, float& offsetD
         offsetDb = -5.0f;
     else if (contains (name, { "hat", "hh", "perc", "shaker", "ride", "cym" }))
         offsetDb = -12.0f;
-    else if (contains (name, { "pad", "synth", "key", "piano", "guitar", "gtr", "pluck", "string", "lead", "melody" }))
+    else if (contains (name, { "pad", "synth", "key", "piano", "guitar", "gtr", "pluck", "string", "violin", "cello", "lead", "melody",
+                               "trumpet", "brass", "horn", "sax", "flute", "sao", "tranh", "bau", "nguyet", "bamboo" }))
         offsetDb = -8.0f;
     else if (contains (name, { "drum", "beat", "inst", "music", "nhac" }))
         offsetDb = -2.0f;
@@ -303,11 +345,11 @@ bool typicalLevelVsVocal (int role, const std::string& trackName, float& offsetD
     return true;
 }
 
-BalanceHint balanceHint (int role, const std::string& trackName, float trackLufs, float vocalLufs)
+BalanceHint balanceHint (int role, const std::string& trackName, float trackLufs, float vocalLufs, int instrument)
 {
     BalanceHint h;
     float typical = 0.0f;
-    if (trackLufs < -60.0f || vocalLufs < -60.0f || ! typicalLevelVsVocal (role, trackName, typical))
+    if (trackLufs < -60.0f || vocalLufs < -60.0f || ! typicalLevelVsVocal (role, trackName, typical, instrument))
         return h;
 
     h.show = true;

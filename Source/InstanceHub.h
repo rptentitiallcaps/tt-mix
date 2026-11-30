@@ -21,6 +21,7 @@ public:
     {
         std::atomic<bool> used { false };
         std::atomic<int> role { 0 };
+        std::atomic<int> instrument { 0 };
         std::atomic<float> shortTerm { -100.0f }, integrated { -100.0f }, peakDb { -100.0f };
         std::array<std::atomic<float>, numBands> bands {};
         std::atomic<unsigned> heartbeat { 0 };

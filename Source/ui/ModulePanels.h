@@ -136,6 +136,9 @@ public:
     void select (int moduleIndex);
     void refreshChain();
     void resized() override;
+    void paint (juce::Graphics&) override;
+    bool isSorting() const noexcept { return sorting; }
+    void toggleSortMode();
 
 private:
     class Content : public juce::Component
@@ -148,14 +151,20 @@ private:
 
     void showAddMenu();
     void rebuild();
-    void sortStandard();
+    // Sort mode: the first press puts the chain in the standard order and lets the user drag
+    // slots around; pressing again saves the order and leaves the mode, Cancel restores it.
+    void cancelSortMode();
+    void updateSortButtons();
 
     TTMixProcessor& processor;
     juce::Viewport viewport;
     Content content;
     std::vector<std::unique_ptr<ModuleSlot>> slots;
     juce::TextButton addButton { "+" };
-    juce::TextButton sortButton;
+    juce::TextButton sortButton, cancelSortButton;
+    juce::Label sortHint;
+    bool sorting = false, hasOrderWarning = false;
+    TTMixProcessor::Chain chainBeforeSort;
     int shownVersion = -1;
     int selected = -1;
 };
