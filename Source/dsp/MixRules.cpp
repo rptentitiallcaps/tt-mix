@@ -170,17 +170,17 @@ const std::array<float, numZones>& zoneTargets (int role, int instrument)
         { 0.0f, -4.0f, -10.0f, -14.0f, -13.0f, -17.0f, -24.0f },   // kick: body low, scooped mids, click
         { -16.0f, -2.0f, -3.0f, -7.0f, -8.0f, -11.0f, -18.0f },    // snare / clap
         { -30.0f, -26.0f, -20.0f, -12.0f, -6.0f, -3.0f, -5.0f },   // hi-hat / cymbal
-        { -18.0f, -10.0f, -8.0f, -6.0f, -6.0f, -8.0f, -12.0f },    // percussion
-        { 0.0f, -4.0f, -12.0f, -20.0f, -24.0f, -28.0f, -34.0f },   // 808
-        { 0.0f, -2.0f, -6.0f, -13.0f, -18.0f, -22.0f, -28.0f },    // bass
-        { -18.0f, -4.0f, -2.0f, -4.0f, -7.0f, -12.0f, -20.0f },    // electric guitar
+        { -8.0f, -5.0f, -6.0f, -8.0f, -9.0f, -10.0f, -13.0f },     // percussion (shakers to toms and taiko)
+        { 0.0f, -4.0f, -14.0f, -26.0f, -34.0f, -40.0f, -46.0f },   // 808
+        { 0.0f, -3.0f, -12.0f, -22.0f, -30.0f, -38.0f, -44.0f },   // bass
+        { -12.0f, -3.0f, -2.0f, -4.0f, -7.0f, -12.0f, -18.0f },    // electric guitar
         { -14.0f, -3.0f, -3.0f, -6.0f, -8.0f, -11.0f, -16.0f },    // acoustic guitar
         { -8.0f, -2.0f, -3.0f, -7.0f, -10.0f, -14.0f, -20.0f },    // piano / keys
         { -18.0f, -6.0f, -3.0f, -4.0f, -6.0f, -10.0f, -16.0f },    // synth lead
-        { -10.0f, -2.0f, -2.0f, -7.0f, -11.0f, -15.0f, -20.0f },   // pad
-        { -14.0f, -3.0f, -2.0f, -5.0f, -8.0f, -12.0f, -18.0f },    // strings
-        { -22.0f, -6.0f, -2.0f, -2.0f, -5.0f, -10.0f, -18.0f },    // brass
-        { -26.0f, -12.0f, -4.0f, -2.0f, -5.0f, -9.0f, -15.0f },    // woodwind / flute
+        { -6.0f, -2.0f, -2.0f, -6.0f, -10.0f, -14.0f, -18.0f },    // pad
+        { -6.0f, -2.0f, -2.0f, -5.0f, -8.0f, -12.0f, -18.0f },     // strings (cello and double bass included)
+        { -14.0f, -4.0f, -2.0f, -2.0f, -5.0f, -10.0f, -18.0f },    // brass (trombone and tuba included)
+        { -16.0f, -8.0f, -4.0f, -2.0f, -5.0f, -9.0f, -15.0f },     // woodwinds (flute to bassoon)
         { -22.0f, -6.0f, -3.0f, -3.0f, -5.0f, -9.0f, -15.0f },     // Vietnamese folk (dan tranh, dan bau...)
         { 0.0f, -3.0f, -5.0f, -9.0f, -12.0f, -15.0f, -20.0f },     // sample / fx
     } };
@@ -225,16 +225,29 @@ ZoneAnalysis analyseZones (const float* p, int bins, double sampleRate, int fftS
         dev[(size_t) i] = level - target[(size_t) i];
     }
 
-    // Overall level does not matter, only the balance: compare against the median zone.
-    auto sorted = dev;
-    std::sort (sorted.begin(), sorted.end());
-    const float median = sorted[numZones / 2];
+    // Overall level does not matter, only the balance. The reference is the median of the
+    // zones where this source normally lives (within 12 dB of its loudest zone): a bass has
+    // almost nothing above 2 kHz and must not make its own low end look too loud.
+    const float top = *std::max_element (target.begin(), target.end());
+    std::array<float, numZones> main {};
+    int mainCount = 0;
+    for (int i = 0; i < numZones; ++i)
+        if (target[(size_t) i] >= top - 12.0f)
+            main[(size_t) mainCount++] = dev[(size_t) i];
+    for (int i = 1; i < mainCount; ++i) // insertion sort, at most 7 values
+        for (int j = i; j > 0 && main[(size_t) j - 1] > main[(size_t) j]; --j)
+            std::swap (main[(size_t) j - 1], main[(size_t) j]);
+    const float median = mainCount % 2 == 1 ? main[(size_t) (mainCount / 2)]
+                                            : 0.5f * (main[(size_t) (mainCount / 2 - 1)] + main[(size_t) (mainCount / 2)]);
     for (int i = 0; i < numZones; ++i)
     {
         auto& r = a.zone[(size_t) i];
         r.deviation = dev[(size_t) i] - median;
-        r.state = r.deviation >= 7.0f   ? ZoneState::TooHigh
-                  : r.deviation >= 4.0f ? ZoneState::High
+        // Zones far outside the source's range: only a clear excess (bleed, hiss) counts.
+        const bool outside = target[(size_t) i] < top - 20.0f;
+        r.state = outside                ? (r.deviation >= 10.0f ? ZoneState::High : ZoneState::Ok)
+                  : r.deviation >= 7.0f  ? ZoneState::TooHigh
+                  : r.deviation >= 4.0f  ? ZoneState::High
                   : r.deviation <= -8.0f ? ZoneState::Low
                                          : ZoneState::Ok;
     }

@@ -24,4 +24,4 @@ Người dùng là đạo diễn, rapper ở Việt Nam, không viết code. Cla
 
 1. `cmake --build build` không có warning mới từ `Source/`.
 2. `TTMixTests` đạt toàn bộ.
-3. GitHub Actions (Windows) xanh, gồm pluginval strictness 5.
+3. GitHub Actions (Windows) xanh, gồm pluginval strictness 10.

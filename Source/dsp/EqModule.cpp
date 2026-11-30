@@ -87,6 +87,10 @@ void EqModule::advanceSmoothing() noexcept
         }
         else
         {
+            // A filter switched back on starts from silence, not from its state of long ago.
+            if (t.on && ! c.on)
+                for (auto& st : states[b])
+                    st.reset();
             c.on = t.on;
             c.gainDb = 0.0f;
         }

@@ -200,7 +200,7 @@ struct Harness
     double sr = 48000.0;
     int block = 256;
 
-    explicit Harness (const char* key, double sampleRate = 48000.0, int blockSize = 256)
+    explicit Harness (const char* key, double sampleRate = 48000.0, int blockSize = 256, int channels = 2)
         : sr (sampleRate), block (blockSize)
     {
         const int index = moduleIndexForKey (key);
@@ -212,7 +212,7 @@ struct Harness
         }
         info = &moduleRegistry()[(size_t) index];
         dsp = info->create();
-        dsp->prepare (sr, block, 2);
+        dsp->prepare (sr, block, channels);
         for (const auto& p : info->params)
             values.push_back (p.def);
     }
@@ -282,16 +282,28 @@ void testModulesFuzz()
     double worst = 0.0;
     for (const auto& info : moduleRegistry())
     {
-        for (int round = 0; round < 2; ++round)
+        // Sample rate, block size, channels: common host setups plus the awkward ones.
+        struct Setup { double sr; int block; int channels; double seconds; };
+        static const Setup setups[] = { { 48000.0, 512, 2, 2.0 }, { 44100.0, 97, 2, 2.0 }, { 96000.0, 1, 1, 0.25 },
+                                        { 192000.0, 2048, 2, 1.0 }, { 22050.0, 33, 1, 1.0 } };
+        for (int round = 0; round < (int) std::size (setups); ++round)
         {
-            Harness h (info.key, round == 0 ? 48000.0 : 44100.0, round == 0 ? 512 : 97);
+            const auto& setup = setups[round];
+            Harness h (info.key, setup.sr, setup.block, setup.channels);
             ProcessContext ctx;
-            ctx.playing = round == 0;
-            ctx.hasPosition = true;
+            ctx.playing = round != 1;
+            ctx.hasPosition = round != 4;
             h.ctx = ctx;
-            auto data = noise (2, 48000 * 2, 0.5, (unsigned) round + 3);
+            auto data = noise (setup.channels, (int) (setup.sr * setup.seconds), 0.5, (unsigned) round + 3);
             for (size_t i = 0; i < data[0].size(); ++i)
+            {
                 data[0][i] += 0.4f * (float) std::sin (2.0 * BiquadCoeffs::pi * 220.0 * (double) i / h.sr);
+                // Silence in the middle, then a full-scale hit: denormals and recovery.
+                const size_t q = data[0].size() / 4;
+                if (i > q && i < 2 * q)
+                    for (auto& c : data)
+                        c[i] = (i == 2 * q - 1) ? 1.0f : 0.0f;
+            }
 
             const int n = (int) data[0].size();
             for (int start = 0; start < n; start += h.block)
@@ -302,23 +314,33 @@ void testModulesFuzz()
                     {
                         const auto& p = info.params[k];
                         std::uniform_real_distribution<float> u (0.0f, 1.0f);
+                        const float corner = u (rng); // a third of the time the range ends
                         if (p.unit == Unit::Choice)
                             h.values[k] = (float) std::min (countChoices (p.choices) - 1, (int) (u (rng) * (float) countChoices (p.choices)));
                         else if (p.unit == Unit::Toggle)
                             h.values[k] = u (rng) > 0.5f ? 1.0f : 0.0f;
+                        else if (corner < 0.16f)
+                            h.values[k] = p.min;
+                        else if (corner < 0.33f)
+                            h.values[k] = p.max;
                         else
                             h.values[k] = p.min + (p.max - p.min) * u (rng);
                     }
                 }
-                float* p[2] = { data[0].data() + start, data[1].data() + start };
-                h.dsp->process (h.values.data(), h.ctx, p, 2, std::min (h.block, n - start));
+                float* p[2] = { data[0].data() + start, setup.channels > 1 ? data[1].data() + start : nullptr };
+                h.dsp->process (h.values.data(), h.ctx, p, setup.channels, std::min (h.block, n - start));
                 h.ctx.ppqAtStart += (double) h.block / h.sr * 2.0;
             }
 
-            double peak = std::max (peakOf (data[0]), peakOf (data[1]));
+            double peak = 0.0;
+            for (const auto& c : data)
+                peak = std::max (peak, peakOf (c));
+            // Stacked extreme settings (EQ +18 dB bands, OTT upward gain) can legitimately reach
+            // +40 dB; +60 dB means a blow-up.
             if (! allFinite (data) || peak > 1000.0)
             {
-                std::printf ("    module %s unstable (peak %.1f)\n", info.key, peak);
+                std::printf ("    module %s unstable at %.0f Hz, block %d, %d ch (peak %.1f)\n", info.key, setup.sr, setup.block,
+                             setup.channels, peak);
                 ++bad;
             }
             worst = std::max (worst, peak);
@@ -935,6 +957,44 @@ void testMixRules()
     const auto namedHat = r::balanceHint (1, "Track 7", -14.0f, -12.0f, r::HiHat);
     check (namedHat.show && namedHat.differenceDb > 9.0f, "Rules: instrument type sets the typical level without a track name", namedHat.differenceDb);
     check ((int) r::instrumentNames().size() == r::numInstruments, "Rules: every instrument type has a name", r::numInstruments);
+
+    // Every instrument: a spectrum on its own typical balance is all OK, and a darker one
+    // (everything above 1 kHz 12 dB lower) never shows a zone as too loud.
+    auto buildFrom = [&] (const std::array<float, r::numZones>& t, int fromZone, float offsetDb)
+    {
+        std::fill (p.begin(), p.end(), 0.0f);
+        for (int z = 0; z < r::numZones; ++z)
+        {
+            const int k0 = (int) std::ceil (zones[(size_t) z].lo / binHz), k1 = (int) std::floor (zones[(size_t) z].hi / binHz);
+            const double octaves = std::log2 (zones[(size_t) z].hi / zones[(size_t) z].lo);
+            const double level = t[(size_t) z] + (z >= fromZone ? offsetDb : 0.0f) - 20.0;
+            const double total = std::pow (10.0, level / 10.0) * octaves / (16.0 / (1.5 * n * (double) n) * 0.5);
+            for (int k = k0; k <= k1; ++k)
+                p[(size_t) k] = (float) (total / (k1 - k0 + 1));
+        }
+    };
+    int wrong = 0;
+    for (int inst = 0; inst < r::numInstruments; ++inst)
+    {
+        buildFrom (r::zoneTargets (1, inst), 0, 0.0f);
+        for (const auto& z : r::analyseZones (p.data(), bins, sr, n, 1, inst).zone)
+            wrong += z.state != r::ZoneState::Ok ? 1 : 0;
+        // A darker take only matters for sources that live in the low end.
+        if (inst != r::Kick && inst != r::Bass808 && inst != r::Bass)
+            continue;
+        buildFrom (r::zoneTargets (1, inst), 3, -12.0f);
+        int zi = 0;
+        for (const auto& z : r::analyseZones (p.data(), bins, sr, n, 1, inst).zone)
+        {
+            if (z.state == r::ZoneState::High || z.state == r::ZoneState::TooHigh)
+            {
+                std::printf ("  instrument %d zone %d %+.1f\n", inst, zi, (double) z.deviation);
+                ++wrong;
+            }
+            ++zi;
+        }
+    }
+    check (wrong == 0, "Rules: no instrument flags its own normal low end as too loud", wrong);
     check (r::judgeInput (-12.0f) == r::InputState::Good && r::judgeInput (-40.0f) == r::InputState::TooLow
                && r::judgeInput (0.0f) == r::InputState::Clipping,
            "Rules: input light judges -12 good, -40 low, 0 clipping", 0);
