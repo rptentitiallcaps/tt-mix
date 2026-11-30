@@ -89,13 +89,14 @@ private:
 std::unique_ptr<ModulePanel> createPanel (TTMixProcessor& p, int moduleIndex);
 
 // One module in the chain strip: click to select, drag onto another slot to move it there.
-class ModuleSlot : public juce::Component, public juce::DragAndDropTarget
+class ModuleSlot : public juce::Component, public juce::DragAndDropTarget, public juce::SettableTooltipClient
 {
 public:
     ModuleSlot (APVTS& state, int moduleIndex);
 
     int getModuleIndex() const noexcept { return moduleIndex; }
     void setSelected (bool s);
+    void setWarning (const juce::String& text);
 
     std::function<void (int)> onSelect;
     std::function<void (int moving, int target)> onMove;
@@ -114,6 +115,7 @@ public:
 private:
     int moduleIndex;
     bool selected = false, dragOver = false;
+    juce::String warning;
     Switch power;
     juce::TextButton remove { "x" };
 };
@@ -140,12 +142,14 @@ private:
 
     void showAddMenu();
     void rebuild();
+    void sortStandard();
 
     TTMixProcessor& processor;
     juce::Viewport viewport;
     Content content;
     std::vector<std::unique_ptr<ModuleSlot>> slots;
     juce::TextButton addButton { "+" };
+    juce::TextButton sortButton;
     int shownVersion = -1;
     int selected = -1;
 };

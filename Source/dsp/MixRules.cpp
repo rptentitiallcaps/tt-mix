@@ -1,0 +1,336 @@
+#include "MixRules.h"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+
+namespace ttmix::dsp::rules
+{
+namespace
+{
+const std::map<std::string, int>& ranks()
+{
+    static const std::map<std::string, int> r {
+        // Repair: clean before anything makes the noise louder.
+        { "denoise", 0 }, { "gate", 1 }, { "breath", 2 },
+        // Pitch: correct on the dry voice, then build voices from it.
+        { "tune", 10 }, { "formant", 11 }, { "harmony", 12 },
+        // Corrective EQ.
+        { "eq", 20 }, { "trackeq", 21 }, { "unmask", 22 },
+        // Dynamics.
+        { "comp", 30 }, { "trans", 31 }, { "parallel", 32 }, { "deess", 33 }, { "glue", 34 }, { "mband", 35 },
+        // Colour.
+        { "sat", 40 }, { "amp", 41 }, { "tele", 42 },
+        // Rhythm / movement.
+        { "rfilter", 50 },
+        // Space.
+        { "doubler", 60 }, { "delay", 61 }, { "throw", 62 }, { "reverb", 63 },
+        // Pumping on everything above, tails included.
+        { "duck", 70 },
+        // Master tone and width.
+        { "refmatch", 80 }, { "mseq", 81 }, { "imager", 82 },
+        // Safety.
+        { "lim", 90 }, { "dither", 99 },
+    };
+    return r;
+}
+
+bool isOneOf (const std::string& key, std::initializer_list<const char*> list)
+{
+    for (auto* k : list)
+        if (key == k)
+            return true;
+    return false;
+}
+
+int indexOf (const std::vector<std::string>& keys, const char* key)
+{
+    for (size_t i = 0; i < keys.size(); ++i)
+        if (keys[i] == key)
+            return (int) i;
+    return -1;
+}
+
+int firstOf (const std::vector<std::string>& keys, std::initializer_list<const char*> list)
+{
+    for (size_t i = 0; i < keys.size(); ++i)
+        if (isOneOf (keys[i], list))
+            return (int) i;
+    return -1;
+}
+
+std::string lower (std::string s)
+{
+    for (auto& c : s)
+        if (c >= 'A' && c <= 'Z')
+            c = (char) (c - 'A' + 'a');
+    return s;
+}
+
+bool contains (const std::string& s, std::initializer_list<const char*> words)
+{
+    for (auto* w : words)
+        if (s.find (w) != std::string::npos)
+            return true;
+    return false;
+}
+
+std::string formatDb (float v)
+{
+    const int tenths = (int) std::lround (std::abs (v) * 10.0f);
+    return std::to_string (tenths / 10) + "." + std::to_string (tenths % 10);
+}
+} // namespace
+
+int stageRank (const std::string& key)
+{
+    const auto& r = ranks();
+    const auto it = r.find (key);
+    return it == r.end() ? 55 : it->second;
+}
+
+std::vector<std::string> standardOrder (const std::vector<std::string>& keys)
+{
+    auto out = keys;
+    std::stable_sort (out.begin(), out.end(), [] (const std::string& a, const std::string& b)
+                      { return stageRank (a) < stageRank (b); });
+    return out;
+}
+
+std::vector<ChainWarning> checkChain (const std::vector<std::string>& keys)
+{
+    std::vector<ChainWarning> out;
+    const int n = (int) keys.size();
+
+    const int lim = indexOf (keys, "lim");
+    if (lim >= 0)
+        for (int i = lim + 1; i < n; ++i)
+            if (keys[(size_t) i] != "dither")
+                out.push_back ({ keys[(size_t) i], "\xc4\x90\xe1\xbb\xa9ng sau Limiter n\xc3\xaan c\xc3\xb3 th\xe1\xbb\x83 v\xc6\xb0\xe1\xbb\xa3t tr\xe1\xba\xa7n. Chuy\xe1\xbb\x83n l\xc3\xaan tr\xc6\xb0\xe1\xbb\x9b" "c Limiter." });
+
+    const int dither = indexOf (keys, "dither");
+    if (dither >= 0 && dither != n - 1)
+        out.push_back ({ "dither", "Dither ph\xe1\xba\xa3i \xe1\xbb\x9f cu\xe1\xbb\x91i chu\xe1\xbb\x97i." });
+
+    const int firstComp = firstOf (keys, { "comp", "glue", "parallel", "mband" });
+    if (firstComp >= 0)
+    {
+        for (int i = 0; i < firstComp; ++i)
+            if (isOneOf (keys[(size_t) i], { "delay", "throw", "reverb", "doubler" }))
+                out.push_back ({ keys[(size_t) i], "\xc4\x90\xe1\xbb\xa9ng tr\xc6\xb0\xe1\xbb\x9b" "c Comp n\xc3\xaan \xc4\x91u\xc3\xb4i vang b\xe1\xbb\x8b n\xc3\xa9n b\xe1\xba\xb9p. Th\xc6\xb0\xe1\xbb\x9dng \xc4\x91\xe1\xba\xb7t sau Comp." });
+
+        for (int i = firstComp + 1; i < n; ++i)
+            if (isOneOf (keys[(size_t) i], { "denoise", "gate", "breath" }))
+                out.push_back ({ keys[(size_t) i], "N\xc3\xaan \xc4\x91\xe1\xbb\xa9ng tr\xc6\xb0\xe1\xbb\x9b" "c Comp, v\xc3\xac Comp l\xc3\xa0m ti\xe1\xba\xbfng \xe1\xbb\x93n to l\xc3\xaan." });
+    }
+
+    const int tune = indexOf (keys, "tune");
+    if (tune >= 0)
+    {
+        const int first = firstOf (keys, { "harmony", "doubler", "delay", "throw", "reverb" });
+        if (first >= 0 && first < tune)
+            out.push_back ({ "tune", "N\xc3\xaan \xc4\x91\xe1\xbb\xa9ng tr\xc6\xb0\xe1\xbb\x9b" "c Harmony v\xc3\xa0 hi\xe1\xbb\x87u \xe1\xbb\xa9ng kh\xc3\xb4ng gian \xc4\x91\xe1\xbb\x83 b\xe1\xba\xaft cao \xc4\x91\xe1\xbb\x99 chu\xe1\xba\xa9n." });
+    }
+    return out;
+}
+
+const std::array<Zone, numZones>& zones()
+{
+    static const std::array<Zone, numZones> z { {
+        { "Tr\xe1\xba\xa7m", 30.0f, 120.0f },
+        { "\xe1\xba\xa4m", 120.0f, 250.0f },
+        { "\xc4\x90\xe1\xbb\xa5" "c", 250.0f, 500.0f },
+        { "R\xc3\xb5 l\xe1\xbb\x9di", 1000.0f, 2500.0f },
+        { "Ch\xc3\xb3i", 2500.0f, 5000.0f },
+        { "X\xc3\xac", 5000.0f, 9000.0f },
+        { "S\xc3\xa1ng", 9000.0f, 16000.0f },
+    } };
+    return z;
+}
+
+const std::array<float, numZones>& zoneTargets (int role)
+{
+    // dB per octave. Typical finished mixes fall about 3 dB per octave above the low end;
+    // a lead vocal has little real content under 120 Hz.
+    static const std::array<float, numZones> vocal { -18.0f, 0.0f, -1.0f, -6.0f, -9.0f, -14.0f, -20.0f };
+    static const std::array<float, numZones> instrument { 0.0f, -3.0f, -5.0f, -9.0f, -12.0f, -15.0f, -20.0f };
+    static const std::array<float, numZones> mix { 0.0f, -2.0f, -4.0f, -9.0f, -12.0f, -15.0f, -20.0f };
+    switch (role)
+    {
+        case 0: return vocal;
+        case 1: return instrument;
+        default: return mix;
+    }
+}
+
+ZoneAnalysis analyseZones (const float* p, int bins, double sampleRate, int fftSize, int role)
+{
+    ZoneAnalysis a;
+    if (p == nullptr || bins < 2 || fftSize < 2 || sampleRate <= 0.0)
+        return a;
+
+    // Hann-windowed real FFT: a full-scale sine sums to about 1.5 * (N/4)^2 over its lobe.
+    const double norm = 16.0 / (1.5 * (double) fftSize * (double) fftSize);
+    const double binHz = sampleRate / (double) fftSize;
+
+    double total = 0.0;
+    for (int k = 1; k < bins; ++k)
+        total += p[k];
+    const double totalDb = 10.0 * std::log10 (total * norm * 0.5 + 1.0e-20);
+    if (totalDb < -60.0)
+        return a;
+
+    const auto& z = zones();
+    const auto& target = zoneTargets (role);
+    std::array<float, numZones> dev {};
+    for (int i = 0; i < numZones; ++i)
+    {
+        const int k0 = std::max (1, (int) std::ceil (z[(size_t) i].lo / binHz));
+        const int k1 = std::min (bins - 1, (int) std::floor (z[(size_t) i].hi / binHz));
+        double sum = 0.0;
+        for (int k = k0; k <= k1; ++k)
+            sum += p[k];
+        const double octaves = std::log2 (z[(size_t) i].hi / z[(size_t) i].lo);
+        const float level = (float) (10.0 * std::log10 (sum * norm * 0.5 / octaves + 1.0e-20));
+        a.zone[(size_t) i].levelDb = level;
+        dev[(size_t) i] = level - target[(size_t) i];
+    }
+
+    // Overall level does not matter, only the balance: compare against the median zone.
+    auto sorted = dev;
+    std::sort (sorted.begin(), sorted.end());
+    const float median = sorted[numZones / 2];
+    for (int i = 0; i < numZones; ++i)
+    {
+        auto& r = a.zone[(size_t) i];
+        r.deviation = dev[(size_t) i] - median;
+        r.state = r.deviation >= 7.0f   ? ZoneState::TooHigh
+                  : r.deviation >= 4.0f ? ZoneState::High
+                  : r.deviation <= -8.0f ? ZoneState::Low
+                                         : ZoneState::Ok;
+    }
+    a.valid = true;
+    return a;
+}
+
+EqFix suggestEqFix (int zoneIndex, float deviationDb, int role,
+                    const std::array<float, 8>& freqs, const std::array<float, 8>& gains)
+{
+    EqFix fix;
+    if (zoneIndex < 0 || zoneIndex >= numZones)
+        return fix;
+
+    const auto& z = zones()[(size_t) zoneIndex];
+    const float centre = std::sqrt (z.lo * z.hi);
+    const float cut = -std::clamp (deviationDb * 0.6f, 2.0f, 6.0f);
+
+    if (zoneIndex == 0 && role == 0)
+    {
+        // A lead vocal: remove the rumble with the high-pass rather than a bell.
+        fix.band = 0;
+        fix.freq = 100.0f;
+        fix.gainDb = 0.0f;
+        fix.q = 0.707f;
+        return fix;
+    }
+    if (zoneIndex == 0)
+    {
+        fix.band = 1; // low shelf
+        fix.freq = z.hi;
+        fix.gainDb = cut;
+        fix.q = 0.707f;
+        return fix;
+    }
+    if (zoneIndex == numZones - 1)
+    {
+        fix.band = 6; // high shelf
+        fix.freq = z.lo;
+        fix.gainDb = cut;
+        fix.q = 0.707f;
+        return fix;
+    }
+
+    // Peak bands 2..5: prefer an unused band near the zone, otherwise the nearest one.
+    int best = -1;
+    float bestDist = 1.0e9f;
+    for (int pass = 0; pass < 2 && best < 0; ++pass)
+        for (int b = 2; b <= 5; ++b)
+        {
+            if (pass == 0 && std::abs (gains[(size_t) b]) > 0.5f)
+                continue;
+            const float d = std::abs (std::log2 (std::max (1.0f, freqs[(size_t) b]) / centre));
+            if (d < bestDist)
+            {
+                bestDist = d;
+                best = b;
+            }
+        }
+
+    fix.band = best;
+    fix.freq = centre;
+    fix.gainDb = cut;
+    fix.q = std::clamp (1.4f * centre / (z.hi - z.lo), 0.7f, 4.0f);
+    return fix;
+}
+
+bool typicalLevelVsVocal (int role, const std::string& trackName, float& offsetDb)
+{
+    const auto name = lower (trackName);
+    if (role == 3)
+        return false;
+
+    if (role == 0)
+    {
+        offsetDb = contains (name, { "adlib", "ad-lib", "ad lib", "b\xc3\xa8", "harm", "double", "dbl", "backing", "bv", "choir" })
+                       ? -6.0f
+                       : 0.0f;
+        return true;
+    }
+    if (contains (name, { "kick", "kik" }))
+        offsetDb = -3.0f;
+    else if (contains (name, { "808", "bass", "sub" }))
+        offsetDb = -3.0f;
+    else if (contains (name, { "snare", "clap", "snr" }))
+        offsetDb = -5.0f;
+    else if (contains (name, { "hat", "hh", "perc", "shaker", "ride", "cym" }))
+        offsetDb = -12.0f;
+    else if (contains (name, { "pad", "synth", "key", "piano", "guitar", "gtr", "pluck", "string", "lead", "melody" }))
+        offsetDb = -8.0f;
+    else if (contains (name, { "drum", "beat", "inst", "music", "nhac" }))
+        offsetDb = -2.0f;
+    else
+        offsetDb = role == 2 ? -2.0f : -6.0f;
+    return true;
+}
+
+BalanceHint balanceHint (int role, const std::string& trackName, float trackLufs, float vocalLufs)
+{
+    BalanceHint h;
+    float typical = 0.0f;
+    if (trackLufs < -60.0f || vocalLufs < -60.0f || ! typicalLevelVsVocal (role, trackName, typical))
+        return h;
+
+    h.show = true;
+    h.differenceDb = (trackLufs - vocalLufs) - typical;
+    if (std::abs (h.differenceDb) < 2.5f)
+        h.text = "\xe1\xbb\x94n";
+    else if (h.differenceDb > 0.0f)
+        h.text = "To h\xc6\xa1n m\xe1\xbb\xa9" "c th\xc6\xb0\xe1\xbb\x9dng g\xe1\xba\xb7p " + formatDb (h.differenceDb) + " dB";
+    else
+        h.text = "Nh\xe1\xbb\x8f h\xc6\xa1n m\xe1\xbb\xa9" "c th\xc6\xb0\xe1\xbb\x9dng g\xe1\xba\xb7p " + formatDb (h.differenceDb) + " dB";
+    return h;
+}
+
+InputState judgeInput (float peakDb)
+{
+    if (peakDb < -60.0f)
+        return InputState::Silent;
+    if (peakDb < -30.0f)
+        return InputState::TooLow;
+    if (peakDb <= -3.0f)
+        return InputState::Good;
+    if (peakDb <= -0.3f)
+        return InputState::Hot;
+    return InputState::Clipping;
+}
+} // namespace ttmix::dsp::rules

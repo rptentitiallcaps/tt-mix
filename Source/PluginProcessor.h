@@ -75,11 +75,22 @@ public:
     struct Meters
     {
         std::atomic<float> inPeak { 0.0f }, outPeak { 0.0f };
+        std::atomic<float> inPeakGuide { 0.0f }; // input level light (read and cleared by the UI)
     };
     Meters& getMeters() noexcept { return meters; }
     dsp::LoudnessMeter& getLoudness() noexcept { return loudness; }
     float popModuleMeter (int moduleIndex) noexcept;
     dsp::ModuleDsp* getModuleDsp (int moduleIndex) noexcept;
+
+    // Guidance: listen at matched loudness. Not saved, so a session never reopens with it on.
+    void setLevelMatch (bool on) noexcept { levelMatch.store (on); }
+    bool getLevelMatch() const noexcept { return levelMatch.load(); }
+    float getLevelMatchDb() const noexcept { return levelMatchDb.load(); }
+
+    // Guidance: output samples (mono) for the frequency map, only while the UI asks for them.
+    void setSpectrumWanted (bool wanted) noexcept { spectrumWanted.store (wanted); }
+    int readSpectrumSamples (float* dest, int maxSamples) noexcept;
+    double getSampleRateForUi() const noexcept { return currentSampleRate; }
 
     InstanceHub::Slot* getHubSlot() noexcept { return hubSlot; }
     juce::String getTrackName() const { return trackName; }
@@ -179,6 +190,17 @@ private:
     int abActive = 0;
 
     Meters meters;
+
+    std::atomic<bool> levelMatch { false };
+    std::atomic<float> levelMatchDb { 0.0f };
+    double inPower = 0.0, outPower = 0.0;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> levelMatchSmooth;
+
+    std::atomic<bool> spectrumWanted { false };
+    juce::AbstractFifo spectrumFifo { 1 << 15 };
+    std::vector<float> spectrumBuffer;
+    void pushSpectrum (const float* const* ch, int nch, int n) noexcept;
+    static double meanSquare (const float* const* ch, int nch, int n) noexcept;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TTMixProcessor)
 };

@@ -1,6 +1,8 @@
 #include "ModulePanels.h"
 #include "ExtraPanels.h"
 
+#include "dsp/MixRules.h"
+
 #include <map>
 
 namespace ttmix::ui
@@ -395,10 +397,25 @@ void ModuleSlot::setSelected (bool s)
     }
 }
 
+void ModuleSlot::setWarning (const juce::String& text)
+{
+    if (warning != text)
+    {
+        warning = text;
+        setTooltip (text);
+        repaint();
+    }
+}
+
 void ModuleSlot::paint (juce::Graphics& g)
 {
     auto area = getLocalBounds().toFloat().reduced (1.0f);
     drawHudPanel (g, area, selected || dragOver, 8.0f);
+    if (warning.isNotEmpty())
+    {
+        g.setColour (colours::warn.withAlpha (0.8f));
+        g.drawRoundedRectangle (area.reduced (1.5f), 6.0f, 1.2f);
+    }
 
     const bool on = power.getButton().getToggleState();
     auto textArea = area.reduced (10.0f, 5.0f).withTrimmedRight (44.0f);
@@ -409,6 +426,12 @@ void ModuleSlot::paint (juce::Graphics& g)
                       juce::Justification::bottomLeft, 1, 0.8f);
 
     g.setFont (hudFont (9.5f));
+    if (warning.isNotEmpty())
+    {
+        g.setColour (colours::warn);
+        g.drawText (utf8 ("! TH\xe1\xbb\xa8 T\xe1\xbb\xb0"), textArea, juce::Justification::centredLeft);
+        return;
+    }
     g.setColour (on ? colours::accent : colours::hot.withAlpha (0.8f));
     g.drawText (on ? "ONLINE" : "OFFLINE", textArea, juce::Justification::centredLeft);
 }
@@ -492,6 +515,11 @@ ModuleStrip::ModuleStrip (TTMixProcessor& p) : processor (p)
     addButton.setTooltip (utf8 ("Th\xc3\xaam module v\xc3\xa0o chu\xe1\xbb\x97i"));
     addButton.onClick = [this] { showAddMenu(); };
     content.addAndMakeVisible (addButton);
+
+    sortButton.setButtonText (utf8 ("S\xe1\xba\xafp x\xe1\xba\xbfp"));
+    sortButton.setTooltip (utf8 ("X\xe1\xba\xbfp chu\xe1\xbb\x97i theo th\xe1\xbb\xa9 t\xe1\xbb\xb1 chu\xe1\xba\xa9n: s\xe1\xbb\xad" "a l\xe1\xbb\x97i, cao \xc4\x91\xe1\xbb\x99, EQ, n\xc3\xa9n, m\xc3\xa0u ti\xe1\xba\xbfng, kh\xc3\xb4ng gian, b\xe1\xba\xa3o v\xe1\xbb\x87 cu\xe1\xbb\x91i"));
+    sortButton.onClick = [this] { sortStandard(); };
+    addAndMakeVisible (sortButton);
     rebuild();
 }
 
@@ -549,8 +577,40 @@ void ModuleStrip::rebuild()
         slots.push_back (std::move (slot));
     }
 
+    // Guidance: mark clear order mistakes and offer the standard order.
+    std::vector<std::string> keys;
+    for (int index : chain)
+        keys.push_back (modules()[(size_t) index].key);
+    const auto warnings = dsp::rules::checkChain (keys);
+    for (auto& s : slots)
+    {
+        juce::String text;
+        for (const auto& w : warnings)
+            if (w.key == modules()[(size_t) s->getModuleIndex()].key)
+                text << (text.isEmpty() ? "" : "\n") << juce::String::fromUTF8 (w.message.c_str());
+        s->setWarning (text);
+    }
+    const bool standard = dsp::rules::standardOrder (keys) == keys;
+    sortButton.setEnabled (! standard);
+    sortButton.setToggleState (! warnings.empty(), juce::dontSendNotification);
+
     resized();
     content.repaint();
+}
+
+void ModuleStrip::sortStandard()
+{
+    const auto chain = processor.getChain();
+    std::vector<std::string> keys;
+    for (int index : chain)
+        keys.push_back (modules()[(size_t) index].key);
+    TTMixProcessor::Chain sorted;
+    for (const auto& k : dsp::rules::standardOrder (keys))
+        sorted.push_back (moduleIndex (k.c_str()));
+    if (sorted == chain)
+        return;
+    processor.getUndoManager().beginNewTransaction();
+    processor.setChain (sorted);
 }
 
 void ModuleStrip::showAddMenu()
@@ -576,15 +636,10 @@ void ModuleStrip::showAddMenu()
         const int index = result - 1;
         if (std::find (c.begin(), c.end(), index) != c.end())
             return;
-        // Insert before a trailing limiter / dither so the safety stage stays last.
-        auto pos = c.end();
-        while (pos != c.begin())
-        {
-            const juce::String key (modules()[(size_t) *(pos - 1)].key);
-            if (key != "lim" && key != "dither")
-                break;
-            --pos;
-        }
+        // Insert at its standard place: before the first module that belongs after it.
+        const int rank = dsp::rules::stageRank (modules()[(size_t) index].key);
+        auto pos = std::find_if (c.begin(), c.end(), [rank] (int m)
+                                 { return dsp::rules::stageRank (modules()[(size_t) m].key) > rank; });
         c.insert (pos, index);
         safe->processor.getUndoManager().beginNewTransaction();
         safe->processor.setChain (c);
@@ -595,14 +650,16 @@ void ModuleStrip::showAddMenu()
 
 void ModuleStrip::resized()
 {
-    viewport.setBounds (getLocalBounds());
+    auto bounds = getLocalBounds();
+    sortButton.setBounds (bounds.removeFromRight (90).withSizeKeepingCentre (80, 30).translated (0, -3));
+    viewport.setBounds (bounds);
     const int count = (int) slots.size();
-    const int avail = getWidth() - 50;
+    const int avail = viewport.getWidth() - 50;
     content.gap = 22;
     content.count = count;
     content.slotWidth = count > 0 ? juce::jlimit (128, 190, (avail - content.gap * (count + 1)) / count) : 150;
 
-    const int h = getHeight() - (count * (content.slotWidth + content.gap) + 60 > getWidth() ? 8 : 0);
+    const int h = getHeight() - (count * (content.slotWidth + content.gap) + 60 > viewport.getWidth() ? 8 : 0);
     int x = content.gap;
     for (auto& s : slots)
     {
@@ -610,6 +667,6 @@ void ModuleStrip::resized()
         x += content.slotWidth + content.gap;
     }
     addButton.setBounds (x, h / 2 - 15, 36, 30);
-    content.setSize (juce::jmax (getWidth(), x + 50), h);
+    content.setSize (juce::jmax (viewport.getWidth(), x + 50), h);
 }
 } // namespace ttmix::ui

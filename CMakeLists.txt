@@ -33,6 +33,8 @@ set(TTMIX_DSP_SOURCES
     Source/dsp/LoudnessMeter.h
     Source/dsp/LoudnessMeter.cpp
     Source/dsp/ModuleApi.h
+    Source/dsp/MixRules.h
+    Source/dsp/MixRules.cpp
     Source/dsp/DspUtil.h
     Source/dsp/Modules.h
     Source/dsp/ModuleRegistry.cpp
@@ -80,7 +82,8 @@ target_sources(TTMix PRIVATE
     Source/ui/ModulePanels.h
     Source/ui/ModulePanels.cpp
     Source/ui/ExtraPanels.h
-    Source/ui/ExtraPanels.cpp)
+    Source/ui/ExtraPanels.cpp
+    Source/ui/GuidePanels.cpp)
 
 target_include_directories(TTMix PRIVATE Source)
 

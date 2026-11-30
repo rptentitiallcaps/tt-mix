@@ -1,5 +1,6 @@
 // DSP checks for TT Mix. Exit code 0 = all passed.
 
+#include "dsp/MixRules.h"
 #include "dsp/Compressor.h"
 #include "dsp/EqModule.h"
 #include "dsp/Limiter.h"
@@ -871,6 +872,64 @@ void testRefMatch()
 }
 } // namespace
 
+void testMixRules()
+{
+    namespace r = ttmix::dsp::rules;
+
+    const std::vector<std::string> messy { "lim", "reverb", "comp", "eq", "denoise", "dither" };
+    const std::vector<std::string> expected { "denoise", "eq", "comp", "reverb", "lim", "dither" };
+    check (r::standardOrder (messy) == expected, "Rules: standard order repair, EQ, comp, space, limiter, dither", 0);
+    check (r::checkChain (expected).empty(), "Rules: standard chain has no warnings", (double) r::checkChain (expected).size());
+    const auto w = r::checkChain ({ "reverb", "comp", "eq", "lim", "sat" });
+    check (w.size() == 2 && w[0].key == "sat" && w[1].key == "reverb", "Rules: reverb before comp and module after limiter are flagged", (double) w.size());
+
+    // A spectrum that matches the Instrument balance exactly, then the mud zone 8 dB too loud.
+    const int n = 4096, bins = n / 2 + 1;
+    const double sr = 48000.0, binHz = sr / n;
+    std::vector<float> p ((size_t) bins, 0.0f);
+    const auto& zones = r::zones();
+    const auto& target = r::zoneTargets (1);
+    auto build = [&] (int boostZone, float boostDb)
+    {
+        std::fill (p.begin(), p.end(), 0.0f);
+        for (int z = 0; z < r::numZones; ++z)
+        {
+            const int k0 = (int) std::ceil (zones[(size_t) z].lo / binHz), k1 = (int) std::floor (zones[(size_t) z].hi / binHz);
+            const double octaves = std::log2 (zones[(size_t) z].hi / zones[(size_t) z].lo);
+            const double level = target[(size_t) z] + (z == boostZone ? boostDb : 0.0f) - 20.0;
+            const double total = std::pow (10.0, level / 10.0) * octaves / (16.0 / (1.5 * n * (double) n) * 0.5);
+            for (int k = k0; k <= k1; ++k)
+                p[(size_t) k] = (float) (total / (k1 - k0 + 1));
+        }
+    };
+    build (-1, 0.0f);
+    auto a = r::analyseZones (p.data(), bins, sr, n, 1);
+    bool allOk = a.valid;
+    for (const auto& z : a.zone)
+        allOk = allOk && z.state == r::ZoneState::Ok;
+    check (allOk, "Rules: balanced spectrum shows every zone OK", a.zone[2].deviation);
+    build (2, 8.0f);
+    a = r::analyseZones (p.data(), bins, sr, n, 1);
+    check (a.valid && a.zone[2].state == r::ZoneState::TooHigh && a.zone[3].state == r::ZoneState::Ok,
+           "Rules: +8 dB mud zone is flagged, neighbours stay OK", a.zone[2].deviation);
+    std::vector<float> silent ((size_t) bins, 0.0f);
+    check (! r::analyseZones (silent.data(), bins, sr, n, 1).valid, "Rules: silence is not judged", 0);
+
+    const std::array<float, 8> freqs { 30.0f, 100.0f, 250.0f, 1000.0f, 3000.0f, 6000.0f, 10000.0f, 20000.0f };
+    const std::array<float, 8> gains {};
+    const auto fix = r::suggestEqFix (2, 8.0f, 1, freqs, gains);
+    check (fix.band == 2 && fix.gainDb < -2.0f && fix.gainDb >= -6.0f && std::abs (fix.freq - 353.6f) < 1.0f,
+           "Rules: mud fix uses the 250 Hz bell, cut 2 to 6 dB at 354 Hz", fix.gainDb);
+    check (r::suggestEqFix (0, 8.0f, 0, freqs, gains).band == 0, "Rules: vocal rumble fix uses the high-pass", 0);
+
+    check (r::balanceHint (1, "808 Bass", -14.0f, -12.0f).text == "\xe1\xbb\x94n", "Rules: 808 3 dB under the vocal is OK", 0);
+    const auto hat = r::balanceHint (1, "Hi Hat", -14.0f, -12.0f);
+    check (hat.show && hat.differenceDb > 9.0f, "Rules: hi-hat 2 dB under the vocal is too loud", hat.differenceDb);
+    check (r::judgeInput (-12.0f) == r::InputState::Good && r::judgeInput (-40.0f) == r::InputState::TooLow
+               && r::judgeInput (0.0f) == r::InputState::Clipping,
+           "Rules: input light judges -12 good, -40 low, 0 clipping", 0);
+}
+
 int main()
 {
     testEqFlatIsTransparent();
@@ -906,6 +965,7 @@ int main()
     testDither();
     testDeNoise();
     testRefMatch();
+    testMixRules();
 
     std::printf (failures == 0 ? "All DSP tests passed\n" : "%d DSP test(s) failed\n", failures);
     return failures == 0 ? 0 : 1;

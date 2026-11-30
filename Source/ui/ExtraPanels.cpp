@@ -1,4 +1,5 @@
 #include "ExtraPanels.h"
+#include "dsp/MixRules.h"
 #include "dsp/Modules.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -279,15 +280,29 @@ void MixOverview::paint (juce::Graphics& g)
     g.drawText ("// MIX OVERVIEW", area.removeFromTop (24.0f), Justification::centredLeft);
 
     const auto roles = roleNames();
-    const float cols[] = { 0.30f, 0.13f, 0.12f, 0.12f, 0.10f, 0.23f };
-    const char* headers[] = { "TRACK", "ROLE", "SHORT-T", "INTEGR.", "PEAK", "VOCAL BANDS" };
+    const float cols[] = { 0.22f, 0.10f, 0.09f, 0.09f, 0.08f, 0.14f, 0.28f };
+    const char* headers[] = { "TRACK", "ROLE", "SHORT-T", "INTEGR.", "PEAK", "VOCAL BANDS", "G\xe1\xbb\xa2I \xc3\x9d C\xc3\x82N B\xe1\xba\xb0NG" };
     auto header = area.removeFromTop (20.0f);
     g.setFont (hudFont (10.0f));
     g.setColour (colours::textDim);
     {
         auto h = header;
-        for (int c = 0; c < 6; ++c)
-            g.drawText (headers[c], h.removeFromLeft (header.getWidth() * cols[c]), Justification::centredLeft);
+        for (int c = 0; c < 7; ++c)
+            g.drawText (String::fromUTF8 (headers[c]), h.removeFromLeft (header.getWidth() * cols[c]), Justification::centredLeft);
+    }
+
+    // Guidance: the lead vocal (loudest active vocal without an adlib-style name) is the reference.
+    int reference = -1;
+    float vocalLufs = -100.0f;
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        const auto& r = rows[i];
+        float typical = 0.0f;
+        if (r.idle || r.role != (int) Role::Vocal || r.shortTerm <= vocalLufs
+            || ! dsp::rules::typicalLevelVsVocal (r.role, r.name.toStdString(), typical) || typical < 0.0f)
+            continue;
+        vocalLufs = r.shortTerm;
+        reference = (int) i;
     }
     g.setColour (colours::outline);
     g.drawHorizontalLine ((int) area.getY(), area.getX(), area.getRight());
@@ -296,8 +311,9 @@ void MixOverview::paint (juce::Graphics& g)
         return;
 
     const float rowH = jmin (30.0f, area.getHeight() / (float) rows.size());
-    for (const auto& r : rows)
+    for (size_t ri = 0; ri < rows.size(); ++ri)
     {
+        const auto& r = rows[ri];
         auto row = area.removeFromTop (rowH);
         if (r.self)
         {
@@ -330,6 +346,23 @@ void MixOverview::paint (juce::Graphics& g)
                 g.fillRect (bar);
                 g.setColour (colours::accent);
                 g.fillRect (bar.removeFromBottom (bar.getHeight() * t));
+            }
+        }
+
+        auto hintCell = cell (6);
+        g.setFont (hudFont (11.5f));
+        if ((int) ri == reference)
+        {
+            g.setColour (colours::textDim);
+            g.drawText (String::fromUTF8 ("M\xe1\xbb\x91" "c so s\xc3\xa1nh (vocal ch\xc3\xadnh)"), hintCell, Justification::centredLeft);
+        }
+        else if (! r.idle)
+        {
+            const auto hint = dsp::rules::balanceHint (r.role, r.name.toStdString(), r.shortTerm, vocalLufs);
+            if (hint.show)
+            {
+                g.setColour (std::abs (hint.differenceDb) < 2.5f ? Colour (0xff3dff8a) : colours::warn);
+                g.drawFittedText (String::fromUTF8 (hint.text.c_str()), hintCell.toNearestInt(), Justification::centredLeft, 1, 0.8f);
             }
         }
         g.setColour (colours::outline.withAlpha (0.5f));

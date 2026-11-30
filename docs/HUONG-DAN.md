@@ -8,6 +8,20 @@
 - Undo/Redo áp dụng cho cả thay đổi chuỗi.
 - **Độ trễ**: Limiter (1,5 ms), De-noise (~21 ms), Pitch Correction, Formant Shift, Harmony (mỗi module ~43 ms) có look-ahead. DAW tự bù. Độ trễ không đổi khi bật/tắt hay bypass; chỉ đổi khi thêm/gỡ các module này khỏi chuỗi. Khi thu âm trực tiếp, nên gỡ các module có độ trễ.
 
+## Chế độ Dẫn đường
+
+Dành cho người không rành quy tắc mix. Mọi gợi ý dựa trên luật mix phổ biến, không phải AI.
+
+| Công cụ | Ở đâu | Dùng thế nào |
+| --- | --- | --- |
+| Sắp xếp | Nút bên phải dải module | Module đặt sai thứ tự hiện viền cam và chữ "! THỨ TỰ" (rê chuột để xem lý do). Bấm Sắp xếp để xếp lại: sửa lỗi, cao độ, EQ, nén, màu tiếng, không gian, Limiter, Dither. Thêm module mới bằng + cũng tự vào đúng chỗ. |
+| Đèn mức vào | Dưới núm Input | Xanh là tốt. Vàng "nhỏ" thì tăng Input, đỏ "quá to" thì giảm Input. |
+| Cân âm lượng | Cuối cột bên phải | Bật để nghe trước và sau ở cùng độ to, tránh bị tai lừa là to hơn thì hay hơn. Tắt khi xuất bài. Không lưu vào project. |
+| Tần số | Nút TẦN SỐ trên cùng | Phổ tần chia 7 vùng: Trầm, Ấm, Đục, Rõ lời, Chói, Xì, Sáng. So với mức thường gặp theo vai trò kênh (Vocal, Instrument, Bus, Master). Vùng cam, đỏ là đang thừa; bấm vào để EQ tự đặt điểm cắt, rồi chỉnh tiếp trong EQ. |
+| Gợi ý cân bằng | OVERVIEW, cột cuối | Lấy vocal chính làm mốc, so độ to từng kênh với mức thường gặp. Đặt tên kênh trong DAW có chữ kick, 808, snare, hat, pad, adlib... để gợi ý chính xác hơn. |
+
+Mức thường gặp chỉ là điểm xuất phát. Tai anh vẫn là người quyết định cuối.
+
 ## Vai trò và preset
 
 Chọn vai trò (Vocal, Nhạc cụ, Bus, Master) để lọc preset. Preset nạp cả giá trị lẫn chuỗi module.

@@ -4,6 +4,7 @@
 #include "ui/LookAndFeel.h"
 #include "ui/ModulePanels.h"
 #include "ui/ExtraPanels.h"
+#include "ui/GuidePanels.h"
 #include "ui/Widgets.h"
 
 namespace ttmix
@@ -29,6 +30,7 @@ private:
     void showSavePresetDialog();
     void updateABButtons();
     void showOverview (bool show);
+    void showFrequencyMap (bool show);
 
     TTMixProcessor& processor;
     ui::TTLookAndFeel lookAndFeel;
@@ -51,6 +53,8 @@ private:
     juce::Label emptyHint;
     ui::MixOverview overview;
     juce::TextButton overviewButton { "OVERVIEW" };
+    ui::FrequencyMap frequencyMap;
+    juce::TextButton frequencyButton;
     int selectedModule = -1;
     int shownChainVersion = -1;
 
@@ -59,6 +63,8 @@ private:
     ui::LoudnessDisplay loudness;
     ui::Knob inGain, outGain;
     ui::Switch phase, mono;
+    ui::InputLight inputLight;
+    ui::LevelMatchControl levelMatch;
 
     juce::Array<PresetManager::Entry> presetEntries;
     int lastRole = -1;

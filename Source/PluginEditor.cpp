@@ -17,10 +17,12 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
       bypass (p.getApvts(), ids::bypass, "BYPASS"),
       strip (p),
       overview (p),
+      frequencyMap (p),
       inGain (p.getApvts(), ids::inGain, "Input"),
       outGain (p.getApvts(), ids::outGain, "Output"),
       phase (p.getApvts(), ids::phaseInvert, utf8 ("\xc4\x90\xe1\xba\xa2O PHA")),
-      mono (p.getApvts(), ids::mono, "MONO")
+      mono (p.getApvts(), ids::mono, "MONO"),
+      levelMatch (p)
 {
     setLookAndFeel (&lookAndFeel);
 
@@ -62,7 +64,7 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
 
     strip.onSelect = [this] (int m) { selectModule (m); };
     addAndMakeVisible (strip);
-    emptyHint.setText (utf8 ("Chuá»i Äang trá»ng. Báº¥m + Äá» thÃªm module."),
+    emptyHint.setText (utf8 ("Chu\xe1\xbb\x97i \xc4\x91" "ang tr\xe1\xbb\x91ng. B\xe1\xba\xa5m + \xc4\x91\xe1\xbb\x83 th\xc3\xaam module."),
                        juce::dontSendNotification);
     emptyHint.setJustificationType (juce::Justification::centred);
     emptyHint.setColour (juce::Label::textColourId, ui::colours::textDim);
@@ -71,12 +73,26 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
     addChildComponent (overview);
 
     overviewButton.setClickingTogglesState (true);
-    overviewButton.setTooltip (utf8 ("Tá»ng quan má»i kÃªnh TT Mix trong project"));
+    overviewButton.setTooltip (utf8 ("T\xe1\xbb\x95ng quan m\xe1\xbb\x8di k\xc3\xaanh TT Mix trong project"));
     overviewButton.onClick = [this] { showOverview (overviewButton.getToggleState()); };
     addAndMakeVisible (overviewButton);
 
+    addChildComponent (frequencyMap);
+    frequencyMap.onOpenModule = [this] (int m)
+    {
+        frequencyButton.setToggleState (false, juce::dontSendNotification);
+        showFrequencyMap (false);
+        selectModule (m);
+    };
+    frequencyButton.setButtonText (utf8 ("T\xe1\xba\xa6N S\xe1\xbb\x90"));
+    frequencyButton.setClickingTogglesState (true);
+    frequencyButton.setTooltip (utf8 ("B\xe1\xba\xa3n \xc4\x91\xe1\xbb\x93 t\xe1\xba\xa7n s\xe1\xbb\x91: v\xc3\xb9ng n\xc3\xa0o \xc4\x91" "ang th\xe1\xbb\xab" "a so v\xe1\xbb\x9bi vai tr\xc3\xb2 c\xe1\xbb\xa7" "a k\xc3\xaanh"));
+    frequencyButton.onClick = [this] { showFrequencyMap (frequencyButton.getToggleState()); };
+    addAndMakeVisible (frequencyButton);
+
     loudness.onReset = [this] { processor.getLoudness().requestReset(); };
-    for (auto* c : std::initializer_list<juce::Component*> { &inMeter, &outMeter, &loudness, &inGain, &outGain, &phase, &mono })
+    for (auto* c : std::initializer_list<juce::Component*> { &inMeter, &outMeter, &loudness, &inGain, &outGain, &phase, &mono,
+                                                              &inputLight, &levelMatch })
         addAndMakeVisible (c);
 
     // Developer aid (Standalone only): TTMIX_DEV_CHAIN="eq,harmony" opens with that chain,
@@ -98,11 +114,17 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
         overviewButton.setToggleState (true, juce::dontSendNotification);
         showOverview (true);
     }
+    if (p.wrapperType == juce::AudioProcessor::wrapperType_Standalone
+        && juce::SystemStats::getEnvironmentVariable ("TTMIX_DEV_FREQ", {}).isNotEmpty())
+    {
+        frequencyButton.setToggleState (true, juce::dontSendNotification);
+        showFrequencyMap (true);
+    }
     refreshPresetList();
     updateABButtons();
 
     setResizable (true, true);
-    setResizeLimits (900, 580, 1800, 1150);
+    setResizeLimits (1000, 600, 1800, 1150);
     setSize (1040, 640);
 
     startTimerHz (30);
@@ -131,7 +153,7 @@ void TTMixEditor::selectModule (int moduleIndex)
     if (panel != nullptr)
     {
         addChildComponent (*panel);
-        panel->setVisible (! overview.isVisible());
+        panel->setVisible (! overview.isVisible() && ! frequencyMap.isVisible());
         panel->setBounds (panelBounds());
     }
 }
@@ -208,6 +230,12 @@ void TTMixEditor::showSavePresetDialog()
 
 void TTMixEditor::showOverview (bool show)
 {
+    if (show && frequencyMap.isVisible())
+    {
+        frequencyButton.setToggleState (false, juce::dontSendNotification);
+        frequencyMap.setVisible (false);
+        frequencyMap.setActive (false);
+    }
     overview.setVisible (show);
     strip.setVisible (! show);
     if (panel != nullptr)
@@ -215,6 +243,21 @@ void TTMixEditor::showOverview (bool show)
     emptyHint.setVisible (! show && processor.getChain().empty());
     if (show)
         overview.refresh();
+}
+
+void TTMixEditor::showFrequencyMap (bool show)
+{
+    if (show && overview.isVisible())
+    {
+        overviewButton.setToggleState (false, juce::dontSendNotification);
+        overview.setVisible (false);
+    }
+    frequencyMap.setVisible (show);
+    frequencyMap.setActive (show);
+    strip.setVisible (true);
+    if (panel != nullptr)
+        panel->setVisible (! show);
+    emptyHint.setVisible (! show && processor.getChain().empty());
 }
 
 void TTMixEditor::updateABButtons()
@@ -232,7 +275,12 @@ void TTMixEditor::timerCallback()
     auto& l = processor.getLoudness();
     loudness.setValues (l.getMomentaryLufs(), l.getShortTermLufs(), l.getIntegratedLufs(), l.getTruePeakDb());
 
-    if (overview.isVisible())
+    inputLight.update (meters.inPeakGuide.exchange (0.0f));
+    levelMatch.refresh();
+
+    if (frequencyMap.isVisible())
+        frequencyMap.refresh();
+    else if (overview.isVisible())
         overview.refresh();
     else if (panel != nullptr)
         panel->refresh();
@@ -300,11 +348,11 @@ void TTMixEditor::resized()
     auto area = getLocalBounds();
 
     auto header = area.removeFromTop (headerHeight).reduced (10, 10);
-    title.setBounds (header.removeFromLeft (150));
-    roleBox.setBounds (header.removeFromLeft (120));
+    title.setBounds (header.removeFromLeft (136));
+    roleBox.setBounds (header.removeFromLeft (108));
     header.removeFromLeft (16);
     prevPreset.setBounds (header.removeFromLeft (28));
-    presetBox.setBounds (header.removeFromLeft (196).reduced (4, 0));
+    presetBox.setBounds (header.removeFromLeft (170).reduced (4, 0));
     nextPreset.setBounds (header.removeFromLeft (28));
     header.removeFromLeft (6);
     savePreset.setBounds (header.removeFromLeft (56));
@@ -316,30 +364,37 @@ void TTMixEditor::resized()
     undoButton.setBounds (header.removeFromRight (56));
     header.removeFromRight (14);
     overviewButton.setBounds (header.removeFromRight (86));
+    header.removeFromRight (4);
+    frequencyButton.setBounds (header.removeFromRight (74));
     header.removeFromRight (10);
     abB.setBounds (header.removeFromRight (32));
     header.removeFromRight (2);
     abA.setBounds (header.removeFromRight (32));
 
     auto side = area.removeFromRight (sidebarWidth).reduced (16, 18);
-    auto meterRow = side.removeFromTop (juce::jmax (150, side.getHeight() / 4));
+    auto meterRow = side.removeFromTop (juce::jmax (120, side.getHeight() / 5));
     inMeter.setBounds (meterRow.removeFromLeft (meterRow.getWidth() / 2));
     outMeter.setBounds (meterRow);
     side.removeFromTop (10);
-    loudness.setBounds (side.removeFromTop (juce::jmax (230, side.getHeight() - 162)));
+    loudness.setBounds (side.removeFromTop (juce::jmax (200, side.getHeight() - 214)));
     side.removeFromTop (8);
     auto knobs = side.removeFromTop (92);
     inGain.setBounds (knobs.removeFromLeft (knobs.getWidth() / 2));
     outGain.setBounds (knobs);
-    side.removeFromTop (6);
+    side.removeFromTop (4);
+    inputLight.setBounds (side.removeFromTop (22));
+    side.removeFromTop (4);
     phase.setBounds (side.removeFromTop (26));
     mono.setBounds (side.removeFromTop (26));
+    side.removeFromTop (2);
+    levelMatch.setBounds (side.removeFromTop (26));
 
     strip.setBounds (area.removeFromTop (stripHeight).reduced (0, 6));
 
     if (panel != nullptr)
         panel->setBounds (panelBounds());
     emptyHint.setBounds (panelBounds());
+    frequencyMap.setBounds (panelBounds().expanded (8));
     overview.setBounds (getLocalBounds().withTrimmedTop (headerHeight).withTrimmedRight (sidebarWidth).reduced (10));
 }
 

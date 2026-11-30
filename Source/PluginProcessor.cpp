@@ -39,6 +39,7 @@ TTMixProcessor::TTMixProcessor()
     }
 
     hubSlot = InstanceHub::get().acquire();
+    spectrumBuffer.assign ((size_t) spectrumFifo.getTotalSize(), 0.0f);
 
     apvts.state.setProperty (orderProperty, chainToString (defaultChain()), nullptr);
     syncChainFromState();
@@ -107,6 +108,9 @@ void TTMixProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     inGainSmooth.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (pInGain->load()));
     outGainSmooth.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (pOutGain->load()));
     phaseSmooth.setCurrentAndTargetValue (pPhase->load() > 0.5f ? -1.0f : 1.0f);
+    levelMatchSmooth.reset (sampleRate, 0.4);
+    levelMatchSmooth.setCurrentAndTargetValue (1.0f);
+    inPower = outPower = 0.0;
 
     for (size_t b = 0; b < linkBands.size(); ++b)
     {
@@ -131,6 +135,36 @@ float TTMixProcessor::peakOf (const float* const* ch, int numChannels, int numSa
         for (int i = 0; i < numSamples; ++i)
             peak = juce::jmax (peak, std::abs (ch[c][i]));
     return peak;
+}
+
+double TTMixProcessor::meanSquare (const float* const* ch, int numChannels, int numSamples) noexcept
+{
+    double sum = 0.0;
+    for (int c = 0; c < numChannels; ++c)
+        for (int i = 0; i < numSamples; ++i)
+            sum += (double) ch[c][i] * ch[c][i];
+    return sum / (double) juce::jmax (1, numChannels * numSamples);
+}
+
+void TTMixProcessor::pushSpectrum (const float* const* ch, int numChannels, int numSamples) noexcept
+{
+    // Drops samples when the UI has not read for a while (lock-free, single producer).
+    const auto scope = spectrumFifo.write (juce::jmin (numSamples, spectrumFifo.getFreeSpace()));
+    const float scale = numChannels > 1 ? 0.5f : 1.0f;
+    int i = 0;
+    for (auto [start, size] : { std::pair { scope.startIndex1, scope.blockSize1 }, std::pair { scope.startIndex2, scope.blockSize2 } })
+        for (int k = 0; k < size; ++k, ++i)
+            spectrumBuffer[(size_t) (start + k)] = (ch[0][i] + (numChannels > 1 ? ch[1][i] : 0.0f)) * scale;
+}
+
+int TTMixProcessor::readSpectrumSamples (float* dest, int maxSamples) noexcept
+{
+    const auto scope = spectrumFifo.read (juce::jmin (maxSamples, spectrumFifo.getNumReady()));
+    int i = 0;
+    for (auto [start, size] : { std::pair { scope.startIndex1, scope.blockSize1 }, std::pair { scope.startIndex2, scope.blockSize2 } })
+        for (int k = 0; k < size; ++k, ++i)
+            dest[i] = spectrumBuffer[(size_t) (start + k)];
+    return i;
 }
 
 void TTMixProcessor::storeMax (std::atomic<float>& target, float value) noexcept
@@ -326,6 +360,7 @@ void TTMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         const float peak = peakOf (channels, numChannels, numSamples);
         storeMax (meters.inPeak, peak);
         storeMax (meters.outPeak, peak);
+        storeMax (meters.inPeakGuide, peak);
         loudness.process (main.getArrayOfReadPointers(), numChannels, numSamples);
         updateLinkAnalysis (channels, numChannels, numSamples);
         return;
@@ -395,7 +430,13 @@ void TTMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         }
     }
 
-    storeMax (meters.inPeak, peakOf (channels, numChannels, numSamples));
+    {
+        const float inPk = peakOf (channels, numChannels, numSamples);
+        storeMax (meters.inPeak, inPk);
+        storeMax (meters.inPeakGuide, inPk);
+    }
+    const double blockCoef = std::exp (-(double) numSamples / (2.0 * currentSampleRate)); // ~2 s average
+    inPower = blockCoef * inPower + (1.0 - blockCoef) * meanSquare (channels, numChannels, numSamples);
 
     // Module chain in the user's order. Blocks larger than prepared are split.
     for (int start = 0; start < numSamples; start += preparedBlock)
@@ -413,11 +454,24 @@ void TTMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
             runModule (slots[(size_t) active.ids[(size_t) i]], subCtx, sub, numChannels, n);
     }
 
+    // Level match (guidance): bring the output back to the input loudness for fair listening.
+    outPower = blockCoef * outPower + (1.0 - blockCoef) * meanSquare (channels, numChannels, numSamples);
+    if (levelMatch.load())
+    {
+        if (inPower > 1.0e-6 && outPower > 1.0e-9) // judge only while there is signal
+            levelMatchSmooth.setTargetValue ((float) juce::jlimit (0.125, 8.0, std::sqrt (inPower / outPower)));
+    }
+    else
+    {
+        levelMatchSmooth.setTargetValue (1.0f);
+    }
+    levelMatchDb.store (juce::Decibels::gainToDecibels (levelMatchSmooth.getTargetValue()));
+
     // Output stage.
     outGainSmooth.setTargetValue (juce::Decibels::decibelsToGain (pOutGain->load()));
     for (int i = 0; i < numSamples; ++i)
     {
-        const float g = outGainSmooth.getNextValue();
+        const float g = outGainSmooth.getNextValue() * levelMatchSmooth.getNextValue();
         for (int ch = 0; ch < numChannels; ++ch)
             channels[ch][i] *= g;
     }
@@ -427,6 +481,9 @@ void TTMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         for (int i = 0; i < numSamples; ++i)
             if (! std::isfinite (channels[ch][i]))
                 channels[ch][i] = 0.0f;
+
+    if (spectrumWanted.load())
+        pushSpectrum (channels, numChannels, numSamples);
 
     const float outPeak = peakOf (channels, numChannels, numSamples);
     storeMax (meters.outPeak, outPeak);
