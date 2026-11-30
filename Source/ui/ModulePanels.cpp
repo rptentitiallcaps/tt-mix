@@ -158,11 +158,20 @@ EqPanel::EqPanel (TTMixProcessor& p) : curve (p)
         col.gain->setVisible (dsp::EqModule::bandHasGain (b));
         addAndMakeVisible (*col.q);
     }
+
+    setLookAndFeel (&deviceLookAndFeel());
+    applyInk (*this, styleOf (Family::Master).ink);
 }
 
 void EqPanel::paint (juce::Graphics& g)
 {
-    g.setColour (colours::outline.withAlpha (0.6f));
+    const auto style = styleOf (Family::Master);
+    drawFaceplate (g, getLocalBounds().toFloat().reduced (2.0f), style);
+    g.setColour (style.ink);
+    g.setFont (hudFont (17.0f, true));
+    g.drawText ("EQ", getLocalBounds().reduced (24, 10).removeFromTop (24), juce::Justification::centredLeft);
+    drawGlass (g, curve.getBounds().toFloat());
+    g.setColour (style.ink.withAlpha (0.35f));
     const float w = (float) getWidth() / (float) dsp::EqModule::numBands;
     for (int b = 1; b < dsp::EqModule::numBands; ++b)
         for (float y = (float) curve.getBottom() + 10.0f; y < (float) getHeight() - 4.0f; y += 6.0f)
@@ -171,8 +180,9 @@ void EqPanel::paint (juce::Graphics& g)
 
 void EqPanel::resized()
 {
-    auto area = getLocalBounds();
-    curve.setBounds (area.removeFromTop ((int) (area.getHeight() * 0.42f)).reduced (4));
+    auto area = getLocalBounds().reduced (18, 12);
+    area.removeFromTop (28);
+    curve.setBounds (area.removeFromTop ((int) (area.getHeight() * 0.40f)).reduced (4));
     area.removeFromTop (6);
 
     const int colW = area.getWidth() / dsp::EqModule::numBands;
@@ -253,25 +263,44 @@ GenericPanel::GenericPanel (TTMixProcessor& p, int index) : processor (p), modul
         addAndMakeVisible (*meter);
     }
 
-    description.setText (utf8 (info.description), juce::dontSendNotification);
-    description.setColour (juce::Label::textColourId, colours::textDim);
-    description.setFont (hudFont (11.5f));
-    description.setJustificationType (juce::Justification::centredLeft);
-    addAndMakeVisible (description);
+    // Interface v2: the module is a piece of hardware with its own screen.
+    style = styleOf (familyOf (info.key));
+    deviceName = utf8 (info.name);
+    setTooltip (utf8 (info.description));
+    if (DeviceScreen::hasScreen (info.key))
+    {
+        screen = std::make_unique<DeviceScreen> (p, index);
+        addAndMakeVisible (*screen);
+        if (meter != nullptr)
+        {
+            removeChildComponent (meter.get());
+            meter.reset(); // the screen draws the meter
+        }
+    }
+    setLookAndFeel (&deviceLookAndFeel());
+    applyInk (*this, style.ink);
 }
 
 void GenericPanel::refresh()
 {
+    const float m = processor.popModuleMeter (moduleIndex);
     if (meter != nullptr)
-        meter->setValue (processor.popModuleMeter (moduleIndex));
+        meter->setValue (m);
+    if (screen != nullptr)
+        screen->update (m);
 }
 
 void GenericPanel::paint (juce::Graphics& g)
 {
+    drawFaceplate (g, getLocalBounds().toFloat().reduced (2.0f), style);
+    g.setColour (style.ink);
+    g.setFont (hudFont (17.0f, true));
+    g.drawText (deviceName.toUpperCase(), getLocalBounds().reduced (24, 10).removeFromTop (24), juce::Justification::centredLeft);
+
     // Dotted separators between column groups.
     if (! columns || firstColumnGroup >= (int) groups.size())
         return;
-    g.setColour (colours::outline.withAlpha (0.6f));
+    g.setColour (style.ink.withAlpha (0.35f));
     for (size_t i = (size_t) firstColumnGroup + 1; i < groups.size(); ++i)
     {
         if (groups[i].controls.empty())
@@ -284,8 +313,10 @@ void GenericPanel::paint (juce::Graphics& g)
 
 juce::Rectangle<int> GenericPanel::getControlArea() const
 {
-    auto area = getLocalBounds().reduced (6);
-    area.removeFromBottom (24);
+    auto area = getLocalBounds().reduced (18, 12);
+    area.removeFromTop (28);
+    if (screen != nullptr)
+        area.removeFromTop (screen->getHeight() + 8);
     if (meter != nullptr)
         area.removeFromRight (64);
     return area;
@@ -293,9 +324,15 @@ juce::Rectangle<int> GenericPanel::getControlArea() const
 
 void GenericPanel::resized()
 {
-    auto area = getLocalBounds().reduced (6);
-    description.setBounds (area.removeFromBottom (22));
-    area.removeFromBottom (2);
+    auto area = getLocalBounds().reduced (18, 12);
+    area.removeFromTop (28);
+    description.setVisible (false);
+    if (screen != nullptr)
+    {
+        screen->setBounds (area.removeFromTop (columns ? juce::jlimit (80, 130, (int) ((float) area.getHeight() * 0.22f))
+                                                         : juce::jlimit (100, 200, (int) ((float) area.getHeight() * 0.36f))));
+        area.removeFromTop (8);
+    }
     if (meter != nullptr)
         meter->setBounds (area.removeFromRight (60));
 
@@ -411,6 +448,9 @@ void ModuleSlot::paint (juce::Graphics& g)
 {
     auto area = getLocalBounds().toFloat().reduced (1.0f);
     drawHudPanel (g, area, selected || dragOver, 8.0f);
+    // Family colour of the hardware, as a stripe on the slot.
+    g.setColour (styleOf (familyOf (modules()[(size_t) moduleIndex].key)).face.brighter (0.3f));
+    g.fillRect (area.reduced (2.0f, 9.0f).withWidth (3.0f).translated (2.0f, 0.0f));
     if (warning.isNotEmpty())
     {
         g.setColour (colours::warn.withAlpha (0.8f));

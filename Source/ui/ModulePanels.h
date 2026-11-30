@@ -3,6 +3,7 @@
 #include "Widgets.h"
 #include "PluginProcessor.h"
 #include "dsp/EqModule.h"
+#include "Device.h"
 
 namespace ttmix::ui
 {
@@ -36,6 +37,7 @@ class EqPanel : public ModulePanel
 {
 public:
     explicit EqPanel (TTMixProcessor& p);
+    ~EqPanel() override { setLookAndFeel (nullptr); }
     void refresh() override { curve.refresh(); }
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -54,10 +56,11 @@ private:
 
 // Built from the module's parameter list: knobs, switches and drop-downs, grouped in rows
 // (or in columns for modules with many small groups, such as Harmony voices).
-class GenericPanel : public ModulePanel
+class GenericPanel : public ModulePanel, public juce::SettableTooltipClient
 {
 public:
     GenericPanel (TTMixProcessor& p, int moduleIndex);
+    ~GenericPanel() override { setLookAndFeel (nullptr); }
     void refresh() override;
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -69,6 +72,7 @@ protected:
 
     TTMixProcessor& processor;
     int moduleIndex;
+    FamilyStyle style;
 
 private:
     struct Group
@@ -81,6 +85,8 @@ private:
     std::vector<Group> groups;
     std::vector<std::unique_ptr<juce::Label>> groupLabels;
     std::unique_ptr<ModuleMeter> meter;
+    std::unique_ptr<DeviceScreen> screen;
+    juce::String deviceName;
     juce::Label description;
     bool columns = false;
     int firstColumnGroup = 0;

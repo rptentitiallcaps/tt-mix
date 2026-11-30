@@ -1,4 +1,4 @@
-# TT Mix: hướng dẫn cho Claude
+# Bếp Anh Trung (trước là TT Mix): hướng dẫn cho Claude
 
 Người dùng là đạo diễn, rapper ở Việt Nam, không viết code. Claude viết toàn bộ code; người dùng nghe thử trên Windows. Trả lời tiếng Việt, ngắn, không emoji, hỏi xác nhận trước khi làm việc ngoài phạm vi đã giao.
 
@@ -15,6 +15,8 @@ Người dùng là đạo diễn, rapper ở Việt Nam, không viết code. Cla
 - Module mới: kế thừa `ModuleDsp`, khai báo `ModuleInfo` trong `Source/dsp`, thêm vào `ModuleRegistry.cpp`; key và ID tham số không đổi sau khi phát hành.
 - Chữ tiếng Việt trong code C++: dùng `juce::String::fromUTF8` với escape UTF-8.
 - Chỉ lấy chức năng từ plug-in thương mại; không chép giao diện, tên, preset.
+- Tên hiển thị "Bếp Anh Trung" (file và DAW: "Bep Anh Trung"). Không đổi PLUGIN_CODE, PLUGIN_MANUFACTURER_CODE, tên target CMake hay tag state "TTMixState": project cũ cần chúng.
+- Giao diện v2: mỗi module là một thiết bị (Source/ui/Device): họ màu theo key, màn hình DeviceScreen vẽ từ tham số. Module mới cần thêm vào familyOf và một nhánh vẽ trong DeviceScreen::drawModule.
 
 ## Kiểm tra trước khi đẩy
 

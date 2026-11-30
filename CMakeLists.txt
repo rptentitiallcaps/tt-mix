@@ -47,14 +47,15 @@ set(TTMIX_DSP_SOURCES
     Source/dsp/Pitch.cpp
     Source/dsp/PitchModules.cpp
     Source/dsp/MasterModules.cpp
-    Source/dsp/SpectralModules.cpp)
+    Source/dsp/SpectralModules.cpp
+    Source/dsp/VocoderModule.cpp)
 
 juce_add_plugin(TTMix
     COMPANY_NAME "tai thung studio"
     PLUGIN_MANUFACTURER_CODE Ttst
     PLUGIN_CODE Ttmx
     FORMATS VST3 Standalone
-    PRODUCT_NAME "TT Mix"
+    PRODUCT_NAME "Bep Anh Trung"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT FALSE
@@ -83,7 +84,10 @@ target_sources(TTMix PRIVATE
     Source/ui/ModulePanels.cpp
     Source/ui/ExtraPanels.h
     Source/ui/ExtraPanels.cpp
-    Source/ui/GuidePanels.cpp)
+    Source/ui/GuidePanels.cpp
+    Source/ui/Device.h
+    Source/ui/Device.cpp
+    Source/ui/GuidePanels.h)
 
 target_include_directories(TTMix PRIVATE Source)
 

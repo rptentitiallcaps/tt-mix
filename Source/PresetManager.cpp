@@ -18,7 +18,7 @@ PresetManager::PresetManager (TTMixProcessor& p)
 juce::File PresetManager::userPresetFolder()
 {
     return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
-        .getChildFile ("TT Mix")
+        .getChildFile ("Bep Anh Trung")
         .getChildFile ("Presets");
 }
 
@@ -102,6 +102,14 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
             { "tele_drive", 10 }, { "tele_bits", 10 },
             { limCeiling, -1 } },
           "eq,comp,tele,lim" },
+
+        { utf8 ("Vocal - Robot vocoder"), vocal,
+          { { "vocoder_carrier", 0 }, { "vocoder_chord", 3 }, { "vocoder_bands", 2 }, { "vocoder_mix", 60 },
+            { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 100 },
+            { compThreshold, -22 }, { compRatio, 4 }, { compMakeup, 4 },
+            { "delay_division", 7 }, { "delay_wet", 12 }, { "delay_feedback", 25 },
+            { limCeiling, -1 } },
+          "eq,comp,vocoder,delay,lim" },
 
         { utf8 ("Vocal - Gi\xe1\xbb\x8dng d\xc3\xa0y (formant)"), vocal,
           { { "formant_formant", -3 },

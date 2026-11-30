@@ -1,4 +1,8 @@
-# Hướng dẫn dùng TT Mix
+# Hướng dẫn dùng Bếp Anh Trung
+
+## Giao diện thiết bị
+
+Mỗi module là một máy riêng: mặt máy sơn màu theo nhóm (Dynamics than chì, Tone đỏ, Space xanh men, Pitch tím, Rhythm vàng, Master nhôm), màn hình kính hiện module đang làm gì (đường nén, nhịp echo, đường cong nhịp, vòng tròn giọng bè...). Rê chuột lên mặt máy để xem mô tả ngắn. Kéo knob lên xuống, nháy đúp để về mặc định.
 
 ## Chuỗi module
 
@@ -28,7 +32,7 @@ Chọn vai trò (Vocal, Nhạc cụ, Bus, Master) để lọc preset. Preset n�
 
 | Vai trò | Preset có sẵn |
 | --- | --- |
-| Vocal | Rap cơ bản, Hook sáng, Auto-Tune cứng, Dân gian giữ luyến láy, Bè 4 giọng, Adlib mỏng, Điện thoại, Giọng dày (formant), Khử ồn phòng |
+| Vocal | Rap cơ bản, Hook sáng, Auto-Tune cứng, Dân gian giữ luyến láy, Bè 4 giọng, Adlib mỏng, Điện thoại, Robot vocoder, Giọng dày (formant), Khử ồn phòng |
 | Nhạc cụ | 808 dày, 808 distortion, Beat gọn, Trống đập mạnh, Guitar rock, Guitar metal, Synth pump house |
 | Bus | Bus trống keo dính, Bus beat nhường vocal, Bus nhạc cụ OTT nhẹ |
 | Master | An toàn, Lớn (streaming), So bài tham chiếu |
@@ -39,12 +43,13 @@ Chọn vai trò (Vocal, Nhạc cụ, Bus, Master) để lọc preset. Preset n�
 | --- | --- |
 | Pitch Correction | Chọn Key và Scale đúng bài. Natural: Speed càng lớn càng tự nhiên. Hard: kiểu Auto-Tune giật nốt. Ornament: chỉ kéo cao độ trung bình về nốt, giữ nguyên luyến láy, rung. Scale "Pentatonic" là ngũ cung. Bật MIDI rồi gửi nốt MIDI vào plug-in để ép đúng nốt. |
 | Harmony | Interval tính theo bậc trong điệu (2 = quãng 3, 4 = quãng 5, -7 = quãng 8 dưới). Mode Semitones: số nửa cung cố định. Mode MIDI: mỗi giọng hát nốt MIDI đang giữ (giọng 1 = nốt thấp nhất). |
+| Vocoder | Giọng điều khiển tiếng synth. Carrier Pitch: synth tự theo cao độ giọng (Chord chọn hợp âm). MIDI: chơi nốt từ keyboard. Sidechain: dùng track synth gửi vào ngõ sidechain. Noise: giọng thì thầm. Sibilance giữ phụ âm s, x cho rõ lời. |
 | Formant Shift | Formant âm: giọng dày, tối; dương: giọng mỏng. Pitch đổi cao độ, giữ formant. |
 | Throw Delay | Auto: delay chỉ nghe khi ngừng hát (vang từ cuối câu). Throw: bật bằng automation đúng chữ cần ném. |
 | Rhythm Duck | Tempo: nén theo phách của DAW. Sidechain: bật sidechain trong DAW, đưa kick vào. |
 | Glue Comp | Ext SC dùng tín hiệu sidechain thay tín hiệu track. |
-| Unmask | Đặt trên beat/bus. Cần một TT Mix khác ở vai trò Vocal trong cùng project. Beat tự giảm đúng dải vocal đang dùng. |
+| Unmask | Đặt trên beat/bus. Cần một Bếp Anh Trung khác ở vai trò Vocal trong cùng project. Beat tự giảm đúng dải vocal đang dùng. |
 | Reference Match | Bấm "Nạp bài tham chiếu" (WAV, AIFF, FLAC, MP3). Đường trắng là bài tham chiếu, xanh là track, cột cam là EQ đang áp. Amount quyết định mức áp. |
 | De-noise | Tự học nền ồn, không cần bấm học. Reduction là mức giảm tối đa. |
 | Dither | Đặt cuối chuỗi master khi xuất file 16 bit. |
-| Mix Overview | Nút OVERVIEW: xem loudness, peak mọi TT Mix trong project. Tên track lấy từ DAW (nếu DAW hỗ trợ). |
+| Mix Overview | Nút OVERVIEW: xem loudness, peak mọi Bếp Anh Trung trong project. Tên track lấy từ DAW (nếu DAW hỗ trợ). |

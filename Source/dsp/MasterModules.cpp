@@ -557,7 +557,7 @@ ModuleInfo makeImagerInfo()
 
 ModuleInfo makeUnmaskInfo()
 {
-    return { "unmask", "Unmask", "Unmask", "N\xe1\xba\xa1p beat/bus: t\xe1\xbb\xb1 nh\xc6\xb0\xe1\xbb\x9dng ch\xe1\xbb\x97 cho vocal. C\xe1\xba\xa7n m\xe1\xbb\x99t TT Mix kh\xc3\xa1" "c \xe1\xbb\x9f vai tr\xc3\xb2 Vocal trong c\xc3\xb9ng project", Category::Master, "unmask_on", true,
+    return { "unmask", "Unmask", "Unmask", "N\xe1\xba\xa1p beat/bus: t\xe1\xbb\xb1 nh\xc6\xb0\xe1\xbb\x9dng ch\xe1\xbb\x97 cho vocal. C\xe1\xba\xa7n m\xe1\xbb\x99t B\xe1\xba\xbfp Anh Trung kh\xc3\xa1" "c \xe1\xbb\x9f vai tr\xc3\xb2 Vocal trong c\xc3\xb9ng project", Category::Master, "unmask_on", true,
              {
                  P::pct ("unmask_amount", "Unmask Amount", "Amount", 0.0f, 100.0f, 50.0f),
                  P::pct ("unmask_sensitivity", "Unmask Sensitivity", "Sensitivity", 0.0f, 100.0f, 50.0f),

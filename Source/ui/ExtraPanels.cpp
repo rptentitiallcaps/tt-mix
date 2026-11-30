@@ -15,7 +15,7 @@ const char* bandNames[10] = { "31", "63", "125", "250", "500", "1K", "2K", "4K",
 // ---- RefMatchPanel ------------------------------------------------------------------
 
 RefMatchPanel::RefMatchPanel (TTMixProcessor& p, int index)
-    : GenericPanel (p, index), juce::Thread ("TT Mix reference analysis")
+    : GenericPanel (p, index), juce::Thread ("Bep Anh Trung reference analysis")
 {
     loadButton.setButtonText (utf8 ("N\xe1\xba\xa1p b\xc3\xa0i tham chi\xe1\xba\xbfu..."));
     loadButton.onClick = [this] { chooseFile(); };
@@ -29,6 +29,7 @@ RefMatchPanel::RefMatchPanel (TTMixProcessor& p, int index)
     nameLabel.setColour (juce::Label::textColourId, colours::text);
     for (auto* c : std::initializer_list<juce::Component*> { &loadButton, &clearButton, &nameLabel })
         addAndMakeVisible (c);
+    applyInk (*this, style.ink);
     updateNameLabel();
 }
 
@@ -154,7 +155,7 @@ void RefMatchPanel::paint (juce::Graphics& g)
 
     using namespace juce;
     auto area = graphArea.toFloat();
-    drawHudPanel (g, area, false, 8.0f);
+    drawGlass (g, area);
     area = area.reduced (34.0f, 14.0f);
     const float colW = area.getWidth() / 10.0f;
 

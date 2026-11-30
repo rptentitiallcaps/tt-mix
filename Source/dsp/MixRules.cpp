@@ -14,7 +14,7 @@ const std::map<std::string, int>& ranks()
         // Repair: clean before anything makes the noise louder.
         { "denoise", 0 }, { "gate", 1 }, { "breath", 2 },
         // Pitch: correct on the dry voice, then build voices from it.
-        { "tune", 10 }, { "formant", 11 }, { "harmony", 12 },
+        { "tune", 10 }, { "formant", 11 }, { "harmony", 12 }, { "vocoder", 13 },
         // Corrective EQ.
         { "eq", 20 }, { "trackeq", 21 }, { "unmask", 22 },
         // Dynamics.
@@ -127,7 +127,7 @@ std::vector<ChainWarning> checkChain (const std::vector<std::string>& keys)
     const int tune = indexOf (keys, "tune");
     if (tune >= 0)
     {
-        const int first = firstOf (keys, { "harmony", "doubler", "delay", "throw", "reverb" });
+        const int first = firstOf (keys, { "harmony", "vocoder", "doubler", "delay", "throw", "reverb" });
         if (first >= 0 && first < tune)
             out.push_back ({ "tune", "N\xc3\xaan \xc4\x91\xe1\xbb\xa9ng tr\xc6\xb0\xe1\xbb\x9b" "c Harmony v\xc3\xa0 hi\xe1\xbb\x87u \xe1\xbb\xa9ng kh\xc3\xb4ng gian \xc4\x91\xe1\xbb\x83 b\xe1\xba\xaft cao \xc4\x91\xe1\xbb\x99 chu\xe1\xba\xa9n." });
     }

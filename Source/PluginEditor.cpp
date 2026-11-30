@@ -73,7 +73,7 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
     addChildComponent (overview);
 
     overviewButton.setClickingTogglesState (true);
-    overviewButton.setTooltip (utf8 ("T\xe1\xbb\x95ng quan m\xe1\xbb\x8di k\xc3\xaanh TT Mix trong project"));
+    overviewButton.setTooltip (utf8 ("T\xe1\xbb\x95ng quan m\xe1\xbb\x8di k\xc3\xaanh B\xe1\xba\xbfp Anh Trung trong project"));
     overviewButton.onClick = [this] { showOverview (overviewButton.getToggleState()); };
     addAndMakeVisible (overviewButton);
 
@@ -223,7 +223,7 @@ void TTMixEditor::showSavePresetDialog()
         if (safeThis->processor.getPresetManager().saveUserPreset (name))
             safeThis->refreshPresetList();
         else
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "TT Mix",
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, utf8 ("B\xe1\xba\xbfp Anh Trung"),
                                                     juce::String::fromUTF8 ("Kh\xc3\xb4ng l\xc6\xb0u \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c preset."));
     }), true);
 }
@@ -330,11 +330,11 @@ void TTMixEditor::paint (juce::Graphics& g)
     g.fillEllipse (juce::Rectangle<float> (6.0f, 6.0f).withCentre (ringC));
 
     g.setColour (colours::text);
-    g.setFont (hudFont (19.0f, true));
-    g.drawText ("TT MIX", logo.withTrimmedLeft (34.0f).withTrimmedBottom (12.0f), juce::Justification::bottomLeft);
+    g.setFont (hudFont (14.0f, true));
+    g.drawText (utf8 ("B\xe1\xba\xbeP ANH TRUNG"), logo.withTrimmedLeft (34.0f).withTrimmedBottom (12.0f), juce::Justification::bottomLeft);
     g.setColour (colours::textDim);
     g.setFont (hudFont (9.5f));
-    g.drawText ("// MIX CORE 0.1", logo.withTrimmedLeft (35.0f).withTrimmedTop (21.0f), juce::Justification::topLeft);
+    g.drawText ("// MIX CORE 0.2", logo.withTrimmedLeft (35.0f).withTrimmedTop (21.0f), juce::Justification::topLeft);
 
     auto side = area.removeFromRight (sidebarWidth);
     drawHudPanel (g, side.reduced (6, 8).toFloat(), false, 12.0f);
@@ -348,11 +348,11 @@ void TTMixEditor::resized()
     auto area = getLocalBounds();
 
     auto header = area.removeFromTop (headerHeight).reduced (10, 10);
-    title.setBounds (header.removeFromLeft (136));
+    title.setBounds (header.removeFromLeft (160));
     roleBox.setBounds (header.removeFromLeft (108));
     header.removeFromLeft (16);
     prevPreset.setBounds (header.removeFromLeft (28));
-    presetBox.setBounds (header.removeFromLeft (170).reduced (4, 0));
+    presetBox.setBounds (header.removeFromLeft (150).reduced (4, 0));
     nextPreset.setBounds (header.removeFromLeft (28));
     header.removeFromLeft (6);
     savePreset.setBounds (header.removeFromLeft (56));

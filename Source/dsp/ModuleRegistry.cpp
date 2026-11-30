@@ -39,6 +39,7 @@ const std::vector<ModuleInfo>& moduleRegistry()
         m.push_back (makeDitherInfo());
         m.push_back (makeRefMatchInfo());
         m.push_back (makeDeNoiseInfo());
+        m.push_back (makeVocoderInfo());
         return m;
     }();
     return modules;

@@ -930,8 +930,63 @@ void testMixRules()
            "Rules: input light judges -12 good, -40 low, 0 clipping", 0);
 }
 
-int main()
+void testVocoder()
 {
+    {
+        Harness h ("vocoder");
+        h.set ("vocoder_mix", 100.0f);
+        h.set ("vocoder_sibilance", 0.0f);
+        auto s = saw (2, 48000 * 2, 48000.0, 220.0, 0.3);
+        for (size_t i = 48000; i < s[0].size(); ++i)
+            s[0][i] = s[1][i] = 0.0f; // voice stops after 1 s
+        const double inDb = rmsDb (s[0], 24000, 48000);
+        h.run (s);
+        const double hz = detectHz (s[0], 24000);
+        const double outDb = rmsDb (s[0], 24000, 48000);
+        check (std::abs (hz - 220.0) < 4.0, "Vocoder: pitch carrier follows a 220 Hz voice", hz);
+        check (std::abs (outDb - inDb) < 10.0, "Vocoder: output level within 10 dB of the voice", outDb - inDb);
+        check (rmsDb (s[0], 72000, 96000) < -50.0, "Vocoder: silent when the voice stops", rmsDb (s[0], 72000, 96000));
+    }
+    for (float bandsChoice : { 0.0f, 3.0f })
+    {
+        Harness h ("vocoder");
+        h.set ("vocoder_bands", bandsChoice);
+        h.set ("vocoder_mix", 100.0f);
+        h.set ("vocoder_sibilance", 0.0f);
+        auto s = saw (2, 48000, 48000.0, 220.0, 0.3);
+        const double inDb = rmsDb (s[0], 24000, 48000);
+        h.run (s);
+        const double d = rmsDb (s[0], 24000, 48000) - inDb;
+        check (std::abs (d) < 3.0, bandsChoice < 1.0f ? "Vocoder: 8 bands keep the level" : "Vocoder: 32 bands keep the level", d);
+    }
+    {
+        Harness h ("vocoder");
+        std::array<bool, 128> notes {};
+        notes[60] = true;
+        h.ctx.heldNotes = &notes;
+        h.set ("vocoder_carrier", 1.0f);
+        h.set ("vocoder_mix", 100.0f);
+        h.set ("vocoder_sibilance", 0.0f);
+        auto s = saw (2, 48000 * 2, 48000.0, 150.0, 0.3);
+        h.run (s);
+        const double hz = detectHz (s[0], 48000);
+        check (std::abs (hz - 261.63) < 4.0, "Vocoder: MIDI carrier plays the held C4", hz);
+    }
+}
+
+int main (int argc, char** argv)
+{
+    if (argc > 1 && std::strcmp (argv[1], "--dump") == 0)
+    {
+        for (const auto& m : ttmix::dsp::moduleRegistry())
+        {
+            std::printf ("%s:", m.key);
+            for (const auto& p : m.params)
+                std::printf (" %s[%g..%g=%g]%s%s", p.id, (double) p.min, (double) p.max, (double) p.def, p.choices != nullptr ? "{" : "", p.choices != nullptr ? (std::string (p.choices) + "}").c_str() : "");
+            std::printf ("\n");
+        }
+        return 0;
+    }
     testEqFlatIsTransparent();
     testCompressor();
     testLimiter();
@@ -966,6 +1021,7 @@ int main()
     testDeNoise();
     testRefMatch();
     testMixRules();
+    testVocoder();
 
     std::printf (failures == 0 ? "All DSP tests passed\n" : "%d DSP test(s) failed\n", failures);
     return failures == 0 ? 0 : 1;

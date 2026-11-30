@@ -1,4 +1,4 @@
-# TT Mix
+# Bếp Anh Trung
 
 Plug-in mixing all-in-one (VST3, Windows) của tai thủng studio. Mỗi instance chọn một vai trò (Vocal, Nhạc cụ, Bus, Master) và chạy một chuỗi module: thêm, gỡ, kéo thả thứ tự, bật tắt từng module.
 
@@ -12,7 +12,7 @@ AI Assistant (giai đoạn 6) và TT Sampler làm sau.
 | --- | --- |
 | Cơ bản | EQ 8 band, Compressor, Limiter look-ahead |
 | Vocal | Gate, De-esser, Breath Control, Doubler, De-noise |
-| Cao độ | Pitch Correction (Natural, Hard, Ornament giữ luyến láy; ngũ cung; nốt MIDI), Formant Shift, Harmony 8 giọng (mặc định 4), Tracking EQ |
+| Cao độ | Pitch Correction (Natural, Hard, Ornament giữ luyến láy; ngũ cung; nốt MIDI), Formant Shift, Harmony 8 giọng (mặc định 4), Vocoder, Tracking EQ |
 | Màu tiếng | Saturation (Tape, Tube, Hard, Fuzz), Amp Sim, Telephone / lo-fi |
 | Không gian | Delay (theo nhịp, ping-pong, duck), Reverb |
 | FX sáng tạo | Throw Delay, Rhythm Duck (theo nhịp hoặc sidechain), Rhythm Filter |
@@ -24,7 +24,7 @@ Hướng dẫn dùng từng module: [docs/HUONG-DAN.md](docs/HUONG-DAN.md).
 
 ## Tải và cài
 
-Mỗi lần đẩy code, GitHub Actions build bản Windows. Vào tab **Actions**, mở lần chạy mới nhất, tải `TTMix-Windows`. Hướng dẫn cài: [docs/CAI-DAT.md](docs/CAI-DAT.md).
+Mỗi lần đẩy code, GitHub Actions build bản Windows. Vào tab **Actions**, mở lần chạy mới nhất, tải `BepAnhTrung-Windows`. Hướng dẫn cài: [docs/CAI-DAT.md](docs/CAI-DAT.md).
 
 ## Build từ mã nguồn
 

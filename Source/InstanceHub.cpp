@@ -23,7 +23,7 @@ InstanceHub::Slot* InstanceHub::acquire()
             for (auto& b : s.bands)
                 b.store (-100.0f);
             s.serial = nextSerial++;
-            names[i] = "TT Mix " + juce::String (s.serial.load());
+            names[i] = juce::String::fromUTF8 ("K\xc3\xaanh ") + juce::String (s.serial.load());
             s.used = true;
             return &s;
         }

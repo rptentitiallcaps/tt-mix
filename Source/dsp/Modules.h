@@ -35,6 +35,7 @@ ModuleInfo makeMsEqInfo();
 ModuleInfo makeDitherInfo();
 ModuleInfo makeRefMatchInfo();
 ModuleInfo makeDeNoiseInfo();
+ModuleInfo makeVocoderInfo();
 
 // Long-term level (dB) of a reference song in the 10 octave bands Reference Match uses.
 // Feed it the song in chunks (any length), then read result().
