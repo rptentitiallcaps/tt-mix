@@ -1,0 +1,102 @@
+#pragma once
+
+// Voice engine of Bep Anh Trung 2. Real-time rules: everything is allocated in prepare();
+// noteOn/noteOff/render never allocate, lock or touch the disk.
+//
+// Threads:
+//  - audio thread: setSnapshot, noteOn, noteOff, render
+//  - disk thread:  serviceStreams (fills the voices' ring buffers from the files)
+//  - UI thread:    padLevel, activeVoices (read-only atomics)
+
+#include "Kit.h"
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <vector>
+
+namespace ttmix::sampler
+{
+class SamplerEngine
+{
+public:
+    static constexpr int maxVoices = 64;
+    static constexpr int ringFrames = 1 << 16; // per voice and channel, streamed part of a sample
+
+    void prepare (double sampleRate);
+    void reset() noexcept;
+
+    // Kit to play from now on. Must stay alive until the engine is given another one.
+    void setSnapshot (const KitSnapshot* kit) noexcept { snapshot = kit; }
+    const KitSnapshot* getSnapshot() const noexcept { return snapshot; }
+
+    void noteOn (int slot, float velocity) noexcept;   // slot = pad index or previewSlot
+    void noteOff (int slot) noexcept;
+    void allNotesOff() noexcept;                        // releases everything quickly
+
+    // Adds into outs[2 * o] (left) and outs[2 * o + 1] (right) for o < numPairs.
+    // A pad routed to an output that is missing plays on output 0.
+    void render (float* const* outs, int numPairs, int numSamples) noexcept;
+
+    // Disk thread: one pass over the streaming voices. Returns true when it read something.
+    bool serviceStreams() noexcept;
+    // Sample the disk thread is reading right now (the GC must not free it).
+    const SampleData* sampleInUseByDisk() const noexcept { return diskBusy.load(); }
+
+    int activeVoices() const noexcept { return voicesActive.load (std::memory_order_relaxed); }
+    float padLevel (int slot) const noexcept { return levels[(size_t) slot].load (std::memory_order_relaxed); }
+    int underruns() const noexcept { return underrunCount.load (std::memory_order_relaxed); }
+
+private:
+    enum class Stage : uint8_t { Off, Attack, Decay, Sustain, Release, Kill };
+
+    struct Voice
+    {
+        Stage stage = Stage::Off;
+        int slot = -1;
+        SampleData* sample = nullptr;
+        double pos = 0.0, inc = 1.0;
+        int64_t startFrame = 0, endFrame = 0, streamFrom = 0;
+        float velocity = 1.0f, env = 0.0f;
+        float gainL = 0.0f, gainR = 0.0f;   // smoothed per sample
+        float cutoff = 20000.0f;            // smoothed per block
+        float ic1[2] {}, ic2[2] {};         // SVF state
+        uint32_t age = 0;
+        int pendingSlot = -1;               // note waiting for this voice to finish its fade
+        float pendingVelocity = 0.0f;
+        bool released = false;
+        bool gainSet = false;               // gains jump to target on the first block (keeps the attack)
+    };
+
+    // Shared between the audio thread and the disk thread, one per voice.
+    struct StreamSlot
+    {
+        std::atomic<SampleData*> sample { nullptr };
+        std::atomic<uint64_t> state { 0 };     // generation (24 bits) << 40 | frames filled up to
+        std::atomic<int64_t> readPos { 0 };    // frames before this are no longer needed
+        std::vector<float> ring[2];
+    };
+
+    static constexpr int stateShift = 40;
+    static constexpr uint64_t filledMask = (uint64_t (1) << stateShift) - 1;
+
+    void startVoice (int index, int slot, float velocity) noexcept;
+    void stopVoice (Voice&, int index) noexcept;
+    void killVoice (Voice&) noexcept;
+    int findVoice() noexcept;
+    float frameAt (const Voice&, int index, int64_t frame, int ch, int64_t filled) const noexcept;
+
+    double sampleRate = 44100.0;
+    const KitSnapshot* snapshot = nullptr;
+    std::array<Voice, maxVoices> voices {};
+    std::array<StreamSlot, maxVoices> streams {};
+    std::array<std::atomic<float>, numSlots> levels {};
+    std::atomic<SampleData*> diskBusy { nullptr };
+    std::atomic<int> voicesActive { 0 };
+    std::atomic<int> underrunCount { 0 };
+    std::vector<float> diskScratch[2];
+    uint32_t ageCounter = 0;
+    float killStep = 0.01f;
+    float gainCoef = 0.01f;
+};
+} // namespace ttmix::sampler

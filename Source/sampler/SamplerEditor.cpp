@@ -1,4 +1,5 @@
 #include "SamplerEditor.h"
+#include "SampleLoader.h"
 
 namespace ttmix::sampler
 {
@@ -7,95 +8,1011 @@ using juce::String;
 
 namespace
 {
-    String utf8 (const char* s) { return String::fromUTF8 (s); }
+    String noteName (int note) { return juce::MidiMessage::getMidiNoteName (note, true, true, 3); }
 
-    // Pad colours follow the device families of Bep Anh Trung (drums grey, 808 gold...).
-    juce::Colour padColour (int padIndex)
+    ui::Family familyForTag (Tag t)
     {
-        static const juce::uint32 cols[] = { 0xff969fa8, 0xffe8ba46, 0xff969fa8, 0xff969fa8 };
-        return juce::Colour (cols[padIndex % 4]);
+        switch (t)
+        {
+            case Tag::Kick: case Tag::Snare: case Tag::Clap: case Tag::Hat: case Tag::OpenHat:
+            case Tag::Perc: case Tag::Cymbal: return ui::Family::Dynamics;
+            case Tag::Bass808: case Tag::Bass: return ui::Family::Rhythm;
+            case Tag::Keys: case Tag::Folk: return ui::Family::Pitch;
+            case Tag::Vox: return ui::Family::Space;
+            case Tag::Fx: return ui::Family::Tone;
+            case Tag::Other: case Tag::NumTags: return ui::Family::Master;
+        }
+        return ui::Family::Master;
+    }
+
+    juce::Colour tagColour (Tag t)
+    {
+        switch (familyForTag (t))
+        {
+            case ui::Family::Dynamics: return juce::Colour (0xff969fa8);
+            case ui::Family::Rhythm: return juce::Colour (0xffe8ba46);
+            case ui::Family::Pitch: return juce::Colour (0xffa08cff);
+            case ui::Family::Space: return juce::Colour (0xff46c8c8);
+            case ui::Family::Tone: return juce::Colour (0xfff05a64);
+            case ui::Family::Master: return juce::Colour (0xff6d7880);
+        }
+        return juce::Colour (0xff6d7880);
+    }
+
+    // Chips of the library filter: tags shown, in order. -1 = all, numTags = loops.
+    struct Chip { const char* name; int filter; };
+    const Chip chips[] = {
+        { "T\xe1\xba\xa4T C\xe1\xba\xa2", -1 }, { "KICK", (int) Tag::Kick }, { "808", (int) Tag::Bass808 }, { "SNARE", (int) Tag::Snare },
+        { "CLAP", (int) Tag::Clap }, { "HAT", (int) Tag::Hat }, { "PERC", (int) Tag::Perc }, { "VOX", (int) Tag::Vox },
+        { "FX", (int) Tag::Fx }, { "BASS", (int) Tag::Bass }, { "KEYS", (int) Tag::Keys }, { "LOOP", numTags },
+        { "D\xc3\x82N GIAN", (int) Tag::Folk },
+    };
+
+    bool matchesFilter (const PackLibrary::Entry& e, int filter)
+    {
+        if (filter < 0)
+            return true;
+        if (filter == numTags)
+            return e.loop;
+        if (filter == (int) Tag::Hat)
+            return e.tag == Tag::Hat || e.tag == Tag::OpenHat;
+        if (filter == (int) Tag::Perc)
+            return e.tag == Tag::Perc || e.tag == Tag::Cymbal;
+        return (int) e.tag == filter;
+    }
+
+    // Length knob of the closed lid: below the top it shortens the sound (decay, no sustain);
+    // at the top the sample plays its full length.
+    double lengthOf (const PadSettings& p)
+    {
+        if (p.sustain >= 0.999f)
+            return 1.0;
+        return juce::jlimit (0.0, 0.99, std::log (p.decayMs / 20.0) / std::log (250.0) * 0.99);
+    }
+
+    void setLength (PadSettings& p, double v)
+    {
+        if (v >= 0.995)
+        {
+            p.sustain = 1.0f;
+            p.decayMs = 2000.0f;
+            return;
+        }
+        p.sustain = 0.0f;
+        p.decayMs = (float) (20.0 * std::pow (250.0, v / 0.99));
     }
 }
 
-PadButton::PadButton (juce::MidiKeyboardState& k, int index, int n) : keyboard (k), padIndex (index), note (n) {}
+// ---- PadKnob ----------------------------------------------------------------------------
 
-void PadButton::refresh()
+PadKnob::PadKnob (const String& text, double lo, double hi, double mid, double step, const String& suffix, Getter g, Setter s)
+    : get (std::move (g)), set (std::move (s))
 {
-    const bool on = keyboard.isNoteOnForChannels (0xffff, note);
-    if (on != lit)
+    slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 80, 18);
+    slider.setRange (lo, hi, step);
+    if (mid > lo && mid < hi)
+        slider.setSkewFactorFromMidPoint (mid);
+    slider.setTextValueSuffix (suffix);
+    slider.onValueChange = [this] {
+        if (! updating && onEdit)
+        {
+            const double v = slider.getValue();
+            onEdit ([this, v] (PadSettings& p, double) { set (p, v); });
+        }
+    };
+    addAndMakeVisible (slider);
+
+    caption.setText (text, juce::dontSendNotification);
+    caption.setJustificationType (juce::Justification::centred);
+    caption.setFont (hudFont (11.5f, true));
+    addAndMakeVisible (caption);
+}
+
+void PadKnob::refresh (const PadSettings& p)
+{
+    if (slider.isMouseButtonDown())
+        return;
+    const juce::ScopedValueSetter<bool> svs (updating, true);
+    slider.setValue (get (p), juce::dontSendNotification);
+}
+
+void PadKnob::resized()
+{
+    auto r = getLocalBounds();
+    caption.setBounds (r.removeFromTop (18));
+    slider.setBounds (r);
+}
+
+// ---- PadButton --------------------------------------------------------------------------
+
+PadButton::PadButton (SamplerEditor& e) : editor (e) {}
+
+void PadButton::setLevel (float l)
+{
+    const bool lit = l > 0.01f;
+    if (lit != (level > 0.01f) || std::abs (l - level) > 0.05f)
     {
-        lit = on;
+        level = l;
         repaint();
     }
 }
 
 void PadButton::paint (juce::Graphics& g)
 {
-    auto r = getLocalBounds().toFloat().reduced (2.0f);
-    g.setColour (lit ? juce::Colour (0xff163240) : juce::Colour (0xff10161c));
-    g.fillRoundedRectangle (r, 6.0f);
-    g.setColour (lit ? colours::accent : juce::Colour (0xff283741));
-    g.drawRoundedRectangle (r, 6.0f, lit ? 2.0f : 1.0f);
+    auto& kit = editor.proc.kit;
+    auto r = getLocalBounds().toFloat().reduced (3.0f);
+    const bool selected = editor.getSelectedPad() == pad;
+    const bool lit = level > 0.01f || held;
 
-    g.setColour (padColour (padIndex));
+    g.setColour (lit ? juce::Colour (0xff163240) : (selected ? juce::Colour (0xff142530) : juce::Colour (0xff10161c)));
+    g.fillRoundedRectangle (r, 6.0f);
+    if (lit)
+    {
+        g.setColour (colours::accent.withAlpha (juce::jlimit (0.15f, 0.5f, level)));
+        g.fillRoundedRectangle (r, 6.0f);
+    }
+    g.setColour (hover ? colours::warn : (selected ? colours::accent : juce::Colour (0xff283741)));
+    g.drawRoundedRectangle (r, 6.0f, selected || hover ? 2.0f : 1.0f);
+
+    const bool hasSample = kit.getPath (pad).isNotEmpty();
+    g.setColour (hasSample ? tagColour (kit.getTag (pad)) : juce::Colour (0xff1e2a33));
     g.fillRoundedRectangle (r.reduced (8.0f).withHeight (5.0f), 2.0f);
+
+    auto text = r.reduced (9.0f).withTrimmedTop (12.0f);
+    g.setFont (hudFont (11.5f, true));
+    if (kit.isMissing (pad))
+        g.setColour (colours::hot);
+    else
+        g.setColour (hasSample ? colours::text : colours::textDim);
+    const String name = hasSample ? kit.getName (pad) : "PAD " + String (pad % padsPerBank + 1);
+    g.drawFittedText (name, text.removeFromTop (30.0f).toNearestInt(), juce::Justification::topLeft, 2, 0.8f);
+
+    g.setFont (hudFont (10.0f));
+    g.setColour (colours::textDim);
+    g.drawText (noteName (defaultNoteForPad (pad)), text.removeFromBottom (14.0f), juce::Justification::bottomLeft);
+    if (kit.isLoading (pad))
+    {
+        g.setColour (colours::accent);
+        g.fillEllipse (r.getRight() - 14.0f, r.getBottom() - 14.0f, 6.0f, 6.0f);
+    }
+}
+
+void PadButton::mouseDown (const juce::MouseEvent& e)
+{
+    editor.selectPad (pad);
+    if (e.mods.isPopupMenu())
+    {
+        juce::PopupMenu m;
+        m.addItem (1, juce::String::fromUTF8 ("Xo\xc3\xa1 pad"), editor.proc.kit.getPath (pad).isNotEmpty());
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [this] (int r) {
+            if (r == 1)
+                editor.proc.kit.clearPad (pad);
+        });
+        return;
+    }
+    held = true;
+    editor.playPad (pad, true);
+    repaint();
+}
+
+void PadButton::mouseUp (const juce::MouseEvent&)
+{
+    if (held)
+        editor.playPad (pad, false);
+    held = false;
+    repaint();
+}
+
+bool PadButton::isInterestedInDragSource (const SourceDetails& d)
+{
+    return d.description.toString().startsWith ("file:");
+}
+
+void PadButton::itemDropped (const SourceDetails& d)
+{
+    hover = false;
+    juce::StringArray paths;
+    paths.addLines (d.description.toString().fromFirstOccurrenceOf ("file:", false, false));
+    editor.assignFiles (pad, paths);
+}
+
+bool PadButton::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (auto& f : files)
+        if (isAudioFile (juce::File (f)))
+            return true;
+    return false;
+}
+
+void PadButton::filesDropped (const juce::StringArray& files, int, int)
+{
+    hover = false;
+    juce::StringArray audio;
+    for (auto& f : files)
+        if (isAudioFile (juce::File (f)))
+            audio.add (f);
+    editor.assignFiles (pad, audio);
+}
+
+// ---- WaveView ---------------------------------------------------------------------------
+
+WaveView::WaveView (SamplerEditor& e) : editor (e) {}
+
+juce::Rectangle<float> WaveView::plotArea() const
+{
+    return getLocalBounds().toFloat().reduced (12.0f).withTrimmedTop (26.0f);
+}
+
+void WaveView::paint (juce::Graphics& g)
+{
+    auto& kit = editor.proc.kit;
+    const int pad = editor.getSelectedPad();
+    auto bounds = getLocalBounds().toFloat();
+    drawHudPanel (g, bounds, false, 8.0f);
+
+    const auto* sample = kit.getSample (pad);
+    g.setFont (hudFont (10.5f));
+    g.setColour (colours::textDim);
+    g.drawText ("// SAMPLE", bounds.reduced (12.0f, 8.0f).removeFromTop (16.0f), juce::Justification::centredLeft);
+
+    auto plot = plotArea();
+    drawGlass (g, plot);
+    if (sample == nullptr)
+        return;
 
     g.setFont (hudFont (13.0f, true));
     g.setColour (colours::text);
-    g.drawText ("PAD " + String (padIndex + 1), r.reduced (10.0f).withTrimmedTop (12.0f).withHeight (18.0f),
-                juce::Justification::centredLeft);
-    g.setFont (hudFont (11.0f));
+    auto head = bounds.reduced (12.0f, 6.0f).removeFromTop (18.0f).withTrimmedLeft (80.0f);
+    g.drawText (kit.getName (pad), head, juce::Justification::centredLeft);
+    g.setFont (hudFont (10.5f));
     g.setColour (colours::textDim);
-    g.drawText (String (note), r.reduced (10.0f).removeFromBottom (16.0f), juce::Justification::centredLeft);
+    g.drawText (String (sample->seconds(), 2) + " s", head, juce::Justification::centredRight);
+
+    // Waveform from the min/max overview.
+    const auto& pk = sample->peaks;
+    const int n = (int) pk.size() / 2;
+    const auto inner = plot.reduced (6.0f);
+    const float mid = inner.getCentreY(), half = inner.getHeight() * 0.5f;
+    g.setColour (colours::accent.withAlpha (0.85f));
+    for (int x = 0; x < (int) inner.getWidth(); ++x)
+    {
+        const int a = (int) ((float) x / inner.getWidth() * (float) n);
+        const int b = juce::jmax (a + 1, (int) ((float) (x + 1) / inner.getWidth() * (float) n));
+        float lo = 0.0f, hi = 0.0f;
+        for (int i = a; i < b && i < n; ++i)
+        {
+            lo = juce::jmin (lo, pk[(size_t) i * 2]);
+            hi = juce::jmax (hi, pk[(size_t) i * 2 + 1]);
+        }
+        g.drawVerticalLine ((int) inner.getX() + x, mid - hi * half, mid - lo * half + 1.0f);
+    }
+
+    // Start / end markers, the parts cut off dimmed.
+    const auto& p = kit.getPad (pad);
+    const float sx = inner.getX() + p.start * inner.getWidth();
+    const float ex = inner.getX() + p.end * inner.getWidth();
+    g.setColour (juce::Colours::black.withAlpha (0.55f));
+    g.fillRect (juce::Rectangle<float> (inner.getX(), inner.getY(), sx - inner.getX(), inner.getHeight()));
+    g.fillRect (juce::Rectangle<float> (ex, inner.getY(), inner.getRight() - ex, inner.getHeight()));
+    g.setColour (juce::Colour (0xff78ffaa));
+    g.drawLine (sx, plot.getY(), sx, plot.getBottom(), 2.0f);
+    g.setColour (colours::hot);
+    g.drawLine (ex, plot.getY(), ex, plot.getBottom(), 2.0f);
+    g.setFont (hudFont (10.0f, true));
+    g.setColour (juce::Colour (0xff78ffaa));
+    g.drawText ("S", juce::Rectangle<float> (sx + 3.0f, plot.getY() + 2.0f, 12.0f, 12.0f), juce::Justification::centredLeft);
+    g.setColour (colours::hot);
+    g.drawText ("E", juce::Rectangle<float> (ex + 3.0f, plot.getY() + 2.0f, 12.0f, 12.0f), juce::Justification::centredLeft);
 }
 
-void PadButton::mouseDown (const juce::MouseEvent&) { keyboard.noteOn (1, note, 0.85f); }
-void PadButton::mouseUp (const juce::MouseEvent&) { keyboard.noteOff (1, note, 0.0f); }
+void WaveView::mouseDown (const juce::MouseEvent& e)
+{
+    const int pad = editor.getSelectedPad();
+    if (editor.proc.kit.getSample (pad) == nullptr)
+        return;
+    const auto inner = plotArea().reduced (6.0f);
+    const auto& p = editor.proc.kit.getPad (pad);
+    const float t = (e.position.x - inner.getX()) / inner.getWidth();
+    dragging = std::abs (t - p.start) <= std::abs (t - p.end) ? 1 : 2;
+    mouseDrag (e);
+}
 
-SamplerEditor::SamplerEditor (SamplerProcessor& p) : AudioProcessorEditor (p), processor (p)
+void WaveView::mouseDrag (const juce::MouseEvent& e)
+{
+    if (dragging == 0)
+        return;
+    const int pad = editor.getSelectedPad();
+    const auto inner = plotArea().reduced (6.0f);
+    const float t = juce::jlimit (0.0f, 1.0f, (e.position.x - inner.getX()) / inner.getWidth());
+    auto p = editor.proc.kit.getPad (pad);
+    if (dragging == 1)
+        p.start = juce::jmin (t, p.end - 0.001f);
+    else
+        p.end = juce::jmax (t, p.start + 0.001f);
+    p.start = juce::jlimit (0.0f, 1.0f, p.start);
+    p.end = juce::jlimit (0.0f, 1.0f, p.end);
+    editor.proc.kit.setPad (pad, p);
+    repaint();
+}
+
+// ---- FolderList -------------------------------------------------------------------------
+
+void FolderList::paint (juce::Graphics& g)
+{
+    const auto folders = editor.proc.library.getFolders();
+    g.setFont (hudFont (11.0f));
+    for (int i = 0; i < folders.size(); ++i)
+    {
+        auto row = juce::Rectangle<int> (0, i * rowHeight, getWidth(), rowHeight);
+        g.setColour (colours::text);
+        g.drawText (folders[i].getFullPathName(), row.reduced (4, 0), juce::Justification::centredLeft, true);
+    }
+}
+
+void FolderList::mouseDown (const juce::MouseEvent& e)
+{
+    const int i = e.y / rowHeight;
+    const auto folders = editor.proc.library.getFolders();
+    if (! juce::isPositiveAndBelow (i, folders.size()))
+        return;
+    juce::PopupMenu m;
+    m.addItem (1, juce::String::fromUTF8 ("Qu\xc3\xa9t l\xe1\xba\xa1i"));
+    m.addItem (2, juce::String::fromUTF8 ("B\xe1\xbb\x8f folder n\xc3\xa0y"));
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [this, i] (int r) {
+        if (r == 1)
+            editor.proc.library.rescan();
+        else if (r == 2)
+            editor.proc.library.removeFolder (i);
+        repaint();
+    });
+}
+
+// ---- CookOverlay ------------------------------------------------------------------------
+
+CookOverlay::CookOverlay (SamplerEditor& e) : editor (e)
+{
+    shuffle.setButtonText (juce::String::fromUTF8 ("X\xc3\x81O"));
+    cook.setButtonText (juce::String::fromUTF8 ("N\xe1\xba\xa4U"));
+    close.setButtonText ("X");
+    addFolder.setButtonText (juce::String::fromUTF8 ("+ TH\xc3\x8aM FOLDER"));
+    cook.setToggleState (true, juce::dontSendNotification);
+    shuffle.onClick = [this] { reroll(); };
+    close.onClick = [this] { setVisible (false); };
+    addFolder.onClick = [this] { editor.addPackFolder(); };
+    cook.onClick = [this] {
+        const auto& r = recipes()[(size_t) recipe];
+        const int base = editor.getBank() * padsPerBank;
+        for (int i = 0; i < padsPerBank; ++i)
+        {
+            if (picks[(size_t) i].existsAsFile())
+                editor.proc.kit.assign (base + i, picks[(size_t) i], r.tags[(size_t) i], true);
+            else
+                editor.proc.kit.clearPad (base + i);
+        }
+        editor.selectPad (base);
+        setVisible (false);
+    };
+    for (auto* b : { &shuffle, &cook, &close, &addFolder })
+        addAndMakeVisible (b);
+}
+
+juce::Rectangle<int> CookOverlay::panelArea() const
+{
+    return getLocalBounds().withSizeKeepingCentre (juce::jmin (getWidth() - 40, 980), juce::jmin (getHeight() - 40, 640));
+}
+
+juce::Rectangle<int> CookOverlay::cardArea (int i) const
+{
+    const auto p = panelArea().reduced (32);
+    const int w = (p.getWidth() - 4 * 12) / 5;
+    return { p.getX() + i * (w + 12), p.getY() + 70, w, 96 };
+}
+
+juce::Rectangle<int> CookOverlay::folderArea (int i) const
+{
+    const auto p = panelArea().reduced (32);
+    const int w = (p.getWidth() - 2 * 10) / 3;
+    return { p.getX() + (i % 3) * (w + 10), p.getY() + 214 + (i / 3) * 34, w, 28 };
+}
+
+juce::Rectangle<int> CookOverlay::slotArea (int i) const
+{
+    const auto p = panelArea().reduced (32);
+    const int w = (p.getWidth() - 7 * 8) / 8;
+    const int row = i / 8, col = i % 8;
+    return { p.getX() + col * (w + 8), p.getY() + 330 + row * 74, w, 66 };
+}
+
+void CookOverlay::open()
+{
+    folderOn.assign ((size_t) editor.proc.library.getFolders().size(), true);
+    reroll();
+    setVisible (true);
+    toFront (true);
+}
+
+void CookOverlay::libraryChanged()
+{
+    folderOn.resize ((size_t) editor.proc.library.getFolders().size(), true);
+    resized();
+    reroll();
+}
+
+void CookOverlay::reroll()
+{
+    const auto& r = recipes()[(size_t) recipe];
+    std::vector<juce::File> used;
+    for (int i = 0; i < padsPerBank; ++i)
+    {
+        auto pool = editor.entriesFor (r.tags[(size_t) i], &folderOn);
+        // Prefer files not already on another pad of this bank.
+        std::vector<PackLibrary::Entry> fresh;
+        for (auto& e : pool)
+            if (std::find (used.begin(), used.end(), e.file) == used.end() && ! e.loop)
+                fresh.push_back (e);
+        auto& from = fresh.empty() ? pool : fresh;
+        picks[(size_t) i] = from.empty() ? juce::File() : from[(size_t) editor.random.nextInt ((int) from.size())].file;
+        used.push_back (picks[(size_t) i]);
+    }
+    repaint();
+}
+
+void CookOverlay::resized()
+{
+    const auto p = panelArea();
+    close.setBounds (p.getRight() - 44, p.getY() + 14, 30, 26);
+    shuffle.setBounds (p.getRight() - 32 - 300, p.getBottom() - 32 - 44, 140, 44);
+    cook.setBounds (p.getRight() - 32 - 150, p.getBottom() - 32 - 44, 150, 44);
+    const int nFolders = editor.proc.library.getFolders().size();
+    addFolder.setBounds (folderArea (nFolders).withWidth (160));
+}
+
+void CookOverlay::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colours::black.withAlpha (0.75f));
+    const auto p = panelArea();
+    drawHudPanel (g, p.toFloat(), true, 12.0f);
+
+    const auto inner = p.reduced (32);
+    g.setColour (colours::text);
+    g.setFont (hudFont (22.0f, true));
+    g.drawText (juce::String::fromUTF8 ("N\xe1\xba\xa4U NHANH"), inner.getX(), inner.getY(), 400, 30, juce::Justification::centredLeft);
+
+    g.setFont (hudFont (11.0f, true));
+    g.setColour (colours::textDim);
+    g.drawText ("GU", inner.getX(), inner.getY() + 48, 200, 16, juce::Justification::centredLeft);
+    g.drawText ("FOLDER PACK", inner.getX(), inner.getY() + 192, 200, 16, juce::Justification::centredLeft);
+    g.drawText (juce::String::fromUTF8 ("KIT  \xc2\xb7  BANK ") + String::charToString ((juce::juce_wchar) ('A' + editor.getBank())), inner.getX(),
+                inner.getY() + 308, 300, 16, juce::Justification::centredLeft);
+
+    for (int i = 0; i < (int) recipes().size(); ++i)
+    {
+        const auto& r = recipes()[(size_t) i];
+        const auto style = styleOf ((ui::Family) r.family);
+        const auto area = cardArea (i).toFloat();
+        drawFaceplate (g, area, style);
+        if (i == recipe)
+        {
+            g.setColour (colours::accent);
+            g.drawRoundedRectangle (area.expanded (2.0f), 10.0f, 2.5f);
+        }
+        g.setColour (style.ink);
+        g.setFont (hudFont (14.0f, true));
+        g.drawText (String::fromUTF8 (r.name), area.reduced (16.0f, 12.0f), juce::Justification::topLeft);
+    }
+
+    const auto folders = editor.proc.library.getFolders();
+    for (int i = 0; i < folders.size(); ++i)
+    {
+        const bool on = i < (int) folderOn.size() && folderOn[(size_t) i];
+        const auto a = folderArea (i).toFloat();
+        g.setColour (on ? juce::Colour (0xff12303c) : colours::panel);
+        g.fillRoundedRectangle (a, 5.0f);
+        g.setColour (on ? colours::accent : colours::outline);
+        g.drawRoundedRectangle (a, 5.0f, 1.2f);
+        g.setFont (hudFont (11.0f));
+        g.setColour (colours::text);
+        g.drawText (folders[i].getFileName(), a.reduced (12.0f, 0.0f), juce::Justification::centredLeft, true);
+    }
+
+    const auto& r = recipes()[(size_t) recipe];
+    for (int i = 0; i < padsPerBank; ++i)
+    {
+        const auto a = slotArea (i).toFloat();
+        const bool has = picks[(size_t) i].existsAsFile();
+        g.setColour (juce::Colour (0xff10161c));
+        g.fillRoundedRectangle (a, 6.0f);
+        g.setColour (juce::Colour (0xff283741));
+        g.drawRoundedRectangle (a, 6.0f, 1.0f);
+        g.setColour (tagColour (r.tags[(size_t) i]).withAlpha (has ? 1.0f : 0.3f));
+        g.fillRoundedRectangle (a.reduced (6.0f).withHeight (4.0f), 2.0f);
+        g.setFont (hudFont (10.5f, true));
+        g.setColour (has ? colours::text : colours::textDim);
+        g.drawText (String::fromUTF8 (tagName (r.tags[(size_t) i])), a.reduced (8.0f).withTrimmedTop (8.0f),
+                    juce::Justification::topLeft);
+        if (has)
+        {
+            g.setFont (hudFont (9.5f));
+            g.setColour (colours::textDim);
+            g.drawFittedText (picks[(size_t) i].getFileNameWithoutExtension(), a.reduced (8.0f).withTrimmedTop (24.0f).toNearestInt(),
+                              juce::Justification::topLeft, 2, 0.8f);
+        }
+    }
+}
+
+void CookOverlay::mouseDown (const juce::MouseEvent& e)
+{
+    for (int i = 0; i < (int) recipes().size(); ++i)
+        if (cardArea (i).contains (e.getPosition()))
+        {
+            recipe = i;
+            reroll();
+            return;
+        }
+    for (int i = 0; i < (int) folderOn.size(); ++i)
+        if (folderArea (i).contains (e.getPosition()))
+        {
+            folderOn[(size_t) i] = ! folderOn[(size_t) i];
+            reroll();
+            return;
+        }
+    if (! panelArea().contains (e.getPosition()))
+        setVisible (false);
+}
+
+// ---- SamplerEditor ----------------------------------------------------------------------
+
+SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEditor (processorRef), proc (processorRef)
 {
     setLookAndFeel (&lookAndFeel);
 
-    // Bottom row of the grid is pads 1-4, as on hardware pad controllers.
-    for (int i = 0; i < 16; ++i)
-        addAndMakeVisible (pads.add (new PadButton (processor.keyboard, i, firstPadNote + i)));
+    // Top bar
+    cookButton.setButtonText (juce::String::fromUTF8 ("N\xe1\xba\xa4U NHANH"));
+    saveButton.setButtonText (juce::String::fromUTF8 ("L\xc6\xafU"));
+    openButton.setButtonText (juce::String::fromUTF8 ("M\xe1\xbb\x9e"));
+    cookButton.onClick = [this] { cookOverlay.open(); cookOverlay.setBounds (getLocalBounds()); };
+    saveButton.onClick = [this] { saveKit(); };
+    openButton.onClick = [this] { loadKit(); };
+    for (auto* b : { &cookButton, &saveButton, &openButton })
+        addAndMakeVisible (b);
 
     const char* tabNames[] = { "PAD", "PH\xc3\x8dM", "CHOP", "TH\xc6\xaf VI\xe1\xbb\x86N" };
     for (int i = 0; i < 4; ++i)
     {
-        auto* b = tabs.add (new juce::TextButton (utf8 (tabNames[i])));
-        b->setClickingTogglesState (false);
+        auto* b = tabs.add (new juce::TextButton (String::fromUTF8 (tabNames[i])));
         b->setToggleState (i == 0, juce::dontSendNotification);
-        b->setEnabled (i == 0); // other tabs arrive in later phases
+        b->setEnabled (i == 0); // later phases
         addAndMakeVisible (b);
     }
+
+    // Library
+    search.setTextToShowWhenEmpty (juce::String::fromUTF8 ("T\xc3\xacm"), colours::textDim);
+    search.setFont (hudFont (13.0f));
+    search.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff050c12));
+    search.setColour (juce::TextEditor::outlineColourId, colours::outline);
+    search.setColour (juce::TextEditor::textColourId, colours::text);
+    search.onTextChange = [this] { refilter(); };
+    addAndMakeVisible (search);
+
+    for (const auto& c : chips)
+    {
+        auto* b = tagChips.add (new juce::TextButton (String::fromUTF8 (c.name)));
+        const int filter = c.filter;
+        b->setToggleState (filter == tagFilter, juce::dontSendNotification);
+        b->onClick = [this, filter] {
+            tagFilter = filter;
+            for (int i = 0; i < tagChips.size(); ++i)
+                tagChips[i]->setToggleState (chips[i].filter == tagFilter, juce::dontSendNotification);
+            refilter();
+        };
+        addAndMakeVisible (b);
+    }
+
+    addFolderButton.setButtonText (juce::String::fromUTF8 ("+ TH\xc3\x8aM"));
+    addFolderButton.onClick = [this] { addPackFolder(); };
+    addAndMakeVisible (addFolderButton);
+    addAndMakeVisible (folderList);
+
+    sampleList.setModel (this);
+    sampleList.setRowHeight (24);
+    sampleList.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+    sampleList.setColour (juce::ListBox::outlineColourId, juce::Colours::transparentBlack);
+    addAndMakeVisible (sampleList);
+
+    // Sample + pad device
+    addAndMakeVisible (wave);
+    shuffleButton.setButtonText (juce::String::fromUTF8 ("X\xc3\x81O"));
+    shuffleButton.onClick = [this] { shufflePad (selectedPad); };
+    lidButton.setButtonText (juce::String::fromUTF8 ("M\xe1\xbb\x9e N\xe1\xba\xaeP"));
+    lidButton.onClick = [this] {
+        lidOpen = ! lidOpen;
+        lidButton.setToggleState (lidOpen, juce::dontSendNotification);
+        layoutPanel();
+    };
+    addAndMakeVisible (shuffleButton);
+    addAndMakeVisible (lidButton);
+
+    auto addKnob = [this] (juce::OwnedArray<PadKnob>& to, PadKnob* k) {
+        k->slider.setLookAndFeel (&knobLook);
+        k->onEdit = [this] (PadKnob::Setter s) {
+            auto pad = proc.kit.getPad (selectedPad);
+            s (pad, 0.0);
+            proc.kit.setPad (selectedPad, pad);
+            wave.repaint();
+        };
+        to.add (k);
+        addChildComponent (k);
+    };
+
+    using PS = PadSettings;
+    // Lid closed: the four that matter most.
+    addKnob (closedKnobs, new PadKnob (juce::String::fromUTF8 ("CAO \xc4\x90\xe1\xbb\x98"), -24, 24, 0, 0.1, " st", [] (const PS& p) { return p.tune; },
+                                       [] (PS& p, double v) { p.tune = (float) v; }));
+    addKnob (closedKnobs, new PadKnob (juce::String::fromUTF8 ("T\xe1\xbb\x90I / S\xc3\x81NG"), 200, 20000, 2000, 1, " Hz", [] (const PS& p) { return p.cutoffHz; },
+                                       [] (PS& p, double v) { p.cutoffHz = (float) v; }));
+    addKnob (closedKnobs, new PadKnob (juce::String::fromUTF8 ("\xc4\x90\xe1\xbb\x98 D\xc3\x80I"), 0, 1, 0.5, 0.001, "", [] (const PS& p) { return lengthOf (p); },
+                                       [] (PS& p, double v) { setLength (p, v); }));
+    addKnob (closedKnobs, new PadKnob (juce::String::fromUTF8 ("\xc3\x82M L\xc6\xaf\xe1\xbb\xa2NG"), -40, 12, -6, 0.1, " dB", [] (const PS& p) { return p.gainDb; },
+                                       [] (PS& p, double v) { p.gainDb = (float) v; }));
+    closedKnobs[2]->slider.textFromValueFunction = [] (double v) { return v >= 0.995 ? String ("MAX") : String (juce::roundToInt (v * 100.0)) + " %"; };
+    closedKnobs[2]->slider.updateText();
+
+    // Lid open: everything.
+    addKnob (openKnobs, new PadKnob (juce::String::fromUTF8 ("CAO \xc4\x90\xe1\xbb\x98"), -24, 24, 0, 0.1, " st", [] (const PS& p) { return p.tune; },
+                                     [] (PS& p, double v) { p.tune = (float) v; }));
+    addKnob (openKnobs, new PadKnob ("TINH", -100, 100, 0, 1, " ct", [] (const PS& p) { return p.fine; },
+                                     [] (PS& p, double v) { p.fine = (float) v; }));
+    addKnob (openKnobs, new PadKnob ("ATTACK", 0.3, 2000, 30, 0.1, " ms", [] (const PS& p) { return p.attackMs; },
+                                     [] (PS& p, double v) { p.attackMs = (float) v; }));
+    addKnob (openKnobs, new PadKnob ("DECAY", 5, 10000, 600, 1, " ms", [] (const PS& p) { return p.decayMs; },
+                                     [] (PS& p, double v) { p.decayMs = (float) v; }));
+    addKnob (openKnobs, new PadKnob ("SUSTAIN", 0, 100, 50, 1, " %", [] (const PS& p) { return p.sustain * 100.0; },
+                                     [] (PS& p, double v) { p.sustain = (float) (v / 100.0); }));
+    addKnob (openKnobs, new PadKnob ("RELEASE", 5, 5000, 300, 1, " ms", [] (const PS& p) { return p.releaseMs; },
+                                     [] (PS& p, double v) { p.releaseMs = (float) v; }));
+    addKnob (openKnobs, new PadKnob ("CUTOFF", 40, 20000, 2000, 1, " Hz", [] (const PS& p) { return p.cutoffHz; },
+                                     [] (PS& p, double v) { p.cutoffHz = (float) v; }));
+    addKnob (openKnobs, new PadKnob (juce::String::fromUTF8 ("C\xe1\xbb\x98NG H\xc6\xaf\xe1\xbb\x9eNG"), 0, 100, 50, 1, " %", [] (const PS& p) { return p.resonance * 100.0; },
+                                     [] (PS& p, double v) { p.resonance = (float) (v / 100.0); }));
+    addKnob (openKnobs, new PadKnob (juce::String::fromUTF8 ("\xc3\x82M L\xc6\xaf\xe1\xbb\xa2NG"), -40, 12, -6, 0.1, " dB", [] (const PS& p) { return p.gainDb; },
+                                     [] (PS& p, double v) { p.gainDb = (float) v; }));
+    addKnob (openKnobs, new PadKnob ("PAN", -100, 100, 0, 1, "", [] (const PS& p) { return p.pan * 100.0; },
+                                     [] (PS& p, double v) { p.pan = (float) (v / 100.0); }));
+    addKnob (openKnobs, new PadKnob (juce::String::fromUTF8 ("L\xe1\xbb\xb0" "C NH\xe1\xba\xa4N"), 0, 100, 50, 1, " %", [] (const PS& p) { return p.velToVol * 100.0; },
+                                     [] (PS& p, double v) { p.velToVol = (float) (v / 100.0); }));
+
+    auto setupBox = [this] (juce::ComboBox& box, juce::Label& label, const String& caption) {
+        label.setText (caption, juce::dontSendNotification);
+        label.setFont (hudFont (11.5f, true));
+        label.setJustificationType (juce::Justification::centredLeft);
+        addChildComponent (box);
+        addChildComponent (label);
+    };
+    modeBox.addItem (juce::String::fromUTF8 ("M\xe1\xbb\x98T CH\xe1\xba\xa0M"), 1);
+    modeBox.addItem (juce::String::fromUTF8 ("GI\xe1\xbb\xae"), 2);
+    modeBox.onChange = [this] {
+        auto p = proc.kit.getPad (selectedPad);
+        p.oneShot = modeBox.getSelectedId() == 1;
+        proc.kit.setPad (selectedPad, p);
+    };
+    setupBox (modeBox, modeLabel, juce::String::fromUTF8 ("CH\xe1\xba\xbe \xc4\x90\xe1\xbb\x98"));
+    chokeBox.addItem (juce::String::fromUTF8 ("T\xe1\xba\xaeT"), 1);
+    for (int i = 1; i <= numChokeGroups; ++i)
+        chokeBox.addItem (String (i), i + 1);
+    chokeBox.onChange = [this] {
+        auto p = proc.kit.getPad (selectedPad);
+        p.choke = chokeBox.getSelectedId() - 1;
+        proc.kit.setPad (selectedPad, p);
+    };
+    setupBox (chokeBox, chokeLabel, juce::String::fromUTF8 ("NH\xc3\x93M CH\xe1\xba\xb6N"));
+    for (int i = 0; i < numOutputs; ++i)
+        outBox.addItem (i == 0 ? String ("1-2") : String (i * 2 + 1) + "-" + String (i * 2 + 2), i + 1);
+    outBox.onChange = [this] {
+        auto p = proc.kit.getPad (selectedPad);
+        p.output = outBox.getSelectedId() - 1;
+        proc.kit.setPad (selectedPad, p);
+    };
+    setupBox (outBox, outLabel, juce::String::fromUTF8 ("\xc4\x90\xe1\xba\xa6U RA"));
+    monoToggle.setButtonText ("MONO");
+    monoToggle.onClick = [this] {
+        auto p = proc.kit.getPad (selectedPad);
+        p.mono = monoToggle.getToggleState();
+        proc.kit.setPad (selectedPad, p);
+    };
+    addChildComponent (monoToggle);
+
+    // Pads
+    for (int i = 0; i < 8; ++i)
+    {
+        auto* b = bankButtons.add (new juce::TextButton (String::charToString ((juce::juce_wchar) ('A' + i))));
+        b->onClick = [this, i] { setBank (i); };
+        addAndMakeVisible (b);
+    }
+    shuffleKitButton.setButtonText (juce::String::fromUTF8 ("X\xc3\x81O KIT"));
+    shuffleKitButton.onClick = [this] {
+        for (int i = 0; i < padsPerBank; ++i)
+            shufflePad (bank * padsPerBank + i);
+    };
+    addAndMakeVisible (shuffleKitButton);
+    for (int i = 0; i < padsPerBank; ++i)
+        addAndMakeVisible (pads.add (new PadButton (*this)));
 
     outKnob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     outKnob.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 18);
     outKnob.setTextValueSuffix (" dB");
+    outKnob.setLookAndFeel (&knobLook);
     addAndMakeVisible (outKnob);
-    outAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.state, ids::outGain, outKnob);
+    outAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.state, ids::outGain, outKnob);
+    outKnobLabel.setText (juce::String::fromUTF8 ("\xc4\x90\xe1\xba\xa6U RA"), juce::dontSendNotification);
+    outKnobLabel.setFont (hudFont (11.5f, true));
+    outKnobLabel.setJustificationType (juce::Justification::centred);
+    addAndMakeVisible (outKnobLabel);
 
-    outLabel.setText (utf8 ("\xc4\x90\xe1\xba\xa6U RA"), juce::dontSendNotification);
-    outLabel.setJustificationType (juce::Justification::centred);
-    outLabel.setFont (hudFont (12.0f, true));
-    outLabel.setColour (juce::Label::textColourId, colours::text);
-    addAndMakeVisible (outLabel);
+    addChildComponent (cookOverlay);
 
-    setSize (900, 640);
+    setBank (0);
+    setResizable (true, true);
+    setResizeLimits (1100, 680, 1800, 1100);
+    setSize (1180, 720);
     startTimerHz (30);
+
+    // Empty kit: start in the kitchen.
+    bool empty = true;
+    for (int i = 0; i < numPads && empty; ++i)
+        empty = proc.kit.getPath (i).isEmpty();
+    if (empty)
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<SamplerEditor> (this)] {
+            if (safe != nullptr)
+            {
+                safe->cookOverlay.setBounds (safe->getLocalBounds());
+                safe->cookOverlay.open();
+            }
+        });
 }
 
 SamplerEditor::~SamplerEditor()
 {
     stopTimer();
+    for (auto* k : closedKnobs)
+        k->slider.setLookAndFeel (nullptr);
+    for (auto* k : openKnobs)
+        k->slider.setLookAndFeel (nullptr);
+    outKnob.setLookAndFeel (nullptr);
+    sampleList.setModel (nullptr);
     setLookAndFeel (nullptr);
+}
+
+std::vector<PackLibrary::Entry> SamplerEditor::entriesFor (Tag tag, const std::vector<bool>* mask) const
+{
+    std::vector<PackLibrary::Entry> out;
+    for (const auto& e : entries)
+        if (e.tag == tag && (mask == nullptr || (e.folder < (int) mask->size() && (*mask)[(size_t) e.folder])))
+            out.push_back (e);
+    return out;
+}
+
+void SamplerEditor::selectPad (int pad)
+{
+    selectedPad = juce::jlimit (0, numPads - 1, pad);
+    for (auto* b : pads)
+        b->repaint();
+    refreshPanel();
+    wave.repaint();
+}
+
+void SamplerEditor::playPad (int pad, bool down)
+{
+    const int note = defaultNoteForPad (pad);
+    if (down)
+        proc.keyboard.noteOn (1, note, 0.85f);
+    else
+        proc.keyboard.noteOff (1, note, 0.0f);
+}
+
+void SamplerEditor::assignFiles (int firstPad, const juce::StringArray& paths)
+{
+    int pad = firstPad;
+    for (auto& path : paths)
+    {
+        if (pad >= numPads)
+            break;
+        const juce::File f (path);
+        if (! isAudioFile (f))
+            continue;
+        const auto lower = f.getFileNameWithoutExtension().toLowerCase();
+        const auto tag = guessTag (lower.toStdString(), f.getParentDirectory().getFileName().toLowerCase().toStdString());
+        proc.kit.assign (pad, f, tag, true);
+        ++pad;
+    }
+    selectPad (firstPad);
+}
+
+void SamplerEditor::shufflePad (int pad)
+{
+    const auto tag = proc.kit.getTag (pad);
+    if (proc.kit.getPath (pad).isEmpty())
+        return;
+    auto pool = entriesFor (tag, nullptr);
+    pool.erase (std::remove_if (pool.begin(), pool.end(), [&] (const PackLibrary::Entry& e) {
+        return e.file.getFullPathName() == proc.kit.getPath (pad) || e.loop;
+    }), pool.end());
+    if (pool.empty())
+        return;
+    proc.kit.assign (pad, pool[(size_t) random.nextInt ((int) pool.size())].file, tag, false);
+}
+
+void SamplerEditor::addPackFolder()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Folder pack", juce::File::getSpecialLocation (juce::File::userHomeDirectory));
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                          [this] (const juce::FileChooser& fc) {
+                              const auto dir = fc.getResult();
+                              if (dir.isDirectory())
+                                  proc.library.addFolder (dir);
+                              resized();
+                          });
+}
+
+void SamplerEditor::saveKit()
+{
+    const auto dir = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Bep Anh Trung 2").getChildFile ("Kit");
+    dir.createDirectory();
+    chooser = std::make_unique<juce::FileChooser> ("Kit", dir.getChildFile ("Kit.bat2kit"), "*.bat2kit");
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [this] (const juce::FileChooser& fc) {
+                              auto f = fc.getResult();
+                              if (f == juce::File())
+                                  return;
+                              f = f.withFileExtension ("bat2kit");
+                              if (auto xml = proc.kit.toTree().createXml())
+                                  xml->writeTo (f);
+                          });
+}
+
+void SamplerEditor::loadKit()
+{
+    const auto dir = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Bep Anh Trung 2").getChildFile ("Kit");
+    chooser = std::make_unique<juce::FileChooser> ("Kit", dir, "*.bat2kit");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [this] (const juce::FileChooser& fc) {
+                              const auto f = fc.getResult();
+                              if (auto xml = juce::XmlDocument::parse (f))
+                              {
+                                  auto tree = juce::ValueTree::fromXml (*xml);
+                                  if (tree.hasType (KitModel::kitType()))
+                                      proc.kit.fromTree (tree);
+                              }
+                          });
+}
+
+void SamplerEditor::setBank (int b)
+{
+    bank = juce::jlimit (0, 7, b);
+    for (int i = 0; i < bankButtons.size(); ++i)
+        bankButtons[i]->setToggleState (i == bank, juce::dontSendNotification);
+    for (int i = 0; i < pads.size(); ++i)
+        pads[i]->setPad (bank * padsPerBank + i);
+    selectPad (bank * padsPerBank + (selectedPad % padsPerBank));
+}
+
+void SamplerEditor::refilter()
+{
+    const auto text = search.getText().toLowerCase().trim();
+    juce::StringArray words;
+    words.addTokens (text, " ", "");
+    words.removeEmptyStrings();
+    filtered.clear();
+    for (const auto& e : entries)
+    {
+        if (! matchesFilter (e, tagFilter))
+            continue;
+        bool ok = true;
+        for (auto& w : words)
+            ok = ok && e.search.contains (w);
+        if (ok)
+            filtered.push_back (e);
+    }
+    sampleList.updateContent();
+    sampleList.repaint();
+}
+
+void SamplerEditor::paintListBoxItem (int row, juce::Graphics& g, int width, int height, bool selected)
+{
+    if (! juce::isPositiveAndBelow (row, (int) filtered.size()))
+        return;
+    const auto& e = filtered[(size_t) row];
+    if (selected)
+    {
+        g.setColour (juce::Colour (0xff12303c));
+        g.fillRoundedRectangle (juce::Rectangle<float> (0.0f, 1.0f, (float) width, (float) height - 2.0f), 3.0f);
+    }
+    g.setColour (tagColour (e.tag));
+    g.fillRect (4, height / 2 - 3, 3, 6);
+    g.setFont (hudFont (12.0f, selected));
+    g.setColour (selected ? colours::accent : colours::text);
+    g.drawText (e.name, 14, 0, width - 70, height, juce::Justification::centredLeft, true);
+    g.setFont (hudFont (9.5f));
+    g.setColour (colours::textDim);
+    g.drawText (e.loop ? String ("LOOP") : String::fromUTF8 (tagName (e.tag)), width - 62, 0, 58, height,
+                juce::Justification::centredRight);
+}
+
+void SamplerEditor::listBoxItemClicked (int row, const juce::MouseEvent&)
+{
+    if (juce::isPositiveAndBelow (row, (int) filtered.size()))
+        proc.preview (filtered[(size_t) row].file);
+}
+
+void SamplerEditor::listBoxItemDoubleClicked (int row, const juce::MouseEvent&)
+{
+    if (juce::isPositiveAndBelow (row, (int) filtered.size()))
+        assignFiles (selectedPad, { filtered[(size_t) row].file.getFullPathName() });
+}
+
+juce::var SamplerEditor::getDragSourceDescription (const juce::SparseSet<int>& rows)
+{
+    juce::StringArray paths;
+    for (int i = 0; i < rows.size(); ++i)
+        if (juce::isPositiveAndBelow (rows[i], (int) filtered.size()))
+            paths.add (filtered[(size_t) rows[i]].file.getFullPathName());
+    return paths.isEmpty() ? juce::var() : juce::var ("file:" + paths.joinIntoString ("\n"));
+}
+
+void SamplerEditor::refreshPanel()
+{
+    const auto& p = proc.kit.getPad (selectedPad);
+    for (auto* k : closedKnobs)
+        k->refresh (p);
+    for (auto* k : openKnobs)
+        k->refresh (p);
+    modeBox.setSelectedId (p.oneShot ? 1 : 2, juce::dontSendNotification);
+    chokeBox.setSelectedId (p.choke + 1, juce::dontSendNotification);
+    outBox.setSelectedId (p.output + 1, juce::dontSendNotification);
+    monoToggle.setToggleState (p.mono, juce::dontSendNotification);
+
+    const auto style = styleOf (familyForTag (proc.kit.getTag (selectedPad)));
+    for (auto* k : closedKnobs)
+        applyInk (*k, style.ink);
+    for (auto* k : openKnobs)
+        applyInk (*k, style.ink);
+    for (auto* l : { &modeLabel, &chokeLabel, &outLabel })
+        l->setColour (juce::Label::textColourId, style.ink);
+    monoToggle.setColour (juce::ToggleButton::textColourId, style.ink);
+    repaint (panelArea());
 }
 
 void SamplerEditor::timerCallback()
 {
-    for (auto* pad : pads)
-        pad->refresh();
+    if (proc.library.getVersion() != lastLibraryVersion)
+    {
+        lastLibraryVersion = proc.library.getVersion();
+        entries = proc.library.getEntries();
+        refilter();
+        folderList.repaint();
+        resized();
+        if (cookOverlay.isVisible())
+            cookOverlay.libraryChanged();
+    }
+
+    if (proc.kit.getChangeCount() != lastKitChange)
+    {
+        lastKitChange = proc.kit.getChangeCount();
+        refreshPanel();
+        wave.repaint();
+        for (auto* b : pads)
+            b->repaint();
+    }
+
+    for (auto* b : pads)
+        b->setLevel (proc.engine.padLevel (b->getPad()));
+}
+
+juce::Rectangle<int> SamplerEditor::panelArea() const
+{
+    const int left = 262, right = getWidth() - 380;
+    const int waveH = juce::jmax (180, (getHeight() - 64) * 36 / 100);
+    return { left, 64 + waveH + 12, right - left, getHeight() - (64 + waveH + 12) - 10 };
 }
 
 void SamplerEditor::paint (juce::Graphics& g)
@@ -103,51 +1020,165 @@ void SamplerEditor::paint (juce::Graphics& g)
     g.fillAll (colours::background);
     drawHudBackground (g, getLocalBounds().toFloat());
 
-    auto top = getLocalBounds().removeFromTop (64).toFloat();
+    // Top bar with the logo.
     g.setColour (juce::Colour (0xff060c12));
-    g.fillRect (top);
+    g.fillRect (0, 0, getWidth(), 56);
     g.setColour (colours::outline);
-    g.drawHorizontalLine (64, 0.0f, (float) getWidth());
-
-    // Logo: ring + dot, name, core line.
-    const juce::Point<float> c (32.0f, 32.0f);
+    g.drawHorizontalLine (56, 0.0f, (float) getWidth());
     g.setColour (colours::accent);
-    g.drawEllipse (c.x - 13.0f, c.y - 13.0f, 26.0f, 26.0f, 2.5f);
-    g.fillEllipse (c.x - 5.0f, c.y - 5.0f, 10.0f, 10.0f);
+    g.drawEllipse (17.0f, 15.0f, 26.0f, 26.0f, 2.5f);
+    g.fillEllipse (25.0f, 23.0f, 10.0f, 10.0f);
     g.setColour (colours::text);
     g.setFont (hudFont (16.0f, true));
-    g.drawText (utf8 ("B\xe1\xba\xbeP ANH TRUNG 2"), 54, 12, 260, 22, juce::Justification::centredLeft);
+    g.drawText (juce::String::fromUTF8 ("B\xe1\xba\xbeP ANH TRUNG 2"), 54, 10, 240, 22, juce::Justification::centredLeft);
     g.setColour (colours::textDim);
     g.setFont (hudFont (10.0f));
-    g.drawText ("// SAMPLER CORE 0.1", 54, 34, 260, 16, juce::Justification::centredLeft);
+    g.drawText ("// SAMPLER CORE 0.2", 54, 31, 240, 14, juce::Justification::centredLeft);
 
-    drawHudPanel (g, padArea().toFloat().expanded (12.0f), false);
+    // Library panel.
+    const auto lib = juce::Rectangle<float> (8.0f, 64.0f, 246.0f, (float) getHeight() - 74.0f);
+    drawHudPanel (g, lib, false, 8.0f);
+    g.setFont (hudFont (10.5f));
+    g.setColour (colours::textDim);
+    g.drawText (juce::String::fromUTF8 ("// TH\xc6\xaf VI\xe1\xbb\x86N"), 20, 72, 200, 16, juce::Justification::centredLeft);
+    g.drawText ("FOLDER PACK", 20, addFolderButton.getY(), 120, addFolderButton.getHeight(), juce::Justification::centredLeft);
+
+    // Pad device.
+    const auto panel = panelArea().toFloat();
+    const auto tag = proc.kit.getTag (selectedPad);
+    const auto style = styleOf (familyForTag (tag));
+    drawFaceplate (g, panel, style);
+    g.setColour (style.ink);
+    g.setFont (hudFont (13.0f, true));
+    const String name = proc.kit.getName (selectedPad);
+    g.drawText ("PAD " + String::charToString ((juce::juce_wchar) ('A' + selectedPad / padsPerBank))
+                    + String (selectedPad % padsPerBank + 1) + (name.isNotEmpty() ? juce::String::fromUTF8 ("  \xc2\xb7  ") + name : String()),
+                panel.reduced (24.0f, 12.0f).removeFromTop (22.0f).withTrimmedRight (220.0f), juce::Justification::centredLeft);
+
+    // Pads column.
+    const auto padsPanel = juce::Rectangle<float> ((float) getWidth() - 372.0f, 64.0f, 364.0f, (float) getHeight() - 74.0f);
+    drawHudPanel (g, padsPanel, false, 8.0f);
+    g.setFont (hudFont (10.5f));
+    g.setColour (colours::textDim);
+    g.drawText ("// BANK", (int) padsPanel.getX() + 12, 72, 60, 16, juce::Justification::centredLeft);
+
+    // Output meter (main).
+    float level = 0.0f;
+    for (int i = 0; i < numSlots; ++i)
+        level = juce::jmax (level, proc.engine.padLevel (i));
+    const auto meter = juce::Rectangle<float> (padsPanel.getRight() - 40.0f, (float) outKnob.getY(), 14.0f, (float) outKnob.getHeight());
+    g.setColour (juce::Colour (0xff14222b));
+    g.fillRoundedRectangle (meter, 3.0f);
+    const float h = meter.getHeight() * juce::jlimit (0.0f, 1.0f, level);
+    g.setColour (level > 0.9f ? colours::hot : colours::accent);
+    g.fillRoundedRectangle (meter.withTop (meter.getBottom() - h), 3.0f);
 }
 
-juce::Rectangle<int> SamplerEditor::padArea() const
+void SamplerEditor::layoutPanel()
 {
-    return { 40, 96, 520, 520 };
+    const auto panel = panelArea();
+    shuffleButton.setBounds (panel.getRight() - 24 - 196, panel.getY() + 12, 90, 26);
+    lidButton.setBounds (panel.getRight() - 24 - 100, panel.getY() + 12, 100, 26);
+    lidButton.setToggleState (lidOpen, juce::dontSendNotification);
+
+    auto body = panel.reduced (24, 0).withTrimmedTop (52).withTrimmedBottom (16);
+    for (auto* k : closedKnobs)
+        k->setVisible (! lidOpen);
+    for (auto* k : openKnobs)
+        k->setVisible (lidOpen);
+    for (juce::Component* c : { (juce::Component*) &modeBox, (juce::Component*) &chokeBox, (juce::Component*) &outBox,
+                                (juce::Component*) &modeLabel, (juce::Component*) &chokeLabel, (juce::Component*) &outLabel,
+                                (juce::Component*) &monoToggle })
+        c->setVisible (lidOpen);
+
+    if (! lidOpen)
+    {
+        const int w = body.getWidth() / 4;
+        const int size = juce::jmin (w, body.getHeight());
+        for (int i = 0; i < closedKnobs.size(); ++i)
+            closedKnobs[i]->setBounds (juce::Rectangle<int> (body.getX() + i * w, body.getY(), w, body.getHeight())
+                                           .withSizeKeepingCentre (juce::jmin (w, 150), juce::jmin (size, 170)));
+        return;
+    }
+
+    auto choices = body.removeFromBottom (30);
+    auto place = [&] (juce::Label& l, juce::ComboBox& b, int labelW, int boxW) {
+        l.setBounds (choices.removeFromLeft (labelW));
+        b.setBounds (choices.removeFromLeft (boxW).reduced (0, 3));
+        choices.removeFromLeft (18);
+    };
+    place (modeLabel, modeBox, 62, 118);
+    place (chokeLabel, chokeBox, 84, 70);
+    place (outLabel, outBox, 58, 76);
+    body.removeFromBottom (12);
+    const int cols = 6, rows = 2, rowGap = 14;
+    const int kw = body.getWidth() / cols, kh = (body.getHeight() - rowGap) / rows;
+    for (int i = 0; i < openKnobs.size(); ++i)
+        openKnobs[i]->setBounds (body.getX() + (i % cols) * kw, body.getY() + (i / cols) * (kh + rowGap), kw, kh);
+    // MONO sits in the free last cell of the knob grid.
+    monoToggle.setBounds (juce::Rectangle<int> (body.getX() + (cols - 1) * kw, body.getY() + kh + rowGap, kw, kh)
+                              .withSizeKeepingCentre (juce::jmin (kw, 90), 26));
 }
 
 void SamplerEditor::resized()
 {
-    int x = 330;
+    // Top bar
+    cookButton.setBounds (300, 13, 120, 30);
+    int x = 440;
     for (auto* t : tabs)
     {
-        const int w = t->getButtonText().length() > 5 ? 100 : 74;
-        t->setBounds (x, 17, w, 30);
+        const int w = t->getButtonText().length() > 5 ? 100 : 72;
+        t->setBounds (x, 13, w, 30);
         x += w + 6;
     }
+    openButton.setBounds (getWidth() - 20 - 64, 13, 64, 30);
+    saveButton.setBounds (getWidth() - 20 - 64 - 70, 13, 64, 30);
 
-    const auto area = padArea();
-    const int cell = area.getWidth() / 4;
-    for (int i = 0; i < 16; ++i)
+    // Library
+    search.setBounds (18, 94, 226, 28);
+    int cx = 18, cy = 130;
+    for (auto* c : tagChips)
+    {
+        const int w = (int) juce::GlyphArrangement::getStringWidth (hudFont (11.0f, true), c->getButtonText()) + 20;
+        if (cx + w > 244)
+        {
+            cx = 18;
+            cy += 26;
+        }
+        c->setBounds (cx, cy, w, 22);
+        cx += w + 5;
+    }
+    cy += 34;
+    addFolderButton.setBounds (172, cy, 72, 22);
+    cy += 28;
+    const int nFolders = proc.library.getFolders().size();
+    folderList.setBounds (18, cy, 226, FolderList::rowHeight * juce::jmin (5, nFolders));
+    cy += folderList.getHeight() + 10;
+    sampleList.setBounds (14, cy, 234, getHeight() - cy - 16);
+
+    // Sample view
+    const int left = 262, right = getWidth() - 380;
+    const int waveH = juce::jmax (180, (getHeight() - 64) * 36 / 100);
+    wave.setBounds (left, 64, right - left, waveH);
+    layoutPanel();
+
+    // Pads column
+    const int px = getWidth() - 372;
+    for (int i = 0; i < bankButtons.size(); ++i)
+        bankButtons[i]->setBounds (px + 64 + i * 26, 68, 24, 24);
+    shuffleKitButton.setBounds (px + 64 + 8 * 26 + 6, 68, 76, 24);
+
+    const int cell = 84, gx = px + 14, gy = 100;
+    for (int i = 0; i < padsPerBank; ++i)
     {
         const int row = 3 - i / 4, col = i % 4;
-        pads[i]->setBounds (area.getX() + col * cell, area.getY() + row * cell, cell, cell);
+        pads[i]->setBounds (gx + col * cell, gy + row * cell, cell, cell);
     }
+    const int below = gy + 4 * cell + 10;
+    outKnobLabel.setBounds (px + 100, below, 120, 18);
+    outKnob.setBounds (px + 100, below + 18, 120, juce::jmin (130, getHeight() - below - 30));
 
-    outLabel.setBounds (640, 120, 180, 20);
-    outKnob.setBounds (670, 144, 120, 130);
+    if (cookOverlay.isVisible())
+        cookOverlay.setBounds (getLocalBounds());
 }
 } // namespace ttmix::sampler

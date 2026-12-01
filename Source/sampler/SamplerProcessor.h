@@ -1,10 +1,11 @@
 #pragma once
 
 // Bep Anh Trung 2: sampling instrument (VSTi) sharing the core of Bep Anh Trung.
-// Phase 0: plug-in frame only. MIDI in, a test tone out, 16 stereo outputs
-// (main + 15 pad outputs) declared now so the bus layout never changes later.
+// Samples are read from the user's pack folders (start in memory, rest streamed from disk).
 
-#include "dsp/ToneVoices.h"
+#include "KitModel.h"
+#include "PackLibrary.h"
+#include "dsp/SamplerEngine.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -20,13 +21,13 @@ namespace ids
 class SamplerProcessor : public juce::AudioProcessor
 {
 public:
-    static constexpr int numPadOutputs = 15; // stereo outputs 2..16, main is output 1
-
     SamplerProcessor();
+    ~SamplerProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    void releaseResources() override;
     bool isBusesLayoutSupported (const BusesLayout&) const override;
+    using AudioProcessor::processBlock;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
     juce::AudioProcessorEditor* createEditor() override;
@@ -36,7 +37,7 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.2; }
+    double getTailLengthSeconds() const override { return 0.5; }
 
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
@@ -47,17 +48,42 @@ public:
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
 
+    // Plays a file from the library once (the preview slot). Message thread.
+    void preview (const juce::File&);
+    void stopPreview() { previewRequest.store (2); }
+
     juce::AudioProcessorValueTreeState state;
     juce::MidiKeyboardState keyboard; // pads clicked in the UI and notes from the host
+    SamplerEngine engine;
+    PackLibrary library;
+    KitModel kit { engine };
 
 private:
+    class DiskThread : public juce::Thread
+    {
+    public:
+        explicit DiskThread (SamplerEngine& e) : juce::Thread ("BAT2 disk"), engine (e) {}
+        void run() override
+        {
+            while (! threadShouldExit())
+                if (! engine.serviceStreams())
+                    wait (2);
+        }
+
+    private:
+        SamplerEngine& engine;
+    };
+
     static BusesProperties makeBuses();
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
-    void renderRange (juce::AudioBuffer<float>&, int start, int num);
 
-    ToneVoices voices;
+    DiskThread disk { engine };
     std::atomic<float>* outGainDb = nullptr;
+    std::atomic<int> previewRequest { 0 }; // 1 = start, 2 = stop
+    juce::String previewPath;
+    float outGainSmoothed = 1.0f, gainCoef = 0.01f;
 
+    JUCE_DECLARE_WEAK_REFERENCEABLE (SamplerProcessor)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SamplerProcessor)
 };
 } // namespace ttmix::sampler
