@@ -8,7 +8,7 @@ on:
 
 jobs:
   windows:
-    name: Windows (VST3 + Standalone)
+    name: Windows (2 plug-in, VST3 + Standalone)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
@@ -22,17 +22,23 @@ jobs:
       - name: DSP tests
         run: build\TTMixTests_artefacts\Release\TTMixTests.exe
 
-      - name: Validate plug-in (pluginval)
+      - name: Validate plug-ins (pluginval)
         shell: pwsh
         run: |
           Invoke-WebRequest https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip -OutFile pluginval.zip
           Expand-Archive pluginval.zip -DestinationPath pluginval
           # pluginval can return a non-zero code on Windows after a passing run,
           # so the verdict comes from its own report: every test passed and it printed SUCCESS.
-          $log = & .\pluginval\pluginval.exe --strictness-level 10 --validate-in-process --timeout-ms 600000 "build\TTMix_artefacts\Release\VST3\Bep Anh Trung.vst3" 2>&1 | Out-String
-          Write-Output $log
-          Write-Output "pluginval exit code: $LASTEXITCODE"
-          if ($log -match "FAILED" -or $log -notmatch "SUCCESS") { exit 1 }
+          $failed = $false
+          foreach ($p in @("build\TTMix_artefacts\Release\VST3\Bep Anh Trung.vst3",
+                           "build\BepAnhTrung2_artefacts\Release\VST3\Bep Anh Trung 2.vst3")) {
+            Write-Output "=== pluginval: $p"
+            $log = & .\pluginval\pluginval.exe --strictness-level 10 --validate-in-process --timeout-ms 600000 "$p" 2>&1 | Out-String
+            Write-Output $log
+            Write-Output "pluginval exit code: $LASTEXITCODE"
+            if ($log -match "FAILED" -or $log -notmatch "SUCCESS") { $failed = $true }
+          }
+          if ($failed) { exit 1 }
           exit 0
 
       - name: Package
@@ -44,10 +50,22 @@ jobs:
           Copy-Item docs\CAI-DAT.md dist\
           Copy-Item docs\HUONG-DAN.md dist\
 
+      - name: Package Bep Anh Trung 2
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist2 | Out-Null
+          Copy-Item -Recurse "build\BepAnhTrung2_artefacts\Release\VST3\Bep Anh Trung 2.vst3" dist2\
+          Copy-Item "build\BepAnhTrung2_artefacts\Release\Standalone\Bep Anh Trung 2.exe" dist2\
+
       - uses: actions/upload-artifact@v5
         with:
           name: BepAnhTrung-Windows
           path: dist
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: BepAnhTrung2-Windows
+          path: dist2
 
   linux:
     name: Linux (build check + DSP tests)

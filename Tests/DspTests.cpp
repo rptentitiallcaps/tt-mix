@@ -10,6 +10,7 @@
 #include "dsp/Pitch.h"
 #include "dsp/Modules.h"
 #include "dsp/ModulePresets.h"
+#include "sampler/dsp/ToneVoices.h"
 
 #include <algorithm>
 #include <cstring>
@@ -1162,6 +1163,53 @@ void testVocoder()
     }
 }
 
+// Bep Anh Trung 2, phase 0: test voices play the right pitch, stop after note-off, stay finite.
+void testToneVoices()
+{
+    using ttmix::sampler::ToneVoices;
+    const double sr = 48000.0;
+    ToneVoices v;
+    v.prepare (sr);
+
+    std::vector<float> l (4800, 0.0f), r (4800, 0.0f);
+    v.noteOn (69, 1.0f); // A4 = 440 Hz
+    v.render (l.data(), r.data(), (int) l.size(), 1.0f);
+
+    // Count rising zero crossings over the last 0.08 s (after the 3 ms attack).
+    int crossings = 0;
+    for (size_t i = 960; i < l.size(); ++i)
+        if (l[i - 1] < 0.0f && l[i] >= 0.0f)
+            ++crossings;
+    const double hz = crossings / ((l.size() - 960) / sr);
+    check (std::abs (hz - 440.0) < 15.0, "Sampler: test voice plays A4 at 440 Hz", hz);
+    check (l == r, "Sampler: test voice is the same on both channels", 0.0);
+
+    double peak = peakOf (l);
+    check (peak > 0.1 && peak <= 1.0, "Sampler: test voice level is sane", peak);
+
+    v.noteOff (69);
+    std::vector<float> tail ((size_t) sr, 0.0f);
+    v.render (tail.data(), nullptr, (int) tail.size(), 1.0f);
+    check (v.activeVoices() == 0, "Sampler: voice frees itself after note-off", v.activeVoices());
+    check (peakOf (tail, tail.size() - 4800) < 1.0e-4, "Sampler: silence after release", peakOf (tail, tail.size() - 4800));
+
+    // Start of a note has no click: first samples ramp up from zero.
+    std::vector<float> start (16, 0.0f);
+    v.noteOn (60, 1.0f);
+    v.render (start.data(), nullptr, (int) start.size(), 1.0f);
+    check (std::abs (start[0]) < 0.01, "Sampler: note starts without a click", start[0]);
+
+    // More notes than voices: steals, never crashes, stays finite.
+    for (int n = 30; n < 90; ++n)
+        v.noteOn (n, 0.9f);
+    std::vector<float> many (2048, 0.0f);
+    v.render (many.data(), nullptr, (int) many.size(), 4.0f);
+    bool finite = true;
+    for (float x : many)
+        finite = finite && std::isfinite (x);
+    check (finite && v.activeVoices() == ToneVoices::maxVoices, "Sampler: 60 notes on 16 voices stay finite", v.activeVoices());
+}
+
 int main (int argc, char** argv)
 {
     if (argc > 1 && std::strcmp (argv[1], "--dump") == 0)
@@ -1211,6 +1259,7 @@ int main (int argc, char** argv)
     testMixRules();
     testVocoder();
     testModulePresets();
+    testToneVoices();
 
     std::printf (failures == 0 ? "All DSP tests passed\n" : "%d DSP test(s) failed\n", failures);
     return failures == 0 ? 0 : 1;

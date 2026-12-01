@@ -52,6 +52,38 @@ set(TTMIX_DSP_SOURCES
     Source/dsp/ModulePresets.h
     Source/dsp/ModulePresets.cpp)
 
+# Sampler DSP (Bep Anh Trung 2): real-time code, no UI headers, tested in TTMixTests.
+set(TTSAMPLER_DSP_SOURCES
+    Source/sampler/dsp/ToneVoices.h
+    Source/sampler/dsp/ToneVoices.cpp)
+
+# Interface font: Be Vietnam Pro (SIL Open Font License, see Resources/Fonts/OFL.txt).
+juce_add_binary_data(TTMixFonts
+    NAMESPACE TTMixFonts
+    SOURCES
+        Resources/Fonts/BeVietnamPro-Regular.ttf
+        Resources/Fonts/BeVietnamPro-SemiBold.ttf)
+
+# Shared core of both plug-ins. INTERFACE libraries: each plug-in compiles the sources
+# itself, so both keep their own JUCE build and nothing is linked twice.
+add_library(BepCoreDsp INTERFACE)
+target_sources(BepCoreDsp INTERFACE ${TTMIX_DSP_SOURCES})
+target_include_directories(BepCoreDsp INTERFACE Source)
+
+add_library(BepCoreUi INTERFACE)
+target_sources(BepCoreUi INTERFACE
+    Source/ui/LookAndFeel.h
+    Source/ui/LookAndFeel.cpp)
+target_include_directories(BepCoreUi INTERFACE Source)
+target_link_libraries(BepCoreUi INTERFACE TTMixFonts)
+
+set(BEP_COMMON_DEFINITIONS
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_USE_MP3AUDIOFORMAT=1
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    JUCE_DISPLAY_SPLASH_SCREEN=0)
+
 juce_add_plugin(TTMix
     COMPANY_NAME "tai thung studio"
     PLUGIN_MANUFACTURER_CODE Ttst
@@ -67,7 +99,6 @@ juce_add_plugin(TTMix
     VST3_CATEGORIES Fx Dynamics EQ)
 
 target_sources(TTMix PRIVATE
-    ${TTMIX_DSP_SOURCES}
     Source/Parameters.h
     Source/Parameters.cpp
     Source/PresetManager.h
@@ -78,8 +109,6 @@ target_sources(TTMix PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.h
     Source/PluginEditor.cpp
-    Source/ui/LookAndFeel.h
-    Source/ui/LookAndFeel.cpp
     Source/ui/Widgets.h
     Source/ui/Widgets.cpp
     Source/ui/ModulePanels.h
@@ -93,23 +122,49 @@ target_sources(TTMix PRIVATE
 
 target_include_directories(TTMix PRIVATE Source)
 
-target_compile_definitions(TTMix PUBLIC
-    JUCE_WEB_BROWSER=0
-    JUCE_USE_CURL=0
-    JUCE_USE_MP3AUDIOFORMAT=1
-    JUCE_VST3_CAN_REPLACE_VST2=0
-    JUCE_DISPLAY_SPLASH_SCREEN=0)
-
-# Interface font: Be Vietnam Pro (SIL Open Font License, see Resources/Fonts/OFL.txt).
-juce_add_binary_data(TTMixFonts
-    NAMESPACE TTMixFonts
-    SOURCES
-        Resources/Fonts/BeVietnamPro-Regular.ttf
-        Resources/Fonts/BeVietnamPro-SemiBold.ttf)
+target_compile_definitions(TTMix PUBLIC ${BEP_COMMON_DEFINITIONS})
 
 target_link_libraries(TTMix
     PRIVATE
-        TTMixFonts
+        BepCoreDsp
+        BepCoreUi
+        juce::juce_audio_utils
+        juce::juce_dsp
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags)
+
+# ---------------------------------------------------------------------------
+# Bep Anh Trung 2: sampling instrument (VSTi). Codes and the state tag are permanent.
+juce_add_plugin(BepAnhTrung2
+    COMPANY_NAME "tai thung studio"
+    PLUGIN_MANUFACTURER_CODE Ttst
+    PLUGIN_CODE Bat2
+    FORMATS VST3 Standalone
+    PRODUCT_NAME "Bep Anh Trung 2"
+    IS_SYNTH TRUE
+    NEEDS_MIDI_INPUT TRUE
+    NEEDS_MIDI_OUTPUT FALSE
+    IS_MIDI_EFFECT FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    COPY_PLUGIN_AFTER_BUILD FALSE
+    VST3_CATEGORIES Instrument Sampler)
+
+target_sources(BepAnhTrung2 PRIVATE
+    ${TTSAMPLER_DSP_SOURCES}
+    Source/sampler/SamplerProcessor.h
+    Source/sampler/SamplerProcessor.cpp
+    Source/sampler/SamplerEditor.h
+    Source/sampler/SamplerEditor.cpp)
+
+target_include_directories(BepAnhTrung2 PRIVATE Source)
+target_compile_definitions(BepAnhTrung2 PUBLIC ${BEP_COMMON_DEFINITIONS})
+
+target_link_libraries(BepAnhTrung2
+    PRIVATE
+        BepCoreDsp
+        BepCoreUi
         juce::juce_audio_utils
         juce::juce_dsp
     PUBLIC
@@ -119,11 +174,12 @@ target_link_libraries(TTMix
 
 if(TTMIX_BUILD_TESTS)
     juce_add_console_app(TTMixTests PRODUCT_NAME "TTMixTests")
-    target_sources(TTMixTests PRIVATE ${TTMIX_DSP_SOURCES} Tests/DspTests.cpp)
+    target_sources(TTMixTests PRIVATE ${TTSAMPLER_DSP_SOURCES} Tests/DspTests.cpp)
     target_include_directories(TTMixTests PRIVATE Source)
     target_compile_definitions(TTMixTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
     target_link_libraries(TTMixTests
         PRIVATE
+            BepCoreDsp
             juce::juce_dsp
             juce::juce_audio_basics
         PUBLIC
