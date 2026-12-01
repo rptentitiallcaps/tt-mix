@@ -1,28 +1,124 @@
 #pragma once
 
+// Interface of Bep Anh Trung 2, tab PAD: library (pack folders on this computer), sample view,
+// the selected pad as a device (lid closed: 4 big knobs, lid open: everything), 4x4 pads in 8
+// banks, and the "Nau nhanh" (quick cook) overlay that builds a bank from the user's packs.
+// Text on screen: names and values only, no instructions.
+
+#include "Recipes.h"
 #include "SamplerProcessor.h"
-#include "ui/LookAndFeel.h"
+#include "ui/DeviceStyle.h"
 
 namespace ttmix::sampler
 {
-// One pad of the 4x4 grid. Click to play; lights while its note is held (UI or MIDI).
-class PadButton : public juce::Component
+class SamplerEditor;
+
+// A knob bound to one field of the selected pad.
+class PadKnob : public juce::Component
 {
 public:
-    PadButton (juce::MidiKeyboardState&, int padIndex, int note);
+    using Getter = std::function<double (const PadSettings&)>;
+    using Setter = std::function<void (PadSettings&, double)>;
+
+    PadKnob (const juce::String& caption, double lo, double hi, double mid, double step, const juce::String& suffix,
+             Getter, Setter);
+
+    void refresh (const PadSettings&);
+    void resized() override;
+
+    std::function<void (Setter)> onEdit; // set by the panel: applies the setter to the selected pad
+    juce::Slider slider;
+
+private:
+    juce::Label caption;
+    Getter get;
+    Setter set;
+    bool updating = false;
+};
+
+class PadButton : public juce::Component, public juce::DragAndDropTarget, public juce::FileDragAndDropTarget
+{
+public:
+    explicit PadButton (SamplerEditor&);
+
+    void setPad (int index) { pad = index; repaint(); }
+    int getPad() const noexcept { return pad; }
+    void setLevel (float);
 
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
-    void refresh();
+
+    bool isInterestedInDragSource (const SourceDetails&) override;
+    void itemDropped (const SourceDetails&) override;
+    void itemDragEnter (const SourceDetails&) override { hover = true; repaint(); }
+    void itemDragExit (const SourceDetails&) override { hover = false; repaint(); }
+    bool isInterestedInFileDrag (const juce::StringArray&) override;
+    void filesDropped (const juce::StringArray&, int, int) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override { hover = true; repaint(); }
+    void fileDragExit (const juce::StringArray&) override { hover = false; repaint(); }
 
 private:
-    juce::MidiKeyboardState& keyboard;
-    int padIndex, note;
-    bool lit = false;
+    SamplerEditor& editor;
+    int pad = 0;
+    float level = 0.0f;
+    bool hover = false, held = false;
 };
 
-class SamplerEditor : public juce::AudioProcessorEditor, private juce::Timer
+class WaveView : public juce::Component
+{
+public:
+    explicit WaveView (SamplerEditor&);
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+
+private:
+    juce::Rectangle<float> plotArea() const;
+    SamplerEditor& editor;
+    int dragging = 0; // 1 = start, 2 = end
+};
+
+class FolderList : public juce::Component
+{
+public:
+    explicit FolderList (SamplerEditor& e) : editor (e) {}
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    static constexpr int rowHeight = 20;
+
+private:
+    SamplerEditor& editor;
+};
+
+class CookOverlay : public juce::Component
+{
+public:
+    explicit CookOverlay (SamplerEditor&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void open();
+    void reroll();
+    void libraryChanged();
+
+private:
+    juce::Rectangle<int> panelArea() const;
+    juce::Rectangle<int> cardArea (int i) const;
+    juce::Rectangle<int> folderArea (int i) const;
+    juce::Rectangle<int> slotArea (int i) const;
+
+    SamplerEditor& editor;
+    int recipe = 0;
+    std::vector<bool> folderOn;
+    std::array<juce::File, padsPerBank> picks;
+    juce::TextButton shuffle, cook, close, addFolder;
+};
+
+class SamplerEditor : public juce::AudioProcessorEditor,
+                      public juce::DragAndDropContainer,
+                      private juce::Timer,
+                      private juce::ListBoxModel
 {
 public:
     explicit SamplerEditor (SamplerProcessor&);
@@ -31,22 +127,79 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
-    static constexpr int firstPadNote = 36; // C1 = pad 1
+    SamplerProcessor& proc;
+
+    int getSelectedPad() const noexcept { return selectedPad; }
+    void selectPad (int pad);
+    void playPad (int pad, bool down);
+    void assignFiles (int firstPad, const juce::StringArray& paths);
+    void shufflePad (int pad);
+    void addPackFolder();
+    std::vector<PackLibrary::Entry> entriesFor (Tag, const std::vector<bool>* folderMask) const;
+    const std::vector<PackLibrary::Entry>& allEntries() const { return entries; }
+    int getBank() const noexcept { return bank; }
 
 private:
-    void timerCallback() override;
-    juce::Rectangle<int> padArea() const;
+    // ListBoxModel (sample list)
+    int getNumRows() override { return (int) filtered.size(); }
+    void paintListBoxItem (int row, juce::Graphics&, int width, int height, bool selected) override;
+    void listBoxItemClicked (int row, const juce::MouseEvent&) override;
+    void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override;
+    juce::var getDragSourceDescription (const juce::SparseSet<int>& rows) override;
 
-    SamplerProcessor& processor;
+    void timerCallback() override;
+    void refilter();
+    void refreshPanel();
+    void layoutPanel();
+    void setBank (int);
+    void saveKit();
+    void loadKit();
+    juce::Rectangle<int> panelArea() const;
+
     ui::TTLookAndFeel lookAndFeel;
     ui::DefaultLookAndFeelScope lookAndFeelScope { lookAndFeel };
+    ui::DeviceLookAndFeel knobLook;
 
-    juce::OwnedArray<PadButton> pads;
+    int selectedPad = 0, bank = 0, lastKitChange = -1, lastLibraryVersion = -1;
+    int tagFilter = -1; // -1 all, numTags = loops
+    bool lidOpen = false;
+
+    // Top bar
+    juce::TextButton cookButton, saveButton, openButton;
     juce::OwnedArray<juce::TextButton> tabs;
+
+    // Library
+    juce::TextEditor search;
+    juce::OwnedArray<juce::TextButton> tagChips;
+    juce::TextButton addFolderButton;
+    FolderList folderList { *this };
+    juce::ListBox sampleList;
+    std::vector<PackLibrary::Entry> entries, filtered;
+
+    // Sample + pad device
+    WaveView wave { *this };
+    juce::TextButton shuffleButton, lidButton;
+    juce::OwnedArray<PadKnob> closedKnobs, openKnobs;
+    juce::ComboBox modeBox, chokeBox, outBox;
+    juce::Label modeLabel, chokeLabel, outLabel;
+    juce::ToggleButton monoToggle;
+
+    // Pads
+    juce::OwnedArray<juce::TextButton> bankButtons;
+    juce::TextButton shuffleKitButton;
+    juce::OwnedArray<PadButton> pads;
     juce::Slider outKnob;
-    juce::Label outLabel;
+    juce::Label outKnobLabel;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> outAttachment;
 
+    CookOverlay cookOverlay { *this };
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::Random random;
+
+    friend class PadButton;
+    friend class WaveView;
+    friend class CookOverlay;
+    friend class FolderList;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SamplerEditor)
 };
 } // namespace ttmix::sampler

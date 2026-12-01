@@ -10,7 +10,9 @@
 #include "dsp/Pitch.h"
 #include "dsp/Modules.h"
 #include "dsp/ModulePresets.h"
-#include "sampler/dsp/ToneVoices.h"
+#include "sampler/dsp/SamplerEngine.h"
+#include "sampler/dsp/SampleTags.h"
+#include "sampler/Recipes.h"
 
 #include <algorithm>
 #include <cstring>
@@ -1163,51 +1165,247 @@ void testVocoder()
     }
 }
 
-// Bep Anh Trung 2, phase 0: test voices play the right pitch, stop after note-off, stay finite.
-void testToneVoices()
+// ---- Bep Anh Trung 2 -----------------------------------------------------------------------
+
+using namespace ttmix::sampler;
+
+std::unique_ptr<SampleData> makeSample (const std::vector<float>& mono, double sr, int64_t preload = -1)
 {
-    using ttmix::sampler::ToneVoices;
-    const double sr = 48000.0;
-    ToneVoices v;
-    v.prepare (sr);
+    auto s = std::make_unique<SampleData>();
+    s->numChannels = 1;
+    s->length = (int64_t) mono.size();
+    s->sampleRate = sr;
+    s->preloadLength = preload < 0 ? s->length : std::min (preload, s->length);
+    s->preload[0].assign (mono.begin(), mono.begin() + s->preloadLength);
+    return s;
+}
 
-    std::vector<float> l (4800, 0.0f), r (4800, 0.0f);
-    v.noteOn (69, 1.0f); // A4 = 440 Hz
-    v.render (l.data(), r.data(), (int) l.size(), 1.0f);
+std::vector<float> sineData (double sr, double hz, double seconds)
+{
+    std::vector<float> v ((size_t) (sr * seconds));
+    for (size_t i = 0; i < v.size(); ++i)
+        v[i] = (float) (0.5 * std::sin (2.0 * BiquadCoeffs::pi * hz * (double) i / sr));
+    return v;
+}
 
-    // Count rising zero crossings over the last 0.08 s (after the 3 ms attack).
-    int crossings = 0;
-    for (size_t i = 960; i < l.size(); ++i)
-        if (l[i - 1] < 0.0f && l[i] >= 0.0f)
-            ++crossings;
-    const double hz = crossings / ((l.size() - 960) / sr);
-    check (std::abs (hz - 440.0) < 15.0, "Sampler: test voice plays A4 at 440 Hz", hz);
-    check (l == r, "Sampler: test voice is the same on both channels", 0.0);
+double zeroCrossHz (const std::vector<float>& v, size_t from, double sr)
+{
+    int n = 0;
+    for (size_t i = from + 1; i < v.size(); ++i)
+        if (v[i - 1] < 0.0f && v[i] >= 0.0f)
+            ++n;
+    return n / ((double) (v.size() - from) / sr);
+}
 
-    double peak = peakOf (l);
-    check (peak > 0.1 && peak <= 1.0, "Sampler: test voice level is sane", peak);
+struct EngineRig
+{
+    SamplerEngine engine;
+    KitSnapshot kit;
+    std::vector<std::vector<float>> out;
+    std::vector<float*> ptrs;
 
-    v.noteOff (69);
-    std::vector<float> tail ((size_t) sr, 0.0f);
-    v.render (tail.data(), nullptr, (int) tail.size(), 1.0f);
-    check (v.activeVoices() == 0, "Sampler: voice frees itself after note-off", v.activeVoices());
-    check (peakOf (tail, tail.size() - 4800) < 1.0e-4, "Sampler: silence after release", peakOf (tail, tail.size() - 4800));
+    explicit EngineRig (double sr = 48000.0, int pairs = 1)
+    {
+        engine.prepare (sr);
+        engine.setSnapshot (&kit);
+        out.assign ((size_t) pairs * 2, {});
+        ptrs.assign ((size_t) pairs * 2, nullptr);
+    }
 
-    // Start of a note has no click: first samples ramp up from zero.
-    std::vector<float> start (16, 0.0f);
-    v.noteOn (60, 1.0f);
-    v.render (start.data(), nullptr, (int) start.size(), 1.0f);
-    check (std::abs (start[0]) < 0.01, "Sampler: note starts without a click", start[0]);
+    // Renders n samples into fresh buffers, in blocks of 256 (disk pass before each block).
+    void run (int n, bool disk = false)
+    {
+        for (auto& o : out)
+            o.assign ((size_t) n, 0.0f);
+        for (int pos = 0; pos < n; pos += 256)
+        {
+            const int len = std::min (256, n - pos);
+            if (disk)
+                while (engine.serviceStreams()) {}
+            for (size_t i = 0; i < out.size(); ++i)
+                ptrs[i] = out[i].data() + pos;
+            engine.render (ptrs.data(), (int) out.size() / 2, len);
+        }
+    }
+};
 
-    // More notes than voices: steals, never crashes, stays finite.
-    for (int n = 30; n < 90; ++n)
-        v.noteOn (n, 0.9f);
-    std::vector<float> many (2048, 0.0f);
-    v.render (many.data(), nullptr, (int) many.size(), 4.0f);
+void testSamplerPitch()
+{
+    EngineRig rig;
+    auto s = makeSample (sineData (48000.0, 220.0, 1.0), 48000.0);
+    rig.kit.samples[0] = s.get();
+    rig.kit.pads[0].tune = 12.0f;
+    rig.engine.noteOn (0, 1.0f);
+    rig.run (9600);
+    const double hz = zeroCrossHz (rig.out[0], 480, 48000.0);
+    check (std::abs (hz - 440.0) < 8.0, "Sampler: +12 st plays an octave up", hz);
+
+    // A 44.1 kHz file plays at its own pitch in a 48 kHz session.
+    EngineRig rig2;
+    auto s2 = makeSample (sineData (44100.0, 441.0, 1.0), 44100.0);
+    rig2.kit.samples[0] = s2.get();
+    rig2.engine.noteOn (0, 1.0f);
+    rig2.run (9600);
+    const double hz2 = zeroCrossHz (rig2.out[0], 480, 48000.0);
+    check (std::abs (hz2 - 441.0) < 8.0, "Sampler: 44.1 kHz file keeps its pitch at 48 kHz", hz2);
+    check (std::abs (rig2.out[0][0]) < 0.01, "Sampler: hit starts without a click", rig2.out[0][0]);
+}
+
+void testSamplerEnvelopeAndModes()
+{
+    EngineRig rig;
+    auto s = makeSample (sineData (48000.0, 200.0, 3.0), 48000.0);
+    rig.kit.samples[0] = s.get();
+    rig.kit.pads[0].oneShot = true;
+    rig.engine.noteOn (0, 1.0f);
+    rig.run (4800);
+    rig.engine.noteOff (0);
+    rig.run (24000);
+    check (peakOf (rig.out[0], 19200) > 0.2, "Sampler: one-shot pad ignores note-off", peakOf (rig.out[0], 19200));
+
+    EngineRig gate;
+    gate.kit.samples[1] = s.get();
+    gate.kit.pads[1].oneShot = false;
+    gate.kit.pads[1].releaseMs = 50.0f;
+    gate.engine.noteOn (1, 1.0f);
+    gate.run (4800);
+    gate.engine.noteOff (1);
+    gate.run (24000);
+    check (gate.engine.activeVoices() == 0 && peakOf (gate.out[0], 12000) < 1.0e-4,
+           "Sampler: held pad stops after release", peakOf (gate.out[0], 12000));
+
+    // Sample end: plays to its end and frees the voice, with no step at the end.
+    EngineRig shortRig;
+    auto sh = makeSample (std::vector<float> (2400, 0.5f), 48000.0);
+    shortRig.kit.samples[0] = sh.get();
+    shortRig.engine.noteOn (0, 1.0f);
+    shortRig.run (4800);
+    double worstStep = 0.0;
+    for (size_t i = 2300; i < 2500; ++i)
+        worstStep = std::max (worstStep, (double) std::abs (shortRig.out[0][i] - shortRig.out[0][i - 1]));
+    check (shortRig.engine.activeVoices() == 0 && worstStep < 0.05, "Sampler: sample end fades out, voice freed", worstStep);
+}
+
+void testSamplerChokeAndSteal()
+{
+    EngineRig rig;
+    auto s = makeSample (sineData (48000.0, 300.0, 3.0), 48000.0);
+    rig.kit.samples[4] = s.get();
+    rig.kit.samples[5] = s.get();
+    rig.kit.pads[4].choke = 1;
+    rig.kit.pads[5].choke = 1;
+    rig.engine.noteOn (5, 1.0f); // open hat
+    rig.run (2400);
+    rig.engine.noteOn (4, 1.0f); // closed hat chokes it
+    rig.run (2400);
+    check (rig.engine.padLevel (5) < 1.0e-6f && rig.engine.padLevel (4) > 0.1f, "Sampler: choke group cuts the other pad",
+           rig.engine.padLevel (5));
+
+    EngineRig many;
+    auto s2 = makeSample (sineData (48000.0, 300.0, 3.0), 48000.0);
+    many.kit.samples[0] = s2.get();
+    for (int i = 0; i < 80; ++i)
+        many.engine.noteOn (0, 0.5f);
+    many.run (4800);
     bool finite = true;
-    for (float x : many)
+    for (float x : many.out[0])
         finite = finite && std::isfinite (x);
-    check (finite && v.activeVoices() == ToneVoices::maxVoices, "Sampler: 60 notes on 16 voices stay finite", v.activeVoices());
+    check (finite && many.engine.activeVoices() <= SamplerEngine::maxVoices, "Sampler: 80 hits on 64 voices stay finite",
+           many.engine.activeVoices());
+    check (s2->voiceRefs.load() == many.engine.activeVoices(), "Sampler: voice references match playing voices",
+           s2->voiceRefs.load());
+}
+
+void testSamplerOutputs()
+{
+    EngineRig rig (48000.0, 4);
+    auto s = makeSample (sineData (48000.0, 300.0, 1.0), 48000.0);
+    rig.kit.samples[0] = s.get();
+    rig.kit.pads[0].output = 3;
+    rig.engine.noteOn (0, 1.0f);
+    rig.run (2400);
+    check (peakOf (rig.out[6]) > 0.2 && peakOf (rig.out[0]) < 1.0e-9, "Sampler: pad routed to output 7-8", peakOf (rig.out[6]));
+
+    EngineRig fallback (48000.0, 2);
+    fallback.kit.samples[0] = s.get();
+    fallback.kit.pads[0].output = 3;
+    fallback.engine.noteOn (0, 1.0f);
+    fallback.run (2400);
+    check (peakOf (fallback.out[0]) > 0.2, "Sampler: missing output falls back to main", peakOf (fallback.out[0]));
+}
+
+// Fake file on disk: frame i holds a known value.
+class RampSource : public StreamSource
+{
+public:
+    explicit RampSource (int64_t len) : length (len) {}
+    static float valueAt (int64_t i) { return (float) ((i % 9973) / 9973.0 - 0.5); }
+    bool read (int64_t start, float* const* dest, int numChannels, int numFrames) override
+    {
+        for (int c = 0; c < numChannels; ++c)
+            for (int i = 0; i < numFrames; ++i)
+                dest[c][i] = start + i < length ? valueAt (start + i) : 0.0f;
+        return true;
+    }
+    int64_t length;
+};
+
+void testSamplerStreaming()
+{
+    const int64_t len = 400000;
+    std::vector<float> full ((size_t) len);
+    for (int64_t i = 0; i < len; ++i)
+        full[(size_t) i] = RampSource::valueAt (i);
+    auto s = makeSample (full, 48000.0, 1000); // only 1000 frames in memory
+    s->stream = std::make_unique<RampSource> (len);
+
+    EngineRig rig;
+    rig.kit.samples[0] = s.get();
+    rig.kit.pads[0].velToVol = 0.0f;
+    rig.kit.pads[0].attackMs = 0.3f;
+    rig.engine.noteOn (0, 1.0f);
+    rig.run (200000, true);
+
+    // Same rate, no tuning: the output is the file itself (after the 0.3 ms attack).
+    double worst = 0.0;
+    for (size_t i = 100; i < 200000; ++i)
+        worst = std::max (worst, (double) std::abs (rig.out[0][i] - full[i]));
+    check (worst < 1.0e-3, "Sampler: streamed part matches the file across the preload edge", worst);
+    check (rig.engine.underruns() == 0, "Sampler: no stream underrun with a fast disk", rig.engine.underruns());
+
+    // Start point past the preload: still exact once the disk catches up.
+    EngineRig late;
+    late.kit.samples[0] = s.get();
+    late.kit.pads[0].velToVol = 0.0f;
+    late.kit.pads[0].start = 0.5f;
+    late.engine.noteOn (0, 1.0f);
+    late.run (20000, true);
+    const auto startFrame = (size_t) (0.5 * (double) (len - 1));
+    double worstLate = 0.0;
+    for (size_t i = 100; i < 20000; ++i)
+        worstLate = std::max (worstLate, (double) std::abs (late.out[0][i] - full[startFrame + i]));
+    check (worstLate < 1.0e-3, "Sampler: start point inside the streamed part plays the right audio", worstLate);
+}
+
+void testSampleTags()
+{
+    check (guessTag ("kick 01", "") == Tag::Kick, "Tags: kick from file name", 0.0);
+    check (guessTag ("808 long c", "") == Tag::Bass808, "Tags: 808", 0.0);
+    check (guessTag ("oh 02", "") == Tag::OpenHat, "Tags: OH = open hat", 0.0);
+    check (guessTag ("closed hihat", "") == Tag::Hat, "Tags: hihat", 0.0);
+    check (guessTag ("what", "") == Tag::Other, "Tags: 'hat' inside a word is not a hat", 0.0);
+    check (guessTag ("001", "snares/dry") == Tag::Snare, "Tags: folder name as fallback", 0.0);
+    check (guessTag ("\xc4\x91\xc3\xa0n b\xe1\xba\xa7u c3", "") == Tag::Folk, "Tags: dan bau (Vietnamese) is folk", 0.0);
+    check (looksLikeLoop ("guitar 92 bpm", "") && looksLikeLoop ("drum140bpm", "") && ! looksLikeLoop ("kick 1", ""),
+           "Tags: loops from names and tempos", 0.0);
+
+    bool allTagged = true;
+    for (const auto& r : recipes())
+        for (auto t : r.tags)
+            allTagged = allTagged && t != Tag::Other;
+    check (allTagged && recipes().size() == 5, "Recipes: 5 styles, every pad has a kind of sound", 0.0);
+    check (settingsForTag (Tag::Hat).choke == settingsForTag (Tag::OpenHat).choke && settingsForTag (Tag::Hat).choke > 0,
+           "Recipes: hats share a choke group", 0.0);
 }
 
 int main (int argc, char** argv)
@@ -1259,7 +1457,12 @@ int main (int argc, char** argv)
     testMixRules();
     testVocoder();
     testModulePresets();
-    testToneVoices();
+    testSamplerPitch();
+    testSamplerEnvelopeAndModes();
+    testSamplerChokeAndSteal();
+    testSamplerOutputs();
+    testSamplerStreaming();
+    testSampleTags();
 
     std::printf (failures == 0 ? "All DSP tests passed\n" : "%d DSP test(s) failed\n", failures);
     return failures == 0 ? 0 : 1;

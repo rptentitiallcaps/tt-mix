@@ -54,8 +54,11 @@ set(TTMIX_DSP_SOURCES
 
 # Sampler DSP (Bep Anh Trung 2): real-time code, no UI headers, tested in TTMixTests.
 set(TTSAMPLER_DSP_SOURCES
-    Source/sampler/dsp/ToneVoices.h
-    Source/sampler/dsp/ToneVoices.cpp)
+    Source/sampler/dsp/SampleData.h
+    Source/sampler/dsp/Kit.h
+    Source/sampler/dsp/SampleTags.h
+    Source/sampler/dsp/SamplerEngine.h
+    Source/sampler/dsp/SamplerEngine.cpp)
 
 # Interface font: Be Vietnam Pro (SIL Open Font License, see Resources/Fonts/OFL.txt).
 juce_add_binary_data(TTMixFonts
@@ -73,7 +76,9 @@ target_include_directories(BepCoreDsp INTERFACE Source)
 add_library(BepCoreUi INTERFACE)
 target_sources(BepCoreUi INTERFACE
     Source/ui/LookAndFeel.h
-    Source/ui/LookAndFeel.cpp)
+    Source/ui/LookAndFeel.cpp
+    Source/ui/DeviceStyle.h
+    Source/ui/DeviceStyle.cpp)
 target_include_directories(BepCoreUi INTERFACE Source)
 target_link_libraries(BepCoreUi INTERFACE TTMixFonts)
 
@@ -153,6 +158,13 @@ juce_add_plugin(BepAnhTrung2
 
 target_sources(BepAnhTrung2 PRIVATE
     ${TTSAMPLER_DSP_SOURCES}
+    Source/sampler/Recipes.h
+    Source/sampler/SampleLoader.h
+    Source/sampler/SampleLoader.cpp
+    Source/sampler/PackLibrary.h
+    Source/sampler/PackLibrary.cpp
+    Source/sampler/KitModel.h
+    Source/sampler/KitModel.cpp
     Source/sampler/SamplerProcessor.h
     Source/sampler/SamplerProcessor.cpp
     Source/sampler/SamplerEditor.h
