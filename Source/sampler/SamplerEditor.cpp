@@ -425,6 +425,12 @@ CookOverlay::CookOverlay (SamplerEditor& e) : editor (e)
                 fx.send[1] = (t == Tag::Vox && recipe != 3) ? 0.10f : 0.0f;
                 editor.proc.kit.setFx (base + i, fx);
                 auto p = editor.proc.kit.getPad (base + i);
+                for (const auto& en : editor.entries)
+                    if (en.loop && en.file == picks[(size_t) i])
+                    {
+                        applyLoopSettings (p);
+                        break;
+                    }
                 p.followKey = t == Tag::Bass808 || t == Tag::Bass || t == Tag::Keys || t == Tag::Folk || t == Tag::Vox;
                 editor.proc.kit.setPad (base + i, p);
             }

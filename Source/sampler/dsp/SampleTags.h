@@ -92,6 +92,13 @@ inline Tag guessTag (std::string_view fileName, std::string_view folders) noexce
     return t != Tag::Other ? t : detail::fromName (folders);
 }
 
+// A sound the analysis says is a loop: it has a tempo and is at least one bar (4 beats) long.
+// A held chord of 2 s has a tempo too, but is a one-shot.
+inline bool soundsLikeLoop (double bpm, double seconds) noexcept
+{
+    return bpm > 0.0 && seconds >= 1.5 && seconds * bpm / 60.0 >= 4.0;
+}
+
 // Loops: the name says loop, or carries a tempo ("92 bpm", "140bpm").
 inline bool looksLikeLoop (std::string_view fileName, std::string_view folders) noexcept
 {

@@ -1406,6 +1406,17 @@ void testSampleTags()
     check (looksLikeLoop ("guitar 92 bpm", "") && looksLikeLoop ("drum140bpm", "") && ! looksLikeLoop ("kick 1", ""),
            "Tags: loops from names and tempos", 0.0);
 
+    // A tempo alone does not make a loop: a 1.8 s chord at 100 bpm is 3 beats (less than a bar).
+    check (soundsLikeLoop (100.0, 9.6) && soundsLikeLoop (112.5, 8.0) && ! soundsLikeLoop (100.0, 1.8)
+               && ! soundsLikeLoop (0.0, 9.6) && ! soundsLikeLoop (100.0, 1.0),
+           "Library: loop needs a tempo and at least one bar", 0.0);
+    {
+        PadSettings lp;
+        applyLoopSettings (lp);
+        check (! lp.oneShot && lp.sync && lp.stretch == (int) StretchMode::Tonal && lp.releaseMs > 0.0f,
+               "Recipes: a loop on a pad is held and follows the song tempo", 0.0);
+    }
+
     bool allTagged = true;
     for (const auto& r : recipes())
         for (auto t : r.tags)
@@ -1804,7 +1815,26 @@ void testSamplerPhase4()
         rig3.kit.pads[0].gainDb = -24.0f;
         rig3.engine.noteOn (0, 1.0f);
         rig3.run (24000);
-        check (peakOf (rig3.out[0], 0, 2400) > 4.0f * peakOf (rig3.out[0], 19200, 24000), "Mod: envelope -> volume", 0.0);
+        // The boost is capped at +6 dB, so the start is about twice as loud as the tail (was 24 dB before the cap).
+        check (peakOf (rig3.out[0], 0, 2400) > 1.7f * peakOf (rig3.out[0], 19200, 24000), "Mod: envelope -> volume", 0.0);
+
+        // Volume modulation cuts down to -24 dB but boosts at most +6 dB.
+        check (std::abs (volumeModDb (1.0f) - 6.0f) < 1.0e-4f && std::abs (volumeModDb (-1.0f) + 24.0f) < 1.0e-4f && std::abs (volumeModDb (0.1f) - 2.4f) < 1.0e-4f,
+               "Mod: volume modulation range -24 dB, ceiling +6 dB", volumeModDb (1.0f));
+        EngineRig rigBase, rigBoost;
+        for (auto* r : { &rigBase, &rigBoost })
+        {
+            r->kit.samples[0] = s.get();
+            r->kit.pads[0].gainDb = -24.0f;
+        }
+        rigBoost.kit.pads[0].mod[0] = { (int) ModSource::Macro1, (int) ModTarget::Volume, 1.0f };
+        rigBoost.engine.setMacro (0, 1.0f);
+        rigBase.engine.noteOn (0, 1.0f);
+        rigBoost.engine.noteOn (0, 1.0f);
+        rigBase.run (24000);
+        rigBoost.run (24000);
+        const float boost = peakOf (rigBoost.out[0], 4800, 24000) / std::max (1.0e-9f, peakOf (rigBase.out[0], 4800, 24000));
+        check (boost > 1.7f && boost < 2.3f, "Mod: volume modulation at full amount boosts +6 dB, not +24", boost);
     }
 
     // Multi-sample keys: each note plays the pad whose root is nearest.
