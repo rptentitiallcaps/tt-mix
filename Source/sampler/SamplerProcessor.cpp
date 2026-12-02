@@ -66,6 +66,7 @@ void SamplerProcessor::prepareToPlay (double sampleRate, int)
     disk.stopThread (2000);
     engine.prepare (sampleRate);
     kit.setPlayback (sampleRate);
+    currentRate = sampleRate;
     aftertouchPoly = aftertouchChannel = 0.0f;
     keyboard.reset();
     gainCoef = (float) (1.0 - std::exp (-1.0 / (0.02 * sampleRate)));
@@ -173,10 +174,13 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             for (int i = 0; i < n; ++i)
             {
                 const int e = padEvents[(size_t) (start + i)];
+                const double t = (double) samplesPlayed / currentRate;
                 if ((e & 1) != 0)
                     engine.noteOn (e / 2, 0.85f);
                 else
                     engine.noteOff (e / 2);
+                if (e / 2 < numPads)
+                    pushNote (t, defaultNoteForPad (e / 2), (e & 1) != 0 ? 0.85f : 0.0f);
             }
         };
         apply (scope.startIndex1, scope.blockSize1);
@@ -221,6 +225,8 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         pos = juce::jmax (pos, at);
 
         const auto msg = meta.getMessage();
+        if (msg.isNoteOnOrOff())
+            pushNote ((double) (samplesPlayed + at) / currentRate, msg.getNoteNumber(), msg.isNoteOn() ? msg.getFloatVelocity() : 0.0f);
         if (snap == nullptr)
             continue;
         const bool keys = snap->keys.enabled;
@@ -278,6 +284,8 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             engine.setPitchBend ((float) (msg.getPitchWheelValue() - 8192) / 8192.0f);
     }
     renderRange (pos, numSamples - pos);
+    samplesPlayed += numSamples;
+    audioClock.store ((double) samplesPlayed / currentRate);
 
     // Master output level (smoothed) on every output.
     const float target = juce::Decibels::decibelsToGain (outGainDb->load());
@@ -299,6 +307,123 @@ void SamplerProcessor::applyCcValues()
         // Cleared only if no newer CC came in meanwhile.
         ccPending[(size_t) i].compare_exchange_strong (v, -1.0f);
     }
+}
+
+void SamplerProcessor::pushNote (double time, int note, float velocity) noexcept
+{
+    const auto scope = noteFifo.write (1);
+    if (scope.blockSize1 > 0)
+        noteEvents[(size_t) scope.startIndex1] = { time, note, velocity };
+}
+
+void SamplerProcessor::drainNotes()
+{
+    const auto scope = noteFifo.read (noteFifo.getNumReady());
+    for (int i = 0; i < scope.blockSize1; ++i)
+        recentNotes.push_back (noteEvents[(size_t) (scope.startIndex1 + i)]);
+    for (int i = 0; i < scope.blockSize2; ++i)
+        recentNotes.push_back (noteEvents[(size_t) (scope.startIndex2 + i)]);
+    const double oldest = audioClock.load() - 60.0;
+    while (! recentNotes.empty() && recentNotes.front().time < oldest)
+        recentNotes.pop_front();
+}
+
+int SamplerProcessor::notesInLastMinute() const
+{
+    int n = 0;
+    for (const auto& e : recentNotes)
+        n += e.velocity > 0.0f ? 1 : 0;
+    return n;
+}
+
+juce::File SamplerProcessor::keepLastMinute()
+{
+    drainNotes();
+    double first = -1.0;
+    for (const auto& e : recentNotes)
+        if (e.velocity > 0.0f)
+        {
+            first = e.time;
+            break;
+        }
+    if (first < 0.0)
+        return {};
+
+    constexpr int ppq = 960;
+    const double bpm = kit.currentTempo();
+    auto ticks = [&] (double t) { return (t - first) * bpm / 60.0 * ppq; };
+    juce::MidiMessageSequence seq;
+    seq.addEvent (juce::MidiMessage::tempoMetaEvent ((int) std::lround (60.0e6 / bpm)), 0.0);
+    std::array<bool, 128> on {};
+    double last = 0.0;
+    for (const auto& e : recentNotes)
+    {
+        if (e.time < first || e.note < 0 || e.note > 127)
+            continue;
+        const double t = ticks (e.time);
+        if (e.velocity > 0.0f)
+        {
+            seq.addEvent (juce::MidiMessage::noteOn (1, e.note, juce::jlimit (0.01f, 1.0f, e.velocity)), t);
+            on[(size_t) e.note] = true;
+        }
+        else if (on[(size_t) e.note])
+        {
+            seq.addEvent (juce::MidiMessage::noteOff (1, e.note), t);
+            on[(size_t) e.note] = false;
+        }
+        last = t;
+    }
+    // Notes still held end a sixteenth after the last event.
+    for (int n = 0; n < 128; ++n)
+        if (on[(size_t) n])
+            seq.addEvent (juce::MidiMessage::noteOff (1, n), last + ppq / 4.0);
+    seq.updateMatchedPairs();
+
+    juce::MidiFile file;
+    file.setTicksPerQuarterNote (ppq);
+    file.addTrack (seq);
+    const auto out = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("Bep Anh Trung 2 - y tuong.mid");
+    out.deleteFile();
+    juce::FileOutputStream stream (out);
+    if (! stream.openedOk() || ! file.writeTo (stream))
+        return {};
+    return out;
+}
+
+juce::File SamplerProcessor::saveRecording (const juce::String& name)
+{
+    std::vector<float> l, r;
+    engine.takeCapture (l, r);
+    // Trim the silence before the first sound and after the last (-60 dBFS), keep 5 ms.
+    const float floor = 0.001f;
+    size_t from = 0, to = l.size();
+    while (from < to && std::abs (l[from]) < floor && std::abs (r[from]) < floor)
+        ++from;
+    while (to > from && std::abs (l[to - 1]) < floor && std::abs (r[to - 1]) < floor)
+        --to;
+    const auto rate = engine.getSampleRate();
+    const auto pad = (size_t) (0.005 * rate);
+    from = from > pad ? from - pad : 0;
+    to = juce::jmin (l.size(), to + pad);
+    if (to <= from + 16)
+        return {};
+
+    const auto dir = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Bep Anh Trung 2").getChildFile ("Resample");
+    dir.createDirectory();
+    const auto file = dir.getNonexistentChildFile (juce::File::createLegalFileName (name), ".wav", false);
+    juce::AudioBuffer<float> buffer (2, (int) (to - from));
+    buffer.copyFrom (0, 0, l.data() + from, (int) (to - from));
+    buffer.copyFrom (1, 0, r.data() + from, (int) (to - from));
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::OutputStream> stream (file.createOutputStream());
+    if (stream == nullptr)
+        return {};
+    auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions().withSampleRate (rate).withNumChannels (2).withBitsPerSample (24));
+    if (writer == nullptr)
+        return {};
+    writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples());
+    writer.reset();
+    return file;
 }
 
 juce::AudioProcessorEditor* SamplerProcessor::createEditor()

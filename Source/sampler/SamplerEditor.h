@@ -215,6 +215,8 @@ private:
 
     ChopView chopView { *this };
     LibraryTable libraryTable { *this };
+    GuideView guideView { *this };
+    ResampleBar resampleBar { *this };
     KeysView keysView { *this };
     StretchView stretchView { *this };
     FxView fxView { *this };

@@ -2124,4 +2124,300 @@ void LibraryTable::mouseExit (const juce::MouseEvent& e)
     if (! table.getScreenBounds().contains (e.getScreenPosition()))
         editor.hoverEntry (-1);
 }
+
+// ---- GuideView ---------------------------------------------------------------------------------
+
+namespace
+{
+    // Peak, loudest 50 ms and where the sound begins, over the part of the sample in memory.
+    void measure (const SampleData& s, GuidePad& g)
+    {
+        const auto n = (size_t) juce::jmin<int64_t> (s.preloadLength, (int64_t) s.preload[0].size());
+        if (n == 0)
+            return;
+        const float* l = s.preload[0].data();
+        const float* r = s.numChannels > 1 && s.preload[1].size() >= n ? s.preload[1].data() : l;
+        const size_t win = juce::jmax<size_t> (16, (size_t) (0.05 * s.sampleRate));
+        double sum = 0.0, best = 0.0;
+        size_t first = n;
+        for (size_t i = 0; i < n; ++i)
+        {
+            const float a = juce::jmax (std::abs (l[i]), std::abs (r[i]));
+            g.peak = juce::jmax (g.peak, a);
+            if (first == n && a > 0.00316f)
+                first = i;
+            const double e = 0.5 * ((double) l[i] * l[i] + (double) r[i] * r[i]);
+            sum += e;
+            if (i >= win)
+                sum -= 0.5 * ((double) l[i - win] * l[i - win] + (double) r[i - win] * r[i - win]);
+            best = juce::jmax (best, sum);
+        }
+        g.rmsDb = (float) (10.0 * std::log10 (juce::jmax (1.0e-12, best / (double) win)));
+        g.soundStart = first < n ? (float) ((double) first / (double) juce::jmax<int64_t> (1, s.length)) : 0.0f;
+        g.seconds = (double) s.length / juce::jmax (1.0, s.sampleRate);
+    }
+
+    String padLabel (int pad)
+    {
+        return String::charToString ((juce::juce_wchar) ('A' + pad / padsPerBank)) + String (pad % padsPerBank + 1);
+    }
+}
+
+GuideView::GuideView (SamplerEditor& e) : editor (e)
+{
+    fixAll.setButtonText (juce::String::fromUTF8 ("S\xe1\xbb\xac" "A H\xe1\xba\xbeT"));
+    fixAll.onClick = [this] {
+        const auto list = issues;
+        for (const auto& is : list)
+            apply (is);
+        refresh();
+    };
+    addAndMakeVisible (fixAll);
+}
+
+void GuideView::refresh()
+{
+    bank = editor.getBank();
+    auto& kit = editor.proc.kit;
+    std::array<GuidePad, padsPerBank> pads {};
+    for (int i = 0; i < padsPerBank; ++i)
+    {
+        const int pad = bank * padsPerBank + i;
+        const auto* smp = kit.getSample (pad);
+        if (smp == nullptr || kit.getPath (pad).isEmpty())
+            continue;
+        auto& g = pads[(size_t) i];
+        const auto& p = kit.getPad (pad);
+        g.used = true;
+        g.tag = kit.getTag (pad);
+        g.loop = smp->info.bpm > 0.0 && smp->length > (int64_t) (1.5 * smp->sampleRate);
+        g.gainDb = p.gainDb;
+        g.tune = p.tune;
+        g.note = smp->info.note;
+        g.followKey = p.followKey;
+        g.start = p.start;
+        g.choke = p.choke;
+        measure (*smp, g);
+    }
+    const auto& song = kit.getSong();
+    issues = checkBank (pads, song.key, song.minor);
+
+    fixButtons.clear();
+    for (size_t i = 0; i < issues.size(); ++i)
+    {
+        auto* b = fixButtons.add (new juce::TextButton (juce::String::fromUTF8 ("S\xe1\xbb\xac" "A")));
+        const auto is = issues[i];
+        b->onClick = [this, is] { apply (is); refresh(); };
+        addAndMakeVisible (b);
+    }
+    fixAll.setVisible (! issues.empty());
+    resized();
+    repaint();
+}
+
+void GuideView::apply (const GuideIssue& is)
+{
+    auto& kit = editor.proc.kit;
+    const int pad = bank * padsPerBank + is.pad;
+    auto p = kit.getPad (pad);
+    switch (is.kind)
+    {
+        case GuideKind::Clip:
+        case GuideKind::Level: p.gainDb = is.fix; break;
+        case GuideKind::OffKey: p.tune = juce::jlimit (-24.0f, 24.0f, is.fix); break;
+        case GuideKind::Silence: p.start = juce::jlimit (0.0f, juce::jmax (0.0f, p.end - 0.001f), is.fix); break;
+        case GuideKind::Choke:
+        {
+            p.choke = (int) is.fix;
+            const int other = bank * padsPerBank + (int) is.amount;
+            auto q = kit.getPad (other);
+            q.choke = (int) is.fix;
+            kit.setPad (other, q);
+            break;
+        }
+        default: break;
+    }
+    kit.setPad (pad, p);
+}
+
+juce::Rectangle<int> GuideView::rowArea (int i) const
+{
+    return { 16, 60 + i * 34, getWidth() - 32, 30 };
+}
+
+void GuideView::paint (juce::Graphics& g)
+{
+    drawHudPanel (g, getLocalBounds().toFloat(), false, 8.0f);
+    g.setColour (colours::textDim);
+    g.setFont (hudFont (10.5f));
+    g.drawText (juce::String::fromUTF8 ("// D\xe1\xba\xaaN \xc4\x90\xc6\xaf\xe1\xbb\x9cNG \xc2\xb7 BANK ") + String::charToString ((juce::juce_wchar) ('A' + bank)), 16, 14, 300, 18,
+                juce::Justification::centredLeft);
+
+    if (issues.empty())
+    {
+        g.setColour (colours::accent);
+        g.setFont (hudFont (22.0f, true));
+        g.drawText (juce::String::fromUTF8 ("\xe1\xbb\x94N"), getLocalBounds().withTrimmedTop (40), juce::Justification::centred);
+        return;
+    }
+
+    auto& kit = editor.proc.kit;
+    for (size_t i = 0; i < issues.size(); ++i)
+    {
+        const auto& is = issues[i];
+        auto r = rowArea ((int) i);
+        if (r.getBottom() > getHeight() - 8)
+            break;
+        g.setColour (juce::Colour (0xff0c171f));
+        g.fillRoundedRectangle (r.toFloat(), 4.0f);
+        r.reduce (10, 0);
+        const int pad = bank * padsPerBank + is.pad;
+        g.setFont (hudFont (12.0f, true));
+        g.setColour (colours::accent);
+        g.drawText (padLabel (pad), r.removeFromLeft (36), juce::Justification::centredLeft);
+        g.setFont (hudFont (12.0f));
+        g.setColour (colours::text);
+        g.drawText (kit.getName (pad), r.removeFromLeft (r.getWidth() * 45 / 100), juce::Justification::centredLeft, true);
+
+        String what;
+        switch (is.kind)
+        {
+            case GuideKind::Clip: what = "CLIP +" + String (is.amount, 1) + " dB"; break;
+            case GuideKind::Level: what = (is.amount > 0.0f ? juce::String::fromUTF8 ("TO +") : juce::String::fromUTF8 ("NH\xe1\xbb\x8e ")) + String (is.amount, 1) + " dB"; break;
+            case GuideKind::OffKey: what = juce::String::fromUTF8 ("L\xe1\xbb\x86" "CH T\xc3\x94NG ") + String (is.amount > 0.0f ? "+" : "") + String ((int) is.amount) + " st"; break;
+            case GuideKind::Silence: what = juce::String::fromUTF8 ("KHO\xe1\xba\xa2NG L\xe1\xba\xb6NG ") + String (juce::roundToInt (is.amount * 1000.0f)) + " ms"; break;
+            case GuideKind::Choke: what = juce::String::fromUTF8 ("NH\xc3\x93M CH\xe1\xba\xb6N V\xe1\xbb\x9aI ") + padLabel (bank * padsPerBank + (int) is.amount); break;
+            default: break;
+        }
+        g.setColour (is.kind == GuideKind::Clip ? colours::hot : colours::warn);
+        g.setFont (hudFont (11.5f, true));
+        g.drawText (what, r.withTrimmedRight (70), juce::Justification::centredLeft);
+    }
+}
+
+void GuideView::resized()
+{
+    fixAll.setBounds (getWidth() - 16 - 100, 10, 100, 26);
+    for (int i = 0; i < fixButtons.size(); ++i)
+    {
+        const auto r = rowArea (i);
+        fixButtons[i]->setBounds (r.getRight() - 64, r.getY() + 3, 56, r.getHeight() - 6);
+        fixButtons[i]->setVisible (r.getBottom() <= getHeight() - 8);
+    }
+}
+
+// ---- ResampleBar -------------------------------------------------------------------------------
+
+ResampleBar::ResampleBar (SamplerEditor& e) : editor (e), keepBox (e.proc)
+{
+    padRec.setButtonText ("THU PAD");
+    padRec.setTooltip (juce::String::fromUTF8 ("Thu pad \xc4\x91" "ang ch\xe1\xbb\x8dn (c\xe1\xba\xa3 FX) th\xc3\xa0nh sample m\xe1\xbb\x9bi"));
+    padRec.onClick = [this] { toggle (editor.getSelectedPad()); };
+    kitRec.setButtonText ("THU KIT");
+    kitRec.setTooltip (juce::String::fromUTF8 ("Thu c\xe1\xba\xa3 kit th\xc3\xa0nh sample m\xe1\xbb\x9bi"));
+    kitRec.onClick = [this] { toggle (-1); };
+    keepBox.setTooltip (juce::String::fromUTF8 ("K\xc3\xa9o ra DAW: MIDI 60 gi\xc3\xa2y v\xe1\xbb\xab" "a ch\xc6\xa1i"));
+    for (juce::Component* c : { (juce::Component*) &padRec, (juce::Component*) &kitRec, (juce::Component*) &keepBox })
+        addAndMakeVisible (c);
+}
+
+void ResampleBar::toggle (int source)
+{
+    auto& engine = editor.proc.engine;
+    if (recording != -2)
+    {
+        engine.stopCapture();
+        stopAsked = juce::Time::getMillisecondCounterHiRes();
+        return;
+    }
+    if (source >= 0 && editor.proc.kit.getPath (source).isEmpty())
+        return;
+    recording = source;
+    recordedPad = source;
+    engine.startCapture (source);
+}
+
+void ResampleBar::poll()
+{
+    auto& engine = editor.proc.engine;
+    auto& kit = editor.proc.kit;
+    if (recording != -2 && engine.captureReady())
+    {
+        const String name = recordedPad >= 0 ? kit.getName (recordedPad) + " resample" : String ("Kit resample");
+        const auto tag = recordedPad >= 0 ? kit.getTag (recordedPad) : Tag::Other;
+        recording = -2;
+        const auto file = editor.proc.saveRecording (name);
+        if (file.existsAsFile())
+        {
+            // The first empty pad from the current bank on.
+            for (int i = 0; i < numPads; ++i)
+            {
+                const int pad = (editor.getBank() * padsPerBank + i) % numPads;
+                if (kit.getPath (pad).isEmpty())
+                {
+                    kit.assign (pad, file, tag, true);
+                    editor.setBank (pad / padsPerBank);
+                    editor.selectPad (pad);
+                    break;
+                }
+            }
+        }
+    }
+
+    // No audio running (no device, host stopped): the stop is never confirmed, give up after 1 s.
+    if (recording != -2 && stopAsked > 0.0 && ! engine.captureReady() && juce::Time::getMillisecondCounterHiRes() - stopAsked > 1000.0)
+        recording = -2;
+    if (recording == -2)
+        stopAsked = 0.0;
+
+    const bool on = recording != -2;
+    const String time = on ? juce::String::fromUTF8 ("D\xe1\xbb\xaaNG ") + String (engine.capturedSeconds(), 1) + " s" : String();
+    padRec.setButtonText (on && recording >= 0 ? time : String ("THU PAD"));
+    kitRec.setButtonText (on && recording == -1 ? time : String ("THU KIT"));
+    padRec.setToggleState (on && recording >= 0, juce::dontSendNotification);
+    kitRec.setToggleState (on && recording == -1, juce::dontSendNotification);
+    padRec.setEnabled (! on || recording >= 0);
+    kitRec.setEnabled (! on || recording == -1);
+
+    const int n = editor.proc.notesInLastMinute();
+    if (n != keepBox.shown)
+    {
+        keepBox.shown = n;
+        keepBox.repaint();
+    }
+}
+
+void ResampleBar::resized()
+{
+    auto r = getLocalBounds();
+    const int w = (r.getWidth() - 12) / 3;
+    padRec.setBounds (r.removeFromLeft (w));
+    r.removeFromLeft (6);
+    kitRec.setBounds (r.removeFromLeft (w));
+    r.removeFromLeft (6);
+    keepBox.setBounds (r);
+}
+
+void ResampleBar::KeepBox::paint (juce::Graphics& g)
+{
+    const auto r = getLocalBounds().toFloat().reduced (0.5f);
+    const bool has = shown > 0;
+    g.setColour (has ? colours::accent.withAlpha (0.15f) : juce::Colour (0xff0c171f));
+    g.fillRoundedRectangle (r, 4.0f);
+    g.setColour (has ? colours::accent : colours::outline);
+    g.drawRoundedRectangle (r, 4.0f, 1.0f);
+    g.setFont (hudFont (11.5f, true));
+    g.setColour (has ? colours::text : colours::textDim);
+    g.drawText (juce::String::fromUTF8 ("GI\xe1\xbb\xae L\xe1\xba\xa0I") + (has ? juce::String::fromUTF8 (" \xc2\xb7 ") + String (shown) : String()), getLocalBounds(), juce::Justification::centred);
+}
+
+void ResampleBar::KeepBox::mouseDrag (const juce::MouseEvent& e)
+{
+    if (dragging || e.getDistanceFromDragStart() < 4)
+        return;
+    dragging = true;
+    const auto file = proc.keepLastMinute();
+    if (file.existsAsFile())
+        juce::DragAndDropContainer::performExternalDragDropOfFiles ({ file.getFullPathName() }, false, this);
+}
 } // namespace ttmix::sampler

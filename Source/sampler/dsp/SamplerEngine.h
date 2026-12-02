@@ -58,6 +58,19 @@ public:
     // A pad routed to an output that is missing plays on output 0.
     void render (float* const* outs, int numPairs, int numSamples) noexcept;
 
+    // Lay mau lai: records one pad after its FX (source = pad) or the whole kit (source = -1)
+    // into a buffer made in prepare (maxCaptureSeconds). UI thread: start, stop, then take once
+    // captureReady() (the audio thread confirms the stop; it also stops when the buffer is full).
+    static constexpr double maxCaptureSeconds = 30.0;
+    void startCapture (int source) noexcept;
+    void stopCapture() noexcept { captureWanted.store (captureOff); }
+    bool isCapturing() const noexcept { return captureWanted.load() != captureOff || captureRunning.load(); }
+    bool captureReady() const noexcept { return captureDone.load(); }
+    double capturedSeconds() const noexcept { return (double) captureLength.load() / sampleRate; }
+    // Copies the recording (frames) and clears the ready flag. UI thread.
+    void takeCapture (std::vector<float>& left, std::vector<float>& right);
+    double getSampleRate() const noexcept { return sampleRate; }
+
     // Disk thread: one pass over the streaming voices. Returns true when it read something.
     bool serviceStreams() noexcept;
     // Sample the disk thread is reading right now (the GC must not free it).
@@ -146,6 +159,12 @@ private:
     std::vector<float> padBus;
     std::array<bool, numPads> routed {};
     std::vector<float> sendBus;
+    static constexpr int captureOff = -2;
+    std::vector<float> capture[2];
+    std::atomic<int> captureWanted { captureOff };   // set by the UI
+    std::atomic<bool> captureRunning { false }, captureDone { false };
+    std::atomic<int64_t> captureLength { 0 };
+    int captureSource = captureOff;                  // audio thread's copy for this chunk
     std::array<int8_t, 128> keyMap {};       // incoming note -> note played (-1 = not held)
     std::array<int8_t, 32> heldKeys {};      // played notes held, oldest first (mono/slide)
     int numHeld = 0;

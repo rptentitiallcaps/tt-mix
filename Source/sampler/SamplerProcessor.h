@@ -10,6 +10,8 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 
+#include <deque>
+
 namespace ttmix::sampler
 {
 // Parameter IDs are permanent once released (old projects depend on them).
@@ -64,6 +66,14 @@ public:
     int getMacroCC (int i) const noexcept { return macroCC[(size_t) i].load(); }
     void clearMacroCC (int i) { macroCC[(size_t) i].store (-1); }
 
+    // Ghi lai y tuong: the notes played in the last 60 s (host MIDI and pad clicks).
+    int notesInLastMinute() const;
+    juce::File keepLastMinute();           // a .mid in the temp folder (none: no notes)
+
+    // Lay mau lai: writes the engine's recording as a WAV (silence trimmed) in
+    // Documents/Bep Anh Trung 2/Resample and returns it (none: nothing heard).
+    juce::File saveRecording (const juce::String& name);
+
     // Host tempo seen by the last block (0 = none).
     double getHostBpm() const noexcept { return hostBpm.load(); }
 
@@ -94,12 +104,24 @@ private:
     {
     public:
         explicit CcTimer (SamplerProcessor& p) : owner (p) {}
-        void timerCallback() override { owner.applyCcValues(); }
+        void timerCallback() override
+        {
+            owner.applyCcValues();
+            owner.drainNotes();
+        }
 
     private:
         SamplerProcessor& owner;
     };
     void applyCcValues();
+    void drainNotes();
+
+    struct NoteEvent
+    {
+        double time = 0.0;   // seconds on the audio clock
+        int note = 0;
+        float velocity = 0.0f; // 0 = note off
+    };
 
     static BusesProperties makeBuses();
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -112,6 +134,13 @@ private:
     std::atomic<int> learning { -1 };
     float aftertouchPoly = 0.0f, aftertouchChannel = 0.0f;
     CcTimer ccTimer { *this };
+    juce::AbstractFifo noteFifo { 2048 };
+    std::array<NoteEvent, 2048> noteEvents {};
+    std::deque<NoteEvent> recentNotes;      // message thread
+    std::atomic<double> audioClock { 0.0 };
+    int64_t samplesPlayed = 0;
+    double currentRate = 44100.0;
+    void pushNote (double time, int note, float velocity) noexcept;
     std::atomic<int> previewRequest { 0 }; // 1 = start, 2 = stop
     juce::AbstractFifo padFifo { 128 };     // UI pad hits: pad * 2 + (down ? 1 : 0)
     std::array<int, 128> padEvents {};
