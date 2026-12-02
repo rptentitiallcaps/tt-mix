@@ -51,6 +51,13 @@ public:
     // Plays a file from the library once (the preview slot). Message thread.
     void preview (const juce::File&);
     void stopPreview() { previewRequest.store (2); }
+    // Plays part of a file (a chop slice); the file is loaded whole. Message thread.
+    void previewSlice (const juce::File&, float start, float end);
+
+    // A pad hit from the UI (always the pad, also in keys mode). Message thread.
+    void triggerPad (int pad, bool down);
+    // Host tempo seen by the last block (0 = none).
+    double getHostBpm() const noexcept { return hostBpm.load(); }
 
     juce::AudioProcessorValueTreeState state;
     juce::MidiKeyboardState keyboard; // pads clicked in the UI and notes from the host
@@ -80,6 +87,9 @@ private:
     DiskThread disk { engine };
     std::atomic<float>* outGainDb = nullptr;
     std::atomic<int> previewRequest { 0 }; // 1 = start, 2 = stop
+    juce::AbstractFifo padFifo { 128 };     // UI pad hits: pad * 2 + (down ? 1 : 0)
+    std::array<int, 128> padEvents {};
+    std::atomic<double> hostBpm { 0.0 };
     juce::String previewPath;
     float outGainSmoothed = 1.0f, gainCoef = 0.01f;
 

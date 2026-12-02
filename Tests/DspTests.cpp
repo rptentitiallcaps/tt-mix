@@ -11,6 +11,8 @@
 #include "dsp/Modules.h"
 #include "dsp/ModulePresets.h"
 #include "sampler/dsp/SamplerEngine.h"
+#include "sampler/dsp/Scales.h"
+#include "sampler/dsp/Slicer.h"
 #include "sampler/dsp/SampleTags.h"
 #include "sampler/Recipes.h"
 
@@ -1408,6 +1410,187 @@ void testSampleTags()
            "Recipes: hats share a choke group", 0.0);
 }
 
+double segmentHz (const std::vector<float>& v, size_t from, size_t to, double sr)
+{
+    return zeroCrossHz (std::vector<float> (v.begin() + (std::ptrdiff_t) from, v.begin() + (std::ptrdiff_t) to), 0, sr);
+}
+
+void testSamplerKeys()
+{
+    // Root A3 (57) = the 220 Hz sample as it is; A4 plays an octave up.
+    EngineRig rig;
+    auto s = makeSample (sineData (48000.0, 220.0, 4.0), 48000.0);
+    rig.kit.samples[0] = s.get();
+    rig.kit.pads[0].oneShot = true; // keys ignore one-shot: note-off releases
+    rig.kit.keys.sourcePad = 0;
+    rig.kit.keys.rootNote = 57;
+    rig.engine.keyOn (69, 1.0f);
+    rig.run (9600);
+    check (std::abs (zeroCrossHz (rig.out[0], 480, 48000.0) - 440.0) < 8.0, "Keys: A4 over root A3 plays an octave up",
+           zeroCrossHz (rig.out[0], 480, 48000.0));
+    rig.engine.keyOff (69);
+    rig.run (48000);
+    check (rig.engine.activeVoices() == 0, "Keys: note-off releases even on a one-shot pad", rig.engine.activeVoices());
+
+    // Pitch bend +1 with range 12 = an octave.
+    rig.kit.keys.bendRange = 12;
+    rig.engine.setPitchBend (1.0f);
+    rig.engine.keyOn (57, 1.0f);
+    rig.run (9600);
+    check (std::abs (zeroCrossHz (rig.out[0], 2400, 48000.0) - 440.0) < 8.0, "Keys: full bend at range 12 = +1 octave",
+           zeroCrossHz (rig.out[0], 2400, 48000.0));
+    rig.engine.setPitchBend (0.0f);
+    rig.engine.allNotesOff();
+    rig.run (4800);
+
+    // Poly: two notes, two voices. A pad note-off does not stop them.
+    rig.engine.keyOn (57, 1.0f);
+    rig.engine.keyOn (64, 1.0f);
+    rig.run (2400);
+    rig.engine.noteOff (0);
+    rig.run (2400);
+    check (rig.engine.activeVoices() == 2, "Keys: poly plays two voices, pad note-off leaves them", rig.engine.activeVoices());
+    rig.engine.allNotesOff();
+    rig.run (4800);
+
+    // Slide: one voice, no new attack, back to the held note on release.
+    rig.kit.keys.mode = 2;
+    rig.kit.keys.glideMs = 0.0f;
+    rig.kit.pads[0].attackMs = 50.0f;
+    rig.engine.keyOn (57, 1.0f);
+    rig.run (9600);
+    rig.engine.keyOn (69, 1.0f);
+    rig.run (9600);
+    float lowest = 1.0f;
+    for (size_t i = 2400; i < 9600; i += 240)
+    {
+        float peak = 0.0f;
+        for (size_t j = i; j < i + 240; ++j)
+            peak = std::max (peak, std::abs (rig.out[0][j]));
+        lowest = std::min (lowest, peak);
+    }
+    check (rig.engine.activeVoices() == 1, "Keys slide: one voice", rig.engine.activeVoices());
+    check (lowest > 0.3f, "Keys slide: no new attack on the second note", lowest);
+    check (std::abs (zeroCrossHz (rig.out[0], 2400, 48000.0) - 440.0) < 8.0, "Keys slide: second note sounds",
+           zeroCrossHz (rig.out[0], 2400, 48000.0));
+    rig.engine.keyOff (69);
+    rig.run (9600);
+    check (std::abs (zeroCrossHz (rig.out[0], 2400, 48000.0) - 220.0) < 8.0, "Keys slide: release goes back to the held note",
+           zeroCrossHz (rig.out[0], 2400, 48000.0));
+    rig.engine.keyOff (57);
+    rig.run (48000);
+
+    // Glide: 100 ms from A3 to A4 passes through the notes in between.
+    rig.kit.keys.glideMs = 100.0f;
+    rig.engine.keyOn (57, 1.0f);
+    rig.run (4800);
+    rig.engine.keyOn (69, 1.0f);
+    rig.run (9600);
+    const double mid = segmentHz (rig.out[0], 1200, 3600, 48000.0);
+    const double end = segmentHz (rig.out[0], 6000, 9600, 48000.0);
+    check (mid > 250.0 && mid < 410.0, "Keys glide: halfway between the notes", mid);
+    check (std::abs (end - 440.0) < 10.0, "Keys glide: arrives at the target", end);
+    rig.engine.allNotesOff();
+    rig.run (4800);
+
+    // Scale lock: ngu cung Bac in C (C D F G A). E -> F, C# -> C.
+    check (quantizeToScale (64, (int) Scale::PentaNorth, 0) == 65, "Scale: E moves to F in ngu cung Bac", quantizeToScale (64, 1, 0));
+    check (quantizeToScale (61, (int) Scale::PentaNorth, 0) == 60, "Scale: C# goes down to C on a tie", quantizeToScale (61, 1, 0));
+    check (quantizeToScale (61, (int) Scale::Off, 0) == 61, "Scale: off leaves notes alone", quantizeToScale (61, 0, 0));
+    rig.kit.keys.mode = 0;
+    rig.kit.keys.glideMs = 0.0f;
+    rig.kit.keys.scale = (int) Scale::PentaNorth;
+    rig.kit.keys.scaleKey = 9; // A: A B D E F#
+    rig.kit.keys.rootNote = 57;
+    rig.engine.keyOn (58, 1.0f); // A# -> A (tie goes down... A# is 1 from A and 1 from B)
+    rig.run (9600);
+    check (std::abs (zeroCrossHz (rig.out[0], 2400, 48000.0) - 220.0) < 8.0, "Keys: scale lock moves A# to A",
+           zeroCrossHz (rig.out[0], 2400, 48000.0));
+    rig.kit.keys.scale = 0; // note-off still finds the note it started
+    rig.engine.keyOff (58);
+    rig.run (48000);
+    check (rig.engine.activeVoices() == 0, "Keys: note-off matches the scaled note", rig.engine.activeVoices());
+}
+
+std::vector<float> burstLoop (double sr, double seconds, const std::vector<double>& hits)
+{
+    std::vector<float> v ((size_t) (sr * seconds));
+    juce::Random rnd (7);
+    for (auto& x : v)
+        x = 0.001f * (rnd.nextFloat() * 2.0f - 1.0f);
+    for (double t : hits)
+    {
+        const auto start = (size_t) (t * sr);
+        for (size_t i = 0; start + i < v.size() && i < (size_t) (0.25 * sr); ++i)
+        {
+            const double env = std::exp (-(double) i / (0.05 * sr));
+            v[start + i] += (float) (0.6 * env * (0.6 * (rnd.nextFloat() * 2.0f - 1.0f)
+                                                  + 0.4 * std::sin (2.0 * BiquadCoeffs::pi * 180.0 * (double) i / sr)));
+        }
+    }
+    return v;
+}
+
+void testChopSlicing()
+{
+    const double sr = 44100.0;
+    const std::vector<double> hits { 0.3, 0.75, 1.2, 1.55, 2.4 };
+    auto loop = burstLoop (sr, 3.0, hits);
+    auto cuts = detectTransients (loop.data(), (int64_t) loop.size(), sr, 0.5f);
+    check (cuts.size() == hits.size() + 1, "Chop: one cut per hit, plus the start", (double) cuts.size());
+    double worst = 0.0;
+    for (size_t i = 0; i < hits.size() && i + 1 < cuts.size(); ++i)
+        worst = std::max (worst, std::abs ((double) cuts[i + 1] / sr - hits[i]));
+    check (worst < 0.004, "Chop: cuts land within 4 ms of the hits", worst * 1000.0);
+    float atCut = 0.0f;
+    for (size_t i = 1; i < cuts.size(); ++i)
+        atCut = std::max (atCut, std::abs (loop[(size_t) cuts[i]]));
+    check (atCut < 0.05f, "Chop: cuts sit on (near) zero crossings", atCut);
+
+    auto few = detectTransients (loop.data(), (int64_t) loop.size(), sr, 0.0f);
+    auto many = detectTransients (loop.data(), (int64_t) loop.size(), sr, 1.0f);
+    check (few.size() <= cuts.size() && many.size() >= cuts.size(), "Chop: sensitivity orders the number of cuts",
+           (double) many.size());
+
+    // A quiet hat over the tail of a deep kick: the cut lands on the hat, not on the kick's wave.
+    {
+        std::vector<float> mix ((size_t) sr * 2);
+        juce::Random rnd (11);
+        for (size_t i = 0; i < mix.size(); ++i)
+        {
+            const double t = (double) i / sr;
+            mix[i] = (float) (0.8 * std::exp (-t / 0.25) * std::sin (2.0 * BiquadCoeffs::pi * 52.0 * t));
+        }
+        const double hat = 0.333;
+        for (size_t i = 0; i < (size_t) (0.05 * sr); ++i)
+            mix[(size_t) (hat * sr) + i] += (float) (0.2 * std::exp (-(double) i / (0.01 * sr)) * (rnd.nextFloat() * 2.0f - 1.0f));
+        auto c = detectTransients (mix.data(), (int64_t) mix.size(), sr, 0.5f);
+        double nearest = 1.0;
+        for (auto p : c)
+            nearest = std::min (nearest, std::abs ((double) p / sr - hat));
+        check (nearest < 0.004, "Chop: quiet hat over a kick tail cut on time", nearest * 1000.0);
+    }
+
+    auto grid = gridSlices ((int64_t) (4.0 * sr), sr, 120.0, 16);
+    check (grid.size() == 32 && std::abs ((double) grid[1] - 0.125 * sr) <= 1.0, "Chop: 1/16 grid at 120 BPM over 4 s = 32 slices",
+           (double) grid.size());
+    auto eq = equalSlices (1000, 4);
+    check (eq.size() == 4 && eq[2] == 500, "Chop: equal slices", (double) eq.size());
+
+    check (std::abs (guessLoopBpm (16.0 / 3.0, 0.0) - 90.0) < 0.01, "Chop: 2 bars of 90 BPM", guessLoopBpm (16.0 / 3.0, 0.0));
+    check (std::abs (guessLoopBpm (4.0, 140.0) - 120.0) < 0.01, "Chop: 4 s loop = 120 BPM", guessLoopBpm (4.0, 140.0));
+
+    auto notes = sliceNotes ({ 0, 22050 }, 44100, sr, 120.0, 36);
+    check (notes.size() == 2 && notes[1].note == 37 && std::abs (notes[1].startBeat - 1.0) < 1.0e-9
+               && std::abs (notes[1].lengthBeats - 1.0) < 1.0e-9,
+           "Chop: MIDI notes replay the slices on the beat", notes.empty() ? 0.0 : notes.back().startBeat);
+
+    std::vector<int64_t> messy { 900, -5, 300, 300, 310, 5000 };
+    tidySlices (messy, 1000, 50);
+    check (messy.size() == 3 && messy[0] == 0 && messy[1] == 300 && messy[2] == 900, "Chop: slice list tidied",
+           (double) messy.size());
+}
+
 int main (int argc, char** argv)
 {
     if (argc > 1 && std::strcmp (argv[1], "--dump") == 0)
@@ -1463,6 +1646,8 @@ int main (int argc, char** argv)
     testSamplerOutputs();
     testSamplerStreaming();
     testSampleTags();
+    testSamplerKeys();
+    testChopSlicing();
 
     std::printf (failures == 0 ? "All DSP tests passed\n" : "%d DSP test(s) failed\n", failures);
     return failures == 0 ? 0 : 1;

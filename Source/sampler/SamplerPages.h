@@ -1,0 +1,144 @@
+#pragma once
+
+// Tabs CHOP and PHIM of Bep Anh Trung 2 (the middle column; library and pads stay).
+//  CHOP: a loop cut into slices (transient, grid, equal, by hand), poured into a bank of 16
+//        pads, and a MIDI file to drag into the DAW that replays the loop.
+//  PHIM: one pad's sample across the keyboard: root note, poly/mono/slide, glide, bend range,
+//        scale lock. Notes outside the scale are dimmed on the keyboard.
+
+#include "SamplerProcessor.h"
+#include "ui/DeviceStyle.h"
+
+#include <juce_audio_utils/juce_audio_utils.h>
+
+namespace ttmix::sampler
+{
+class SamplerEditor;
+
+class ChopView : public juce::Component,
+                 public juce::DragAndDropTarget,
+                 public juce::FileDragAndDropTarget,
+                 public juce::SettableTooltipClient
+{
+public:
+    explicit ChopView (SamplerEditor&);
+    ~ChopView() override;
+
+    void load (const juce::File&);   // reads the file in the background, cuts, pours into a free bank
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+
+    bool isInterestedInDragSource (const SourceDetails&) override;
+    void itemDropped (const SourceDetails&) override;
+    bool isInterestedInFileDrag (const juce::StringArray&) override;
+    void filesDropped (const juce::StringArray&, int, int) override;
+
+    void pourIntoBank (int bank);
+    juce::File writeMidiFile() const;   // temporary .mid of the slices (bank notes, loop tempo)
+
+private:
+    enum Mode { Transient = 0, Grid, Equal, Manual };
+
+    struct Loaded
+    {
+        juce::File file;
+        std::vector<float> mono;
+        double sampleRate = 44100.0;
+    };
+
+    void loaded (std::unique_ptr<Loaded>);
+    void recut();
+    void setMode (int);
+    juce::Rectangle<float> plotArea() const;
+    juce::Rectangle<float> faceArea() const;
+    float xOf (int64_t frame) const;
+    int64_t frameAt (float x) const;
+    int markerNear (float x) const;   // index into slices, -1 = none (slice 0 never moves)
+    int sliceAt (float x) const;
+    void audition (int slice);
+    double bpm() const { return bpmKnob.getValue(); }
+
+    class MidiDragBox : public juce::Component, public juce::SettableTooltipClient
+    {
+    public:
+        explicit MidiDragBox (ChopView& o) : owner (o) {}
+        void paint (juce::Graphics&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override { dragging = false; }
+
+    private:
+        ChopView& owner;
+        bool dragging = false;
+    };
+
+    SamplerEditor& editor;
+    std::unique_ptr<Loaded> source;
+    std::vector<float> peaks;          // min/max pairs for drawing
+    std::vector<int64_t> slices;
+    int mode = Transient, dragMarker = -1, playingSlice = -1;
+    bool loading = false, autoPour = false;
+    juce::String status;
+
+    juce::OwnedArray<juce::TextButton> modeButtons;
+    juce::Slider sensKnob, countKnob, bpmKnob;
+    juce::Label sensLabel, gridLabel, countLabel, bpmLabel, bankLabel;
+    juce::ComboBox gridBox, bankBox;
+    juce::ToggleButton chokeToggle;
+    juce::TextButton pourButton, openButton;
+    MidiDragBox midiBox { *this };
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::ThreadPool pool { 1 };
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
+    ui::DeviceLookAndFeel knobLook;
+
+    JUCE_DECLARE_NON_COPYABLE (ChopView)
+};
+
+// Keyboard that dims the notes outside the scale and marks the root note.
+class ScaleKeyboard : public juce::MidiKeyboardComponent
+{
+public:
+    ScaleKeyboard (juce::MidiKeyboardState&, const KitModel&);
+
+protected:
+    void drawWhiteNote (int note, juce::Graphics&, juce::Rectangle<float>, bool isDown, bool isOver,
+                        juce::Colour lineColour, juce::Colour textColour) override;
+    void drawBlackNote (int note, juce::Graphics&, juce::Rectangle<float>, bool isDown, bool isOver,
+                        juce::Colour fillColour) override;
+    juce::String getWhiteNoteText (int note) override;
+
+private:
+    const KitModel& kit;
+};
+
+class KeysView : public juce::Component
+{
+public:
+    explicit KeysView (SamplerEditor&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void refresh();              // after a kit change (source pad, settings)
+    void usePad (int pad);       // the pad clicked while this tab is open becomes the source
+
+private:
+    void edit (const std::function<void (KeysSettings&)>&);
+    juce::Rectangle<float> faceArea() const;
+
+    SamplerEditor& editor;
+    juce::TextButton playToggle;
+    juce::OwnedArray<juce::TextButton> modeButtons;
+    juce::Slider rootKnob, glideKnob, bendKnob;
+    juce::Label rootLabel, glideLabel, bendLabel, scaleLabel, keyLabel, modeLabel;
+    juce::ComboBox scaleBox, keyBox;
+    ScaleKeyboard keyboard;
+    ui::DeviceLookAndFeel knobLook;
+    bool updating = false;
+
+    JUCE_DECLARE_NON_COPYABLE (KeysView)
+};
+} // namespace ttmix::sampler

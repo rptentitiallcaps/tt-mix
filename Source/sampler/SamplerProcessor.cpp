@@ -87,7 +87,30 @@ void SamplerProcessor::preview (const juce::File& file)
 {
     previewPath = file.getFullPathName();
     previewRequest.store (2);
+    PadSettings p;
+    p.mono = true;
+    kit.setPad (previewSlot, p);
     kit.assign (previewSlot, file, Tag::Other, false); // starts on load (onLoaded)
+}
+
+void SamplerProcessor::previewSlice (const juce::File& file, float start, float end)
+{
+    previewPath = file.getFullPathName();
+    previewRequest.store (2);
+    PadSettings p;
+    p.mono = true;
+    p.start = start;
+    p.end = end;
+    p.releaseMs = 40.0f;
+    kit.setPad (previewSlot, p);
+    kit.assign (previewSlot, file, Tag::Other, false, true);
+}
+
+void SamplerProcessor::triggerPad (int pad, bool down)
+{
+    const auto scope = padFifo.write (1);
+    if (scope.blockSize1 > 0)
+        padEvents[(size_t) scope.startIndex1] = pad * 2 + (down ? 1 : 0);
 }
 
 void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
@@ -101,6 +124,27 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     // Adds pad clicks from the UI to the host's MIDI, and lights the pads for host notes.
     keyboard.processNextMidiBuffer (midi, 0, numSamples, true);
+
+    if (auto* ph = getPlayHead())
+        if (auto pos = ph->getPosition())
+            if (auto bpm = pos->getBpm())
+                hostBpm.store (*bpm);
+
+    {
+        const auto scope = padFifo.read (padFifo.getNumReady());
+        auto apply = [this] (int start, int n) {
+            for (int i = 0; i < n; ++i)
+            {
+                const int e = padEvents[(size_t) (start + i)];
+                if ((e & 1) != 0)
+                    engine.noteOn (e / 2, 0.85f);
+                else
+                    engine.noteOff (e / 2);
+            }
+        };
+        apply (scope.startIndex1, scope.blockSize1);
+        apply (scope.startIndex2, scope.blockSize2);
+    }
 
     switch (previewRequest.exchange (0))
     {
@@ -142,18 +186,25 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         const auto msg = meta.getMessage();
         if (snap == nullptr)
             continue;
+        const bool keys = snap->keys.enabled;
         if (msg.isNoteOn())
         {
             const int pad = snap->noteToPad[(size_t) msg.getNoteNumber()];
-            if (pad >= 0)
+            if (keys)
+                engine.keyOn (msg.getNoteNumber(), msg.getFloatVelocity());
+            else if (pad >= 0)
                 engine.noteOn (pad, msg.getFloatVelocity());
         }
         else if (msg.isNoteOff())
         {
             const int pad = snap->noteToPad[(size_t) msg.getNoteNumber()];
+            // Note-offs go to both: a note may have started before keys mode was switched.
+            engine.keyOff (msg.getNoteNumber());
             if (pad >= 0)
                 engine.noteOff (pad);
         }
+        else if (msg.isPitchWheel())
+            engine.setPitchBend ((float) (msg.getPitchWheelValue() - 8192) / 8192.0f);
         else if (msg.isAllNotesOff() || msg.isAllSoundOff())
             engine.allNotesOff();
     }

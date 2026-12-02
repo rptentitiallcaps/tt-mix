@@ -58,7 +58,10 @@ set(TTSAMPLER_DSP_SOURCES
     Source/sampler/dsp/Kit.h
     Source/sampler/dsp/SampleTags.h
     Source/sampler/dsp/SamplerEngine.h
-    Source/sampler/dsp/SamplerEngine.cpp)
+    Source/sampler/dsp/SamplerEngine.cpp
+    Source/sampler/dsp/Scales.h
+    Source/sampler/dsp/Slicer.h
+    Source/sampler/dsp/Slicer.cpp)
 
 # Interface font: Be Vietnam Pro (SIL Open Font License, see Resources/Fonts/OFL.txt).
 juce_add_binary_data(TTMixFonts
@@ -168,7 +171,9 @@ target_sources(BepAnhTrung2 PRIVATE
     Source/sampler/SamplerProcessor.h
     Source/sampler/SamplerProcessor.cpp
     Source/sampler/SamplerEditor.h
-    Source/sampler/SamplerEditor.cpp)
+    Source/sampler/SamplerEditor.cpp
+    Source/sampler/SamplerPages.h
+    Source/sampler/SamplerPages.cpp)
 
 target_include_directories(BepAnhTrung2 PRIVATE Source)
 target_compile_definitions(BepAnhTrung2 PUBLIC ${BEP_COMMON_DEFINITIONS})

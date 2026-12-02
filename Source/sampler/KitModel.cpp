@@ -1,6 +1,7 @@
 #include "KitModel.h"
 #include "SampleLoader.h"
 #include "Recipes.h"
+#include "dsp/Scales.h"
 
 #include <set>
 
@@ -82,17 +83,24 @@ void KitModel::setPad (int slot, const PadSettings& p)
     publish();
 }
 
-void KitModel::assign (int slot, const juce::File& file, Tag tag, bool applyTagSettings)
+void KitModel::setKeys (const KeysSettings& k)
+{
+    keys = k;
+    publish();
+}
+
+void KitModel::assign (int slot, const juce::File& file, Tag tag, bool applyTagSettings, bool whole)
 {
     if (! juce::isPositiveAndBelow (slot, numSlots))
         return;
     auto& s = slots[(size_t) slot];
     s.path = file.getFullPathName();
     s.tag = tag;
+    s.whole = whole;
     s.missing = false;
     if (applyTagSettings)
         s.settings = settingsForTag (tag);
-    const auto it = registry.find (s.path);
+    const auto it = registry.find (s.key());
     if (it != registry.end())
     {
         s.sample = it->second.get();
@@ -104,7 +112,7 @@ void KitModel::assign (int slot, const juce::File& file, Tag tag, bool applyTagS
     }
     s.sample = nullptr;
     s.loading = true;
-    startLoad (s.path);
+    startLoad (s.key());
     publish();
 }
 
@@ -121,20 +129,22 @@ void KitModel::clearAll()
     publish();
 }
 
-void KitModel::startLoad (const juce::String& path)
+void KitModel::startLoad (const juce::String& key)
 {
-    if (std::find (pendingLoads.begin(), pendingLoads.end(), path) != pendingLoads.end())
+    if (std::find (pendingLoads.begin(), pendingLoads.end(), key) != pendingLoads.end())
         return;
-    pendingLoads.push_back (path);
+    pendingLoads.push_back (key);
 
     auto flag = alive;
-    pool.addJob ([this, flag, path] {
+    pool.addJob ([this, flag, key] {
         juce::String error;
-        auto sample = loadSample (juce::File (path), error);
+        const bool whole = key.startsWith ("whole|");
+        const juce::String path = whole ? key.fromFirstOccurrenceOf ("|", false, false) : key;
+        auto sample = loadSample (juce::File (path), error, whole);
         if (! flag->load())
             return;
         const juce::ScopedLock sl (doneLock);
-        done.push_back ({ path, std::move (sample) });
+        done.push_back ({ key, std::move (sample) });
     });
 }
 
@@ -154,13 +164,16 @@ void KitModel::timerCallback()
         if (d.sample != nullptr)
         {
             ptr = d.sample.get();
-            registry[d.path] = std::move (d.sample);
+            if (registry.count (d.path) == 0)
+                registry[d.path] = std::move (d.sample);
+            else
+                ptr = registry[d.path].get(); // already there (loaded twice): keep the one in use
         }
 
         for (int i = 0; i < numSlots; ++i)
         {
             auto& s = slots[(size_t) i];
-            if (! s.loading || s.path != d.path)
+            if (! s.loading || s.key() != d.path)
                 continue;
             s.loading = false;
             s.sample = ptr;
@@ -172,7 +185,7 @@ void KitModel::timerCallback()
                 {
                     s.path = again.getFullPathName();
                     s.loading = true;
-                    startLoad (s.path);
+                    startLoad (s.key());
                 }
                 else
                     s.missing = true;
@@ -191,6 +204,7 @@ void KitModel::timerCallback()
 void KitModel::publish()
 {
     auto snap = std::make_unique<KitSnapshot>();
+    snap->keys = keys;
     for (int i = 0; i < numSlots; ++i)
     {
         snap->pads[(size_t) i] = slots[(size_t) i].settings;
@@ -251,9 +265,22 @@ juce::ValueTree KitModel::toTree() const
         pad.setProperty ("index", i, nullptr);
         pad.setProperty ("path", s.path, nullptr);
         pad.setProperty ("tag", (int) s.tag, nullptr);
+        if (s.whole)
+            pad.setProperty ("whole", true, nullptr);
         writePad (pad, s.settings);
         kit.appendChild (pad, nullptr);
     }
+
+    juce::ValueTree k ("Keys");
+    k.setProperty ("on", keys.enabled, nullptr);
+    k.setProperty ("pad", keys.sourcePad, nullptr);
+    k.setProperty ("root", keys.rootNote, nullptr);
+    k.setProperty ("mode", keys.mode, nullptr);
+    k.setProperty ("glide", keys.glideMs, nullptr);
+    k.setProperty ("scale", keys.scale, nullptr);
+    k.setProperty ("key", keys.scaleKey, nullptr);
+    k.setProperty ("bend", keys.bendRange, nullptr);
+    kit.appendChild (k, nullptr);
     return kit;
 }
 
@@ -271,9 +298,20 @@ void KitModel::fromTree (const juce::ValueTree& kit)
         if (! juce::isPositiveAndBelow (i, numPads) || ! juce::File::isAbsolutePath (path))
             continue;
         const int tag = (int) pad.getProperty ("tag", 0);
-        assign (i, juce::File (path), (Tag) juce::jlimit (0, numTags - 1, tag), false);
+        assign (i, juce::File (path), (Tag) juce::jlimit (0, numTags - 1, tag), false, (bool) pad.getProperty ("whole", false));
         slots[(size_t) i].settings = readPad (pad);
     }
+
+    const auto k = kit.getChildWithName ("Keys");
+    KeysSettings d;
+    keys.enabled = (bool) k.getProperty ("on", d.enabled);
+    keys.sourcePad = juce::jlimit (0, numPads - 1, (int) k.getProperty ("pad", d.sourcePad));
+    keys.rootNote = juce::jlimit (0, 127, (int) k.getProperty ("root", d.rootNote));
+    keys.mode = juce::jlimit (0, 2, (int) k.getProperty ("mode", d.mode));
+    keys.glideMs = juce::jlimit (0.0f, 2000.0f, (float) k.getProperty ("glide", d.glideMs));
+    keys.scale = juce::jlimit (0, numScales - 1, (int) k.getProperty ("scale", d.scale));
+    keys.scaleKey = juce::jlimit (0, 11, (int) k.getProperty ("key", d.scaleKey));
+    keys.bendRange = juce::jlimit (0, 24, (int) k.getProperty ("bend", d.bendRange));
     publish();
 }
 } // namespace ttmix::sampler

@@ -37,6 +37,19 @@ struct PadSettings
     int output = 0;                     // 0 = main, 1..15 = extra outputs
 };
 
+// Keys mode: one pad's sample played across the keyboard.
+struct KeysSettings
+{
+    bool enabled = false;     // on: every MIDI note plays the keys, not the pads
+    int sourcePad = 0;
+    int rootNote = 60;        // the note that plays the sample at its own pitch
+    int mode = 0;             // 0 = poly, 1 = mono, 2 = slide (legato, no retrigger)
+    float glideMs = 60.0f;    // 0..2000, mono and slide
+    int scale = 0;            // Scale (Scales.h)
+    int scaleKey = 0;         // 0 = C
+    int bendRange = 2;        // semitones, 0..24
+};
+
 // Default note of a pad: bank A pad 1 = C1 (36), counting up through the banks and wrapping
 // past 127 so all 128 pads have a note.
 inline int defaultNoteForPad (int pad) noexcept { return (36 + pad) % 128; }
@@ -46,6 +59,7 @@ struct KitSnapshot
     std::array<PadSettings, numSlots> pads {};
     std::array<SampleData*, numSlots> samples {};
     std::array<int16_t, 128> noteToPad {}; // -1 = no pad
+    KeysSettings keys;
 
     KitSnapshot()
     {
