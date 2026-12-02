@@ -38,11 +38,16 @@ SamplerProcessor::SamplerProcessor()
     for (int i = 0; i < numMacros; ++i)
         macroValue[(size_t) i] = state.getRawParameterValue (ids::macro[i]);
     ccTimer.startTimerHz (30);
-    kit.findMissing = [this] (const juce::String& name) { return library.findByName (name); };
+    kit.findMissing = [this] (const juce::String& name, juce::int64 size) { return library.findByName (name, size); };
     kit.hostTempo = [this] { return hostBpm.load(); };
+    // A preview starts once the sample (and its render at the song's tempo / key) is ready.
     kit.onLoaded = [this] (int slot) {
         if (slot == previewSlot && kit.getSample (previewSlot) != nullptr
-            && kit.getPath (previewSlot) == previewPath)
+            && kit.getPath (previewSlot) == previewPath && ! kit.needsRender (previewSlot))
+            previewRequest.store (1);
+    };
+    kit.onRendered = [this] (int slot) {
+        if (slot == previewSlot && kit.getPath (previewSlot) == previewPath)
             previewRequest.store (1);
     };
 }
@@ -52,6 +57,7 @@ SamplerProcessor::~SamplerProcessor()
     ccTimer.stopTimer();
     disk.stopThread (2000);
     kit.onLoaded = nullptr;
+    kit.onRendered = nullptr;
     kit.hostTempo = nullptr;
 }
 
@@ -95,12 +101,19 @@ bool SamplerProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
     return true;
 }
 
-void SamplerProcessor::preview (const juce::File& file)
+void SamplerProcessor::preview (const juce::File& file, bool loop, bool pitched)
 {
     previewPath = file.getFullPathName();
     previewRequest.store (2);
     PadSettings p;
     p.mono = true;
+    // Heard as it would play in the song: loops at the song's tempo, tonal sounds in its key.
+    if (loop)
+    {
+        p.sync = true;
+        p.stretch = (int) StretchMode::Tonal;
+    }
+    p.followKey = loop || pitched;
     kit.setPad (previewSlot, p);
     kit.assign (previewSlot, file, Tag::Other, false); // starts on load (onLoaded)
 }

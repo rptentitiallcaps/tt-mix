@@ -24,6 +24,8 @@ PackLibrary::PackLibrary() : juce::Thread ("BAT2 library scan")
     for (auto& p : paths)
         if (p.isNotEmpty() && juce::File::isAbsolutePath (p))
             folders.add (juce::File (p));
+    favourites.addLines (settings->getValue ("favourites"));
+    favourites.removeEmptyStrings();
     rescan();
 }
 
@@ -80,11 +82,56 @@ void PackLibrary::rescan()
     startThread (juce::Thread::Priority::low);
 }
 
+void PackLibrary::applyInfo (Entry& e, const CacheItem& c)
+{
+    e.analysed = true;
+    e.bpm = c.bpm;
+    e.keyTonic = c.keyTonic;
+    e.keyMinor = c.keyMinor;
+    e.note = c.note;
+    e.seconds = c.seconds;
+    // What the sound says, when the name said nothing (or little).
+    if (c.bpm > 0.0 && c.seconds >= 1.5f)
+        e.loop = true;
+    if (e.tag == Tag::Other && ! e.loop && c.note >= 0.0f)
+        e.tag = c.note < 48.0f ? Tag::Bass : Tag::Keys;
+}
+
 void PackLibrary::run()
 {
-    scanning.store (true);
+    loadCache();
+    for (;;)
+    {
+        scanning.store (true);
+        const bool changed = scan();
+        scanning.store (false);
+        if (changed)
+            version.fetch_add (1);
+        if (threadShouldExit())
+            break;
+        analyseNew();
+        if (cacheDirty)
+            saveCache();
+        // New files in the pack folders show up within a minute.
+        if (threadShouldExit())
+            break;
+        wait (60000);
+        if (threadShouldExit())
+            break;
+    }
+    if (cacheDirty)
+        saveCache();
+}
+
+bool PackLibrary::scan()
+{
     std::vector<Entry> found;
     const auto roots = getFolders();
+    juce::StringArray favs;
+    {
+        const juce::ScopedLock sl (lock);
+        favs = favourites;
+    }
 
     for (int fi = 0; fi < roots.size() && ! threadShouldExit(); ++fi)
     {
@@ -98,26 +145,134 @@ void PackLibrary::run()
             e.file = file;
             e.name = file.getFileNameWithoutExtension();
             e.folder = fi;
+            e.size = it.getFileSize();
             const auto nameLower = e.name.toLowerCase();
             const auto foldersLower = file.getParentDirectory().getRelativePathFrom (root).toLowerCase()
                                       + " " + root.getFileName().toLowerCase();
             e.tag = guessTag (nameLower.toStdString(), foldersLower.toStdString());
             e.loop = looksLikeLoop (nameLower.toStdString(), foldersLower.toStdString());
             e.search = nameLower + " " + foldersLower;
+            e.favourite = favs.contains (file.getFullPathName());
+            const auto c = cache.find (file.getFullPathName());
+            if (c != cache.end() && c->second.size == e.size && c->second.modified == it.getModificationTime().toMilliseconds())
+                applyInfo (e, c->second);
             found.push_back (std::move (e));
         }
     }
+    if (threadShouldExit())
+        return false;
 
-    if (! threadShouldExit())
+    std::sort (found.begin(), found.end(), [] (const Entry& a, const Entry& b) {
+        return a.name.compareNatural (b.name) < 0;
+    });
+    int analysed = 0;
+    for (const auto& e : found)
+        analysed += e.analysed ? 1 : 0;
+
+    const juce::ScopedLock sl (lock);
+    bool same = found.size() == entries.size() && version.load() > 0;
+    for (size_t i = 0; same && i < found.size(); ++i)
+        same = found[i].file == entries[i].file && found[i].size == entries[i].size;
+    if (same)
+        return false;
+    entries = std::move (found);
+    analysedCount.store (analysed);
+    return true;
+}
+
+void PackLibrary::analyseNew()
+{
+    std::vector<std::pair<size_t, juce::File>> todo;
     {
-        std::sort (found.begin(), found.end(), [] (const Entry& a, const Entry& b) {
-            return a.name.compareNatural (b.name) < 0;
-        });
         const juce::ScopedLock sl (lock);
-        entries = std::move (found);
+        for (size_t i = 0; i < entries.size(); ++i)
+            if (! entries[i].analysed)
+                todo.emplace_back (i, entries[i].file);
     }
-    scanning.store (false);
-    version.fetch_add (1);
+    int sinceUpdate = 0, sinceSave = 0;
+    for (const auto& [index, file] : todo)
+    {
+        if (threadShouldExit())
+            break;
+        CacheItem c;
+        c.size = file.getSize();
+        c.modified = file.getLastModificationTime().toMilliseconds();
+        juce::String error;
+        if (auto smp = loadSample (file, error, false, true))
+        {
+            c.bpm = smp->info.bpm;
+            c.keyTonic = smp->info.keyTonic;
+            c.keyMinor = smp->info.keyMinor;
+            c.note = smp->info.note;
+            c.seconds = (float) ((double) smp->length / juce::jmax (1.0, smp->sampleRate));
+        }
+        cache[file.getFullPathName()] = c;
+        cacheDirty = true;
+        {
+            const juce::ScopedLock sl (lock);
+            if (index < entries.size() && entries[index].file == file)
+                applyInfo (entries[index], c);
+        }
+        analysedCount.fetch_add (1);
+        if (++sinceUpdate >= 24)
+        {
+            sinceUpdate = 0;
+            version.fetch_add (1);
+        }
+        if (++sinceSave >= 200)
+        {
+            sinceSave = 0;
+            saveCache();
+        }
+    }
+    if (sinceUpdate > 0)
+        version.fetch_add (1);
+}
+
+void PackLibrary::loadCache()
+{
+    const auto file = settings->getFile().getSiblingFile ("library-cache.xml");
+    auto xml = juce::XmlDocument::parse (file);
+    if (xml == nullptr)
+        return;
+    for (auto* f : xml->getChildIterator())
+    {
+        CacheItem c;
+        c.size = f->getStringAttribute ("s").getLargeIntValue();
+        c.modified = f->getStringAttribute ("m").getLargeIntValue();
+        c.bpm = f->getDoubleAttribute ("b");
+        c.keyTonic = juce::jlimit (-1, 11, f->getIntAttribute ("k", -1));
+        c.keyMinor = f->getBoolAttribute ("mi");
+        c.note = (float) f->getDoubleAttribute ("n", -1.0);
+        c.seconds = (float) f->getDoubleAttribute ("d");
+        cache[f->getStringAttribute ("p")] = c;
+    }
+}
+
+void PackLibrary::saveCache()
+{
+    juce::XmlElement root ("LibraryCache");
+    for (const auto& [path, c] : cache)
+    {
+        if (! juce::File (path).existsAsFile())
+            continue;
+        auto* f = root.createNewChildElement ("F");
+        f->setAttribute ("p", path);
+        f->setAttribute ("s", juce::String (c.size));
+        f->setAttribute ("m", juce::String (c.modified));
+        if (c.bpm > 0.0)
+            f->setAttribute ("b", c.bpm);
+        if (c.keyTonic >= 0)
+        {
+            f->setAttribute ("k", c.keyTonic);
+            f->setAttribute ("mi", c.keyMinor);
+        }
+        if (c.note >= 0.0f)
+            f->setAttribute ("n", (double) c.note);
+        f->setAttribute ("d", (double) c.seconds);
+    }
+    root.writeTo (settings->getFile().getSiblingFile ("library-cache.xml"));
+    cacheDirty = false;
 }
 
 std::vector<PackLibrary::Entry> PackLibrary::getEntries() const
@@ -126,12 +281,44 @@ std::vector<PackLibrary::Entry> PackLibrary::getEntries() const
     return entries;
 }
 
-juce::File PackLibrary::findByName (const juce::String& fileName) const
+juce::File PackLibrary::findByName (const juce::String& fileName, juce::int64 size) const
 {
     const juce::ScopedLock sl (lock);
+    juce::File byName;
     for (const auto& e : entries)
         if (e.file.getFileName().equalsIgnoreCase (fileName))
-            return e.file;
-    return {};
+        {
+            if (size < 0 || e.size == size)
+                return e.file;
+            if (byName == juce::File())
+                byName = e.file;
+        }
+    return byName;
+}
+
+bool PackLibrary::isFavourite (const juce::File& f) const
+{
+    const juce::ScopedLock sl (lock);
+    return favourites.contains (f.getFullPathName());
+}
+
+void PackLibrary::setFavourite (const juce::File& f, bool on)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        const auto path = f.getFullPathName();
+        if (on == favourites.contains (path))
+            return;
+        if (on)
+            favourites.add (path);
+        else
+            favourites.removeString (path);
+        for (auto& e : entries)
+            if (e.file == f)
+                e.favourite = on;
+    }
+    settings->setValue ("favourites", favourites.joinIntoString ("\n"));
+    settings->saveIfNeeded();
+    version.fetch_add (1);
 }
 } // namespace ttmix::sampler

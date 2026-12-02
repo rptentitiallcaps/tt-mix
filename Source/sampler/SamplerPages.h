@@ -339,4 +339,31 @@ private:
 
     JUCE_DECLARE_NON_COPYABLE (MacroStrip)
 };
+// THU VIEN tab: the filtered library as a table (tempo, key, note, length, folder), sortable.
+class LibraryTable : public juce::Component, private juce::TableListBoxModel
+{
+public:
+    enum Column { Star = 1, Name, Kind, Bpm, Key, Note, Length, Folder };
+
+    explicit LibraryTable (SamplerEditor&);
+    void resized() override;
+    void paint (juce::Graphics&) override;
+    void update();               // the filtered list changed
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+
+private:
+    int getNumRows() override;
+    void paintRowBackground (juce::Graphics&, int row, int width, int height, bool selected) override;
+    void paintCell (juce::Graphics&, int row, int column, int width, int height, bool selected) override;
+    void cellClicked (int row, int column, const juce::MouseEvent&) override;
+    void cellDoubleClicked (int row, int column, const juce::MouseEvent&) override;
+    void sortOrderChanged (int column, bool forwards) override;
+    juce::var getDragSourceDescription (const juce::SparseSet<int>& rows) override;
+
+    SamplerEditor& editor;
+    juce::TableListBox table;
+
+    JUCE_DECLARE_NON_COPYABLE (LibraryTable)
+};
 } // namespace ttmix::sampler

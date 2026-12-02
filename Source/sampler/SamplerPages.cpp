@@ -1994,4 +1994,134 @@ void MacroStrip::resized()
         knobs[(size_t) i].setBounds (cell.withSizeKeepingCentre (cell.getWidth(), size + 16).withY (cell.getY()));
     }
 }
+
+// ---- LibraryTable ------------------------------------------------------------------------------
+
+LibraryTable::LibraryTable (SamplerEditor& e) : editor (e)
+{
+    table.setModel (this);
+    table.setRowHeight (24);
+    table.setMultipleSelectionEnabled (true);
+    table.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+    table.setColour (juce::ListBox::outlineColourId, juce::Colours::transparentBlack);
+    auto& h = table.getHeader();
+    const int colFlags = juce::TableHeaderComponent::visible | juce::TableHeaderComponent::sortable;
+    h.addColumn (juce::String::fromUTF8 ("\xe2\x98\x85"), Star, 28, 28, 28, juce::TableHeaderComponent::visible);
+    h.addColumn (juce::String::fromUTF8 ("T\xc3\x8aN"), Name, 240, 120, 600, colFlags);
+    h.addColumn (juce::String::fromUTF8 ("LO\xe1\xba\xa0I"), Kind, 80, 60, 140, colFlags);
+    h.addColumn ("BPM", Bpm, 56, 44, 90, colFlags);
+    h.addColumn (juce::String::fromUTF8 ("T\xc3\x94NG"), Key, 56, 44, 90, colFlags);
+    h.addColumn (juce::String::fromUTF8 ("N\xe1\xbb\x90T"), Note, 52, 44, 90, colFlags);
+    h.addColumn (juce::String::fromUTF8 ("D\xc3\x80I"), Length, 56, 44, 90, colFlags);
+    h.addColumn ("FOLDER", Folder, 160, 80, 400, colFlags);
+    h.setStretchToFitActive (true);
+    h.setColour (juce::TableHeaderComponent::backgroundColourId, juce::Colour (0xff0a141b));
+    h.setColour (juce::TableHeaderComponent::textColourId, colours::textDim);
+    h.setColour (juce::TableHeaderComponent::outlineColourId, colours::outline);
+    addAndMakeVisible (table);
+    table.addMouseListener (this, true);
+}
+
+void LibraryTable::update()
+{
+    table.updateContent();
+    table.repaint();
+}
+
+int LibraryTable::getNumRows()
+{
+    return (int) editor.getFiltered().size();
+}
+
+void LibraryTable::paint (juce::Graphics& g)
+{
+    drawHudPanel (g, getLocalBounds().toFloat(), false, 8.0f);
+}
+
+void LibraryTable::resized()
+{
+    table.setBounds (getLocalBounds().reduced (10));
+}
+
+void LibraryTable::paintRowBackground (juce::Graphics& g, int row, int width, int height, bool selected)
+{
+    if (selected)
+    {
+        g.setColour (juce::Colour (0xff12303c));
+        g.fillRect (0, 1, width, height - 2);
+    }
+    else if (row % 2 == 1)
+    {
+        g.setColour (juce::Colour (0x0affffff));
+        g.fillRect (0, 0, width, height);
+    }
+}
+
+void LibraryTable::paintCell (juce::Graphics& g, int row, int column, int width, int height, bool selected)
+{
+    const auto& list = editor.getFiltered();
+    if (! juce::isPositiveAndBelow (row, (int) list.size()))
+        return;
+    const auto& e = list[(size_t) row];
+    g.setFont (hudFont (12.0f, selected && column == Name));
+    g.setColour (column == Name ? (selected ? colours::accent : colours::text) : colours::textDim);
+    String text;
+    switch (column)
+    {
+        case Star:
+            g.setColour (e.favourite ? colours::warn : juce::Colour (0xff33424c));
+            text = juce::String::fromUTF8 ("\xe2\x98\x85");
+            break;
+        case Name: text = e.name; break;
+        case Kind: text = e.loop ? String ("LOOP") : String::fromUTF8 (tagName (e.tag)); break;
+        case Bpm: text = e.bpm > 0.0 ? String (e.bpm, 1) : String(); break;
+        case Key: text = e.keyTonic >= 0 ? String (pitchClassName (e.keyTonic)) + (e.keyMinor ? "m" : "") : String(); break;
+        case Note: text = e.note >= 0.0f ? noteName ((int) std::lround (e.note)) : String(); break;
+        case Length: text = e.analysed ? String (e.seconds, e.seconds < 10.0f ? 2 : 1) + " s" : String(); break;
+        case Folder: text = e.file.getParentDirectory().getFileName(); break;
+        default: break;
+    }
+    g.drawText (text, 6, 0, width - 10, height, column == Star ? juce::Justification::centred : juce::Justification::centredLeft, true);
+}
+
+void LibraryTable::cellClicked (int row, int column, const juce::MouseEvent&)
+{
+    const auto& list = editor.getFiltered();
+    if (! juce::isPositiveAndBelow (row, (int) list.size()))
+        return;
+    if (column == Star)
+        editor.toggleFavourite (list[(size_t) row]);
+    else
+        editor.auditionEntry (list[(size_t) row]);
+}
+
+void LibraryTable::cellDoubleClicked (int row, int column, const juce::MouseEvent&)
+{
+    const auto& list = editor.getFiltered();
+    if (column == Star || ! juce::isPositiveAndBelow (row, (int) list.size()))
+        return;
+    editor.assignFiles (editor.getSelectedPad(), juce::StringArray (list[(size_t) row].file.getFullPathName()));
+}
+
+void LibraryTable::sortOrderChanged (int column, bool forwards)
+{
+    editor.setSort (column, forwards);
+}
+
+juce::var LibraryTable::getDragSourceDescription (const juce::SparseSet<int>& rows)
+{
+    return editor.dragDescription (rows);
+}
+
+void LibraryTable::mouseMove (const juce::MouseEvent& e)
+{
+    const auto p = e.getEventRelativeTo (&table).getPosition();
+    editor.hoverEntry (table.getRowContainingPosition (p.x, p.y));
+}
+
+void LibraryTable::mouseExit (const juce::MouseEvent& e)
+{
+    if (! table.getScreenBounds().contains (e.getScreenPosition()))
+        editor.hoverEntry (-1);
+}
 } // namespace ttmix::sampler
