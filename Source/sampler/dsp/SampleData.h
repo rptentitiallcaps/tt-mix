@@ -5,6 +5,8 @@
 // memory so a pad sounds the moment it is hit; the rest is streamed from the file on the user's
 // disk by the disk thread (StreamSource), never read on the audio thread.
 
+#include "Analysis.h"
+
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -35,6 +37,7 @@ struct SampleData
 
     std::string path;             // UTF-8 path of the file in the user's pack folder
     std::vector<float> peaks;     // min/max pairs across the whole file, for the waveform
+    SampleInfo info;              // tempo, key, note (analysed by the loader)
 
     // Voices currently playing this sample (audio thread adds/removes, the GC reads).
     std::atomic<int> voiceRefs { 0 };

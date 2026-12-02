@@ -29,6 +29,15 @@ namespace
         t.setProperty ("mono", p.mono, nullptr);
         t.setProperty ("oneshot", p.oneShot, nullptr);
         t.setProperty ("out", p.output, nullptr);
+        t.setProperty ("stretch", p.stretch, nullptr);
+        t.setProperty ("sync", p.sync, nullptr);
+        t.setProperty ("srcbpm", p.sourceBpm, nullptr);
+        t.setProperty ("fkey", p.followKey, nullptr);
+        t.setProperty ("gsize", p.grain.sizeMs, nullptr);
+        t.setProperty ("gdens", p.grain.density, nullptr);
+        t.setProperty ("gspread", p.grain.spread, nullptr);
+        t.setProperty ("grev", p.grain.reverse, nullptr);
+        t.setProperty ("gfreeze", p.grain.freeze, nullptr);
     }
 
     PadSettings readPad (const juce::ValueTree& t)
@@ -54,6 +63,15 @@ namespace
         p.mono = (bool) t.getProperty ("mono", d.mono);
         p.oneShot = (bool) t.getProperty ("oneshot", d.oneShot);
         p.output = juce::jlimit (0, numOutputs - 1, (int) t.getProperty ("out", d.output));
+        p.stretch = juce::jlimit (0, numStretchModes - 1, (int) t.getProperty ("stretch", d.stretch));
+        p.sync = (bool) t.getProperty ("sync", d.sync);
+        p.sourceBpm = f ("srcbpm", d.sourceBpm, 0.0f, 300.0f);
+        p.followKey = (bool) t.getProperty ("fkey", d.followKey);
+        p.grain.sizeMs = f ("gsize", d.grain.sizeMs, 10.0f, 500.0f);
+        p.grain.density = f ("gdens", d.grain.density, 1.0f, 8.0f);
+        p.grain.spread = f ("gspread", d.grain.spread, 0.0f, 1.0f);
+        p.grain.reverse = (bool) t.getProperty ("grev", d.grain.reverse);
+        p.grain.freeze = (bool) t.getProperty ("gfreeze", d.grain.freeze);
         return p;
     }
 }
@@ -89,6 +107,155 @@ void KitModel::setKeys (const KeysSettings& k)
     publish();
 }
 
+void KitModel::setSong (const SongSettings& sg)
+{
+    song = sg;
+    song.tempo = juce::jlimit (40.0, 240.0, song.tempo);
+    song.key = juce::jlimit (-1, 11, song.key);
+    publish();
+}
+
+double KitModel::currentTempo() const
+{
+    const double h = hostTempo ? hostTempo() : 0.0;
+    return h > 0.0 ? h : song.tempo;
+}
+
+KitModel::Plan KitModel::planFor (int slot) const
+{
+    Plan plan;
+    const auto& s = slots[(size_t) slot];
+    const auto& p = s.settings;
+    const auto* smp = s.sample;
+    plan.sourceBpm = p.sourceBpm > 0.0f ? (double) p.sourceBpm : (smp != nullptr ? smp->info.bpm : 0.0);
+    const double tempo = currentTempo();
+    if (p.sync && plan.sourceBpm > 0.0 && tempo > 0.0)
+        plan.timeRatio = juce::jlimit (0.25, 4.0, plan.sourceBpm / tempo);
+    if (p.followKey && song.key >= 0 && smp != nullptr)
+    {
+        if (smp->info.keyTonic >= 0)
+            plan.keyShift = semitonesToKey (smp->info.keyTonic, smp->info.keyMinor, song.key, song.minor);
+        else if (smp->info.note >= 0.0f) // a one-shot moves its note onto the tonic
+            plan.keyShift = semitonesToKey (((int) std::lround (smp->info.note)) % 12, song.minor, song.key, song.minor);
+    }
+    return plan;
+}
+
+juce::String KitModel::renderKeyFor (int slot, StretchJob& job) const
+{
+    const auto& s = slots[(size_t) slot];
+    if (s.sample == nullptr || s.loading || s.sample->length > wholeLimitFrames)
+        return {};
+    const auto& p = s.settings;
+    const auto mode = (StretchMode) juce::jlimit (0, numStretchModes - 1, p.stretch);
+    if (mode == StretchMode::Tape)
+        return {};
+    const auto plan = planFor (slot);
+    job.mode = mode;
+    job.timeRatio = plan.timeRatio;
+    job.semitones = juce::jlimit (-24.0, 24.0, plan.keyShift + (double) p.tune);
+    job.grain = p.grain;
+    job.grain.freezeAt = juce::jmin (p.start, p.end);
+    if (mode != StretchMode::Grain && std::abs (job.timeRatio - 1.0) < 1.0e-3 && std::abs (job.semitones) < 1.0e-3)
+        return {};
+    juce::String key = "r|" + juce::String ((int) mode) + "|" + juce::String (job.timeRatio, 4) + "|" + juce::String (job.semitones, 3);
+    if (mode == StretchMode::Grain)
+        key << "|" << juce::String (job.grain.sizeMs, 1) << "|" << juce::String (job.grain.density, 2) << "|"
+            << juce::String (job.grain.spread, 3) << "|" << (int) job.grain.reverse << (int) job.grain.freeze << "|"
+            << juce::String (job.grain.freezeAt, 4);
+    return key + "|" + s.path;
+}
+
+KitModel::StretchState KitModel::getStretchState (int slot) const
+{
+    StretchState st;
+    if (! juce::isPositiveAndBelow (slot, numSlots))
+        return st;
+    const auto plan = planFor (slot);
+    const auto& s = slots[(size_t) slot];
+    st.sourceBpm = plan.sourceBpm;
+    st.timeRatio = plan.timeRatio;
+    st.semitones = plan.keyShift + (s.settings.stretch != (int) StretchMode::Tape ? (double) s.settings.tune : 0.0);
+    st.rendering = s.wantKey.isNotEmpty() && s.wantKey != s.renderKey;
+    return st;
+}
+
+void KitModel::updateRenders()
+{
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    bool changed = false;
+    for (int i = 0; i < numPads; ++i)
+    {
+        auto& s = slots[(size_t) i];
+        StretchJob job;
+        const auto want = renderKeyFor (i, job);
+        if (want.isEmpty())
+        {
+            if (s.rendered != nullptr || s.renderKey.isNotEmpty())
+            {
+                s.rendered = nullptr;
+                s.renderKey = {};
+                changed = true;
+            }
+            s.wantKey = {};
+            continue;
+        }
+        if (want == s.renderKey)
+        {
+            s.wantKey = want;
+            continue;
+        }
+        const auto it = registry.find (want);
+        if (it != registry.end())
+        {
+            s.rendered = it->second.get();
+            s.renderKey = s.wantKey = want;
+            changed = true;
+            continue;
+        }
+        if (want != s.wantKey)
+        {
+            s.wantKey = want;
+            s.wantSince = now;
+            continue;
+        }
+        // Wait until the knob or the tempo has settled, then render in the background.
+        if (now - s.wantSince >= 150.0 && std::find (pendingLoads.begin(), pendingLoads.end(), want) == pendingLoads.end())
+            startRender (want, s.path, job);
+    }
+    if (changed)
+        publish();
+}
+
+void KitModel::startRender (const juce::String& key, const juce::String& path, const StretchJob& job)
+{
+    pendingLoads.push_back (key);
+    auto flag = alive;
+    pool.addJob ([this, flag, key, path, job] {
+        juce::String error;
+        std::unique_ptr<SampleData> result;
+        auto src = loadSample (juce::File (path), error, true, false);
+        if (src != nullptr && src->fullyLoaded() && flag->load())
+        {
+            auto r = std::make_unique<SampleData>();
+            if (renderStretch (src->preload, src->numChannels, src->length, src->sampleRate, job, r->preload)
+                && r->preload[0].size() >= 2)
+            {
+                r->numChannels = src->numChannels;
+                r->length = r->preloadLength = (int64_t) r->preload[0].size();
+                r->sampleRate = src->sampleRate;
+                r->path = src->path;
+                r->info = src->info;
+                result = std::move (r);
+            }
+        }
+        if (! flag->load())
+            return;
+        const juce::ScopedLock sl (doneLock);
+        done.push_back ({ key, std::move (result) });
+    });
+}
+
 void KitModel::assign (int slot, const juce::File& file, Tag tag, bool applyTagSettings, bool whole)
 {
     if (! juce::isPositiveAndBelow (slot, numSlots))
@@ -98,6 +265,8 @@ void KitModel::assign (int slot, const juce::File& file, Tag tag, bool applyTagS
     s.tag = tag;
     s.whole = whole;
     s.missing = false;
+    s.rendered = nullptr; // a render of the previous file must not play
+    s.renderKey = s.wantKey = {};
     if (applyTagSettings)
         s.settings = settingsForTag (tag);
     const auto it = registry.find (s.key());
@@ -170,6 +339,20 @@ void KitModel::timerCallback()
                 ptr = registry[d.path].get(); // already there (loaded twice): keep the one in use
         }
 
+        if (d.path.startsWith ("r|"))
+        {
+            // A render: every pad still waiting for it plays it from now on (null: it failed,
+            // the pad plays its sample as it is and does not try again).
+            for (auto& sl : slots)
+                if (sl.wantKey == d.path)
+                {
+                    sl.rendered = ptr;
+                    sl.renderKey = d.path;
+                    changed = true;
+                }
+            continue;
+        }
+
         for (int i = 0; i < numSlots; ++i)
         {
             auto& s = slots[(size_t) i];
@@ -198,6 +381,7 @@ void KitModel::timerCallback()
 
     if (changed)
         publish();
+    updateRenders();
     collectGarbage();
 }
 
@@ -205,10 +389,26 @@ void KitModel::publish()
 {
     auto snap = std::make_unique<KitSnapshot>();
     snap->keys = keys;
+    snap->songTempo = song.tempo;
     for (int i = 0; i < numSlots; ++i)
     {
-        snap->pads[(size_t) i] = slots[(size_t) i].settings;
-        snap->samples[(size_t) i] = slots[(size_t) i].loading ? nullptr : slots[(size_t) i].sample;
+        const auto& s = slots[(size_t) i];
+        snap->pads[(size_t) i] = s.settings;
+        snap->samples[(size_t) i] = s.loading ? nullptr : s.sample;
+        if (s.loading || s.sample == nullptr)
+            continue;
+        auto& play = snap->play[(size_t) i];
+        if (s.rendered != nullptr)
+        {
+            snap->samples[(size_t) i] = s.rendered;
+            play.baked = true;
+        }
+        else if (s.settings.stretch == (int) StretchMode::Tape)
+        {
+            const auto plan = planFor (i);
+            play.extraSemis = (float) plan.keyShift;
+            play.tapeBpm = s.settings.sync ? (float) plan.sourceBpm : 0.0f;
+        }
     }
     latest.store (snap.get());
     snapshots.push_back (std::move (snap));
@@ -239,8 +439,12 @@ void KitModel::collectGarbage()
             if (p != nullptr)
                 used.insert (p);
     for (auto& s : slots)
+    {
         if (s.sample != nullptr)
             used.insert (s.sample);
+        if (s.rendered != nullptr)
+            used.insert (s.rendered);
+    }
 
     for (auto it = registry.begin(); it != registry.end();)
     {
@@ -281,6 +485,12 @@ juce::ValueTree KitModel::toTree() const
     k.setProperty ("key", keys.scaleKey, nullptr);
     k.setProperty ("bend", keys.bendRange, nullptr);
     kit.appendChild (k, nullptr);
+
+    juce::ValueTree sg ("Song");
+    sg.setProperty ("tempo", song.tempo, nullptr);
+    sg.setProperty ("key", song.key, nullptr);
+    sg.setProperty ("minor", song.minor, nullptr);
+    kit.appendChild (sg, nullptr);
     return kit;
 }
 
@@ -312,6 +522,12 @@ void KitModel::fromTree (const juce::ValueTree& kit)
     keys.scale = juce::jlimit (0, numScales - 1, (int) k.getProperty ("scale", d.scale));
     keys.scaleKey = juce::jlimit (0, 11, (int) k.getProperty ("key", d.scaleKey));
     keys.bendRange = juce::jlimit (0, 24, (int) k.getProperty ("bend", d.bendRange));
+
+    const auto sg = kit.getChildWithName ("Song");
+    SongSettings sd;
+    song.tempo = juce::jlimit (40.0, 240.0, (double) sg.getProperty ("tempo", sd.tempo));
+    song.key = juce::jlimit (-1, 11, (int) sg.getProperty ("key", sd.key));
+    song.minor = (bool) sg.getProperty ("minor", sd.minor);
     publish();
 }
 } // namespace ttmix::sampler

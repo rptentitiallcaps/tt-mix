@@ -13,6 +13,8 @@
 #include "sampler/dsp/SamplerEngine.h"
 #include "sampler/dsp/Scales.h"
 #include "sampler/dsp/Slicer.h"
+#include "sampler/dsp/Analysis.h"
+#include "sampler/dsp/Stretch.h"
 #include "sampler/dsp/SampleTags.h"
 #include "sampler/Recipes.h"
 
@@ -1531,6 +1533,49 @@ std::vector<float> burstLoop (double sr, double seconds, const std::vector<doubl
     return v;
 }
 
+void testSamplerTempo()
+{
+    // Tape sync: a 90 BPM sample in a 120 BPM song plays 4/3 faster (and higher).
+    EngineRig rig;
+    auto s = makeSample (sineData (48000.0, 300.0, 1.0), 48000.0);
+    rig.kit.samples[0] = s.get();
+    rig.kit.play[0].tapeBpm = 90.0f;
+    rig.engine.setHostTempo (120.0);
+    rig.engine.noteOn (0, 1.0f);
+    rig.run (9600);
+    double hz = zeroCrossHz (rig.out[0], 480, 48000.0);
+    check (std::abs (hz - 400.0) < 8.0, "Sampler tempo: tape sync 90 -> 120 BPM", hz);
+
+    // No host tempo: the kit's song tempo.
+    rig.engine.allNotesOff();
+    rig.run (960);
+    rig.engine.setHostTempo (0.0);
+    rig.kit.songTempo = 45.0;
+    rig.engine.noteOn (0, 1.0f);
+    rig.run (9600);
+    hz = zeroCrossHz (rig.out[0], 480, 48000.0);
+    check (std::abs (hz - 150.0) < 8.0, "Sampler tempo: song tempo when the DAW gives none", hz);
+
+    // A render already holds its tune: the pad's tune is not applied again.
+    EngineRig rig2;
+    rig2.kit.samples[0] = s.get();
+    rig2.kit.pads[0].tune = 12.0f;
+    rig2.kit.play[0].baked = true;
+    rig2.engine.noteOn (0, 1.0f);
+    rig2.run (9600);
+    hz = zeroCrossHz (rig2.out[0], 480, 48000.0);
+    check (std::abs (hz - 300.0) < 8.0, "Sampler tempo: rendered pad ignores tune", hz);
+
+    // Key shift in real time on a tape pad.
+    EngineRig rig3;
+    rig3.kit.samples[0] = s.get();
+    rig3.kit.play[0].extraSemis = 12.0f;
+    rig3.engine.noteOn (0, 1.0f);
+    rig3.run (9600);
+    hz = zeroCrossHz (rig3.out[0], 480, 48000.0);
+    check (std::abs (hz - 600.0) < 10.0, "Sampler tempo: tape key shift", hz);
+}
+
 void testChopSlicing()
 {
     const double sr = 44100.0;
@@ -1591,6 +1636,265 @@ void testChopSlicing()
            (double) messy.size());
 }
 
+// Drum loop: kick on each beat, noise hat on the off-beats, `seconds` long.
+std::vector<float> drumLoop (double sr, double bpm, double seconds, unsigned seed)
+{
+    std::vector<float> x ((size_t) (seconds * sr), 0.0f);
+    juce::Random rnd ((juce::int64) seed);
+    const double beat = 60.0 / bpm;
+    for (int k = 0; (double) k * beat * 0.5 < seconds; ++k)
+    {
+        const auto start = (size_t) ((double) k * beat * 0.5 * sr);
+        const bool kick = k % 2 == 0;
+        const auto len = (size_t) ((kick ? 0.25 : 0.05) * sr);
+        for (size_t i = 0; i < len && start + i < x.size(); ++i)
+        {
+            const double t = (double) i / sr;
+            x[start + i] += kick ? (float) (0.8 * std::exp (-t / 0.08) * std::sin (2.0 * BiquadCoeffs::pi * (50.0 + 100.0 * std::exp (-t / 0.02)) * t))
+                                 : (float) (0.25 * std::exp (-t / 0.012) * (rnd.nextFloat() * 2.0f - 1.0f));
+        }
+    }
+    return x;
+}
+
+void testSampleAnalysis()
+{
+    const double sr = 44100.0;
+    {
+        auto loop = drumLoop (sr, 93.0, 8.0 * 4.0 * 60.0 / 93.0, 3); // 8 bars
+        const double bpm = detectBpm (loop.data(), (int64_t) loop.size(), sr);
+        check (std::abs (bpm - 93.0) < 0.05, "Analysis: 8 bars of 93 BPM", bpm);
+    }
+    {
+        auto loop = drumLoop (sr, 128.0, 7.3, 5); // not a whole number of beats
+        const double bpm = detectBpm (loop.data(), (int64_t) loop.size(), sr);
+        check (std::abs (bpm - 128.0) < 0.6, "Analysis: 128 BPM, odd length", bpm);
+    }
+    {
+        auto loop = drumLoop (sr, 75.0, 6.4, 7);
+        const double bpm = detectBpm (loop.data(), (int64_t) loop.size(), sr);
+        check (std::abs (bpm - 75.0) < 0.6, "Analysis: slow 75 BPM stays 75", bpm);
+    }
+
+    // A minor progression Am - Dm - E - Am, harmonic tones.
+    {
+        const int chords[4][3] = { { 57, 60, 64 }, { 62, 65, 69 }, { 64, 68, 71 }, { 57, 60, 64 } };
+        std::vector<float> x ((size_t) (8.0 * sr), 0.0f);
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            const double t = (double) i / sr;
+            const auto& c = chords[(i / (size_t) (2.0 * sr)) % 4];
+            double v = 0.0;
+            for (int n = 0; n < 3; ++n)
+            {
+                const double f = 440.0 * std::pow (2.0, (c[n] - 69) / 12.0);
+                for (int h = 1; h <= 4; ++h)
+                    v += std::sin (2.0 * BiquadCoeffs::pi * f * h * t) / (h * h);
+            }
+            v += 0.6 * std::sin (2.0 * BiquadCoeffs::pi * 110.0 * t); // A bass
+            x[i] = (float) (0.1 * v);
+        }
+        int tonic = -1;
+        bool minor = false;
+        const bool ok = detectKey (x.data(), (int64_t) x.size(), sr, tonic, minor);
+        check (ok && tonic == 9 && minor, "Analysis: A minor progression", tonic + (minor ? 0.5 : 0.0));
+        std::vector<float> silence (x.size(), 0.0f);
+        check (! detectKey (silence.data(), (int64_t) silence.size(), sr, tonic, minor), "Analysis: silence has no key", 0.0);
+    }
+
+    // 808 on F1 (43.65 Hz) with a pitch drop and click at the start.
+    {
+        std::vector<float> x ((size_t) (1.2 * sr), 0.0f);
+        double phase = 0.0;
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            const double t = (double) i / sr;
+            const double f = 43.65 + 120.0 * std::exp (-t / 0.015);
+            phase += 2.0 * BiquadCoeffs::pi * f / sr;
+            x[i] = (float) (0.9 * std::exp (-t / 0.6) * std::tanh (1.5 * std::sin (phase)));
+        }
+        const float note = detectNote (x.data(), (int64_t) x.size(), sr);
+        check (std::abs (note - 29.0f) < 0.12f, "Analysis: 808 on F1", note);
+        const auto info = analyseSample (x.data(), (int64_t) x.size(), sr);
+        check (info.bpm <= 0.0 && std::abs (info.note - 29.0f) < 0.12f, "Analysis: one-shot gets a note, no tempo", info.note);
+    }
+    {
+        std::vector<float> x ((size_t) (2.5 * sr), 0.0f);
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            const double t = (double) i / sr;
+            x[i] = (float) (0.9 * std::exp (-t / 1.2) * std::sin (2.0 * BiquadCoeffs::pi * 55.0 * t));
+        }
+        const auto info = analyseSample (x.data(), (int64_t) x.size(), sr);
+        check (info.bpm <= 0.0 && info.keyTonic < 0 && std::abs (info.note - 33.0f) < 0.12f, "Analysis: long 808 is a note, not a loop",
+               info.note);
+        auto loop = drumLoop (sr, 100.0, 4.8, 2);
+        const auto li = analyseSample (loop.data(), (int64_t) loop.size(), sr);
+        check (std::abs (li.bpm - 100.0) < 0.1 && li.note < 0.0f, "Analysis: a loop gets a tempo", li.bpm);
+    }
+    {
+        std::vector<float> x ((size_t) (0.5 * sr), 0.0f);
+        for (size_t i = 0; i < x.size(); ++i)
+            x[i] = (float) (0.5 * std::sin (2.0 * BiquadCoeffs::pi * 220.0 * (double) i / sr));
+        const float note = detectNote (x.data(), (int64_t) x.size(), sr);
+        check (std::abs (note - 57.0f) < 0.05f, "Analysis: 220 Hz = A3", note);
+        juce::Random rnd (9);
+        for (auto& v : x)
+            v = 0.5f * (rnd.nextFloat() * 2.0f - 1.0f);
+        check (detectNote (x.data(), (int64_t) x.size(), sr) < 0.0f, "Analysis: noise has no note", 0.0);
+    }
+
+    check (semitonesToKey (9, true, 0, true) == 3, "Analysis: Am -> Cm = +3", semitonesToKey (9, true, 0, true));
+    check (semitonesToKey (0, false, 9, true) == 0, "Analysis: C major on A minor song = relative, 0",
+           semitonesToKey (0, false, 9, true));
+    check (semitonesToKey (2, true, 7, true) == 5 && semitonesToKey (7, true, 1, true) == -6,
+           "Analysis: shortest shift within -6..+5", semitonesToKey (7, true, 1, true));
+    check (std::string (pitchClassName (10)) == "A#", "Analysis: pitch class names", 0.0);
+}
+
+double rmsOf (const std::vector<float>& x, size_t from, size_t to)
+{
+    double s = 0.0;
+    to = std::min (to, x.size());
+    for (size_t i = from; i < to; ++i)
+        s += (double) x[i] * x[i];
+    return to > from ? std::sqrt (s / (double) (to - from)) : 0.0;
+}
+
+void testStretch()
+{
+    const double sr = 44100.0;
+    auto tone = [sr] (double hz, double seconds, int harmonics) {
+        std::vector<float> x ((size_t) (seconds * sr));
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            double v = 0.0;
+            for (int h = 1; h <= harmonics; ++h)
+                v += std::sin (2.0 * BiquadCoeffs::pi * hz * h * (double) i / sr) / h;
+            x[i] = (float) (0.4 * v);
+        }
+        return x;
+    };
+    auto run = [sr] (const std::vector<float>& x, StretchMode mode, double ratio, double semis) {
+        std::vector<float> in[1] { x }, out[1];
+        StretchJob job;
+        job.mode = mode;
+        job.timeRatio = ratio;
+        job.semitones = semis;
+        const bool ok = renderStretch (in, 1, (int64_t) x.size(), sr, job, out);
+        return ok ? out[0] : std::vector<float> {};
+    };
+    auto finite = [] (const std::vector<float>& x) {
+        for (auto v : x)
+            if (! std::isfinite (v) || std::abs (v) > 4.0f)
+                return false;
+        return true;
+    };
+
+    const auto a = tone (440.0, 2.0, 1);
+    const double inRms = rmsOf (a, 4410, a.size() - 4410);
+    {
+        auto y = run (a, StretchMode::Tonal, 1.5, 0.0);
+        const float note = detectNote (y.data() + 22050, (int64_t) y.size() - 22050, sr);
+        check (y.size() == (size_t) (3.0 * sr) && std::abs (note - 69.0f) < 0.1f, "Stretch keep-key: 1.5x longer, still A4", note);
+        const double r = rmsOf (y, 8820, y.size() - 8820);
+        check (std::abs (20.0 * std::log10 (r / inRms)) < 1.0 && finite (y), "Stretch keep-key: level kept", 20.0 * std::log10 (r / inRms));
+    }
+    {
+        auto y = run (a, StretchMode::Tonal, 1.0, 12.0);
+        const float note = detectNote (y.data() + 22050, (int64_t) y.size() - 22050, sr);
+        check (y.size() == a.size() && std::abs (note - 81.0f) < 0.1f, "Stretch keep-key: +12 st = A5, same length", note);
+    }
+    {
+        auto y = run (a, StretchMode::Tonal, 0.8, -5.0);
+        const float note = detectNote (y.data() + 22050, (int64_t) y.size() - 22050, sr);
+        check (std::abs (note - 64.0f) < 0.1f && finite (y), "Stretch keep-key: faster and -5 st", note);
+    }
+    // Stereo: an inverted right channel stays inverted (the image does not smear).
+    {
+        auto l = tone (330.0, 1.5, 3);
+        auto r = l;
+        for (auto& v : r)
+            v = -v;
+        std::vector<float> in[2] { l, r }, out[2];
+        StretchJob job;
+        job.timeRatio = 1.3;
+        renderStretch (in, 2, (int64_t) l.size(), sr, job, out);
+        double sum = 0.0, diff = 0.0;
+        for (size_t i = 4410; i + 4410 < out[0].size(); ++i)
+        {
+            sum += std::abs (out[0][i] + out[1][i]);
+            diff += std::abs (out[0][i] - out[1][i]);
+        }
+        check (sum < 0.01 * diff, "Stretch keep-key: stereo phase kept", sum / std::max (1.0e-9, diff));
+    }
+    // Clicks every 0.5 s, 1.25x longer: still one sharp hit every 0.625 s.
+    {
+        std::vector<float> x ((size_t) (3.0 * sr), 0.0f);
+        juce::Random rnd (4);
+        for (int k = 0; k < 6; ++k)
+            for (size_t i = 0; i < 2000; ++i)
+                x[(size_t) (k * 0.5 * sr) + i + 2000] = (float) (0.6 * std::exp (-(double) i / 300.0) * (rnd.nextFloat() * 2.0f - 1.0f));
+        auto y = run (x, StretchMode::Tonal, 1.25, 0.0);
+        auto cuts = detectTransients (y.data(), (int64_t) y.size(), sr, 0.5f);
+        double worst = 0.0;
+        int found = 0;
+        for (int k = 0; k < 6; ++k)
+        {
+            const double want = (k * 0.5 * sr + 2000.0) * 1.25 / sr;
+            double nearest = 1.0;
+            for (auto c : cuts)
+                nearest = std::min (nearest, std::abs ((double) c / sr - want));
+            worst = std::max (worst, nearest);
+            found += nearest < 0.01 ? 1 : 0;
+        }
+        check (found == 6 && worst < 0.01, "Stretch keep-key: hits stay sharp and on the new grid", worst * 1000.0);
+    }
+
+    // Voice (PSOLA) on a buzzy 220 Hz tone.
+    {
+        const auto v = tone (220.0, 1.5, 8);
+        auto y = run (v, StretchMode::Voice, 1.0, 5.0);
+        const float note = detectNote (y.data() + 4410, (int64_t) y.size() - 4410, sr);
+        check (y.size() == v.size() && std::abs (note - 62.0f) < 0.15f && finite (y), "Stretch voice: +5 st", note);
+        auto z = run (v, StretchMode::Voice, 2.0, 0.0);
+        const float n2 = detectNote (z.data() + 4410, (int64_t) z.size() - 4410, sr);
+        const double lvl = 20.0 * std::log10 (rmsOf (z, 8820, z.size() - 8820) / rmsOf (v, 4410, v.size() - 4410));
+        check (z.size() == 2 * v.size() && std::abs (n2 - 57.0f) < 0.15f && std::abs (lvl) < 1.5, "Stretch voice: 2x longer, same note",
+               n2);
+    }
+
+    // Beat: a 93 BPM loop moved to 120 BPM.
+    {
+        auto loop = drumLoop (sr, 93.0, 8.0 * 60.0 / 93.0 * 4.0, 3);
+        auto y = run (loop, StretchMode::Beat, 93.0 / 120.0, 0.0);
+        const double bpm = detectBpm (y.data(), (int64_t) y.size(), sr);
+        check (std::abs (bpm - 120.0) < 0.3 && finite (y), "Stretch beat: 93 -> 120 BPM", bpm);
+    }
+
+    // Grains: right length, sound, nothing blows up; freeze holds one place.
+    {
+        std::vector<float> in[1] { tone (440.0, 1.0, 2) }, out[1];
+        StretchJob job;
+        job.mode = StretchMode::Grain;
+        job.timeRatio = 2.0;
+        job.semitones = 7.0;
+        job.grain.reverse = true;
+        bool ok = renderStretch (in, 1, (int64_t) in[0].size(), sr, job, out);
+        const double r = rmsOf (out[0], 4410, out[0].size() - 4410);
+        check (ok && out[0].size() == 2 * in[0].size() && r > 0.05 && finite (out[0]), "Stretch grains: 2x, +7 st, reverse", r);
+        job.grain.freeze = true;
+        job.grain.freezeAt = 0.5f;
+        ok = renderStretch (in, 1, (int64_t) in[0].size(), sr, job, out);
+        check (ok && rmsOf (out[0], 4410, out[0].size() - 4410) > 0.05 && finite (out[0]), "Stretch grains: freeze", 0.0);
+    }
+
+    std::vector<float> none[1];
+    StretchJob bad;
+    bad.timeRatio = 9.0;
+    check (! renderStretch (none, 1, 0, sr, bad, none), "Stretch: bad job refused", 0.0);
+}
+
 int main (int argc, char** argv)
 {
     if (argc > 1 && std::strcmp (argv[1], "--dump") == 0)
@@ -1648,6 +1952,9 @@ int main (int argc, char** argv)
     testSampleTags();
     testSamplerKeys();
     testChopSlicing();
+    testSamplerTempo();
+    testSampleAnalysis();
+    testStretch();
 
     std::printf (failures == 0 ? "All DSP tests passed\n" : "%d DSP test(s) failed\n", failures);
     return failures == 0 ? 0 : 1;

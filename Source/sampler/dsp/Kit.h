@@ -4,6 +4,7 @@
 // Pad settings are kit data, not host parameters (128 pads x 15 settings would flood the DAW).
 
 #include "SampleData.h"
+#include "Stretch.h"
 
 #include <array>
 #include <cstdint>
@@ -35,6 +36,13 @@ struct PadSettings
     bool mono = false;                  // a new hit on this pad cuts the previous one
     bool oneShot = true;                // plays to the end, ignores note-off
     int output = 0;                     // 0 = main, 1..15 = extra outputs
+
+    // Co gian (stretch)
+    int stretch = 0;                    // StretchMode
+    bool sync = false;                  // follow the song tempo
+    float sourceBpm = 0.0f;             // tempo of the sample, 0 = detected
+    bool followKey = false;             // move to the song key (shortest way)
+    GrainSettings grain;                // Hat
 };
 
 // Keys mode: one pad's sample played across the keyboard.
@@ -50,6 +58,22 @@ struct KeysSettings
     int bendRange = 2;        // semitones, 0..24
 };
 
+// The song: tempo when the DAW gives none (standalone), and key the samples follow.
+struct SongSettings
+{
+    double tempo = 120.0;     // 40..240
+    int key = -1;             // pitch class, -1 = none
+    bool minor = true;
+};
+
+// How a slot plays its sample in the snapshot (worked out on the message thread).
+struct SlotPlay
+{
+    bool baked = false;       // the sample is a render: tempo and tune are already in it
+    float extraSemis = 0.0f;  // key shift played in real time (tape)
+    float tapeBpm = 0.0f;     // tape sync: speed = song tempo / tapeBpm (0 = off)
+};
+
 // Default note of a pad: bank A pad 1 = C1 (36), counting up through the banks and wrapping
 // past 127 so all 128 pads have a note.
 inline int defaultNoteForPad (int pad) noexcept { return (36 + pad) % 128; }
@@ -60,6 +84,8 @@ struct KitSnapshot
     std::array<SampleData*, numSlots> samples {};
     std::array<int16_t, 128> noteToPad {}; // -1 = no pad
     KeysSettings keys;
+    std::array<SlotPlay, numSlots> play {};
+    double songTempo = 120.0; // used when the host gives no tempo
 
     KitSnapshot()
     {

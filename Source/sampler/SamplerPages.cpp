@@ -3,6 +3,7 @@
 #include "SampleLoader.h"
 #include "dsp/Scales.h"
 #include "dsp/Slicer.h"
+#include "dsp/Analysis.h"
 
 namespace ttmix::sampler
 {
@@ -142,6 +143,7 @@ void ChopView::load (const juce::File& file)
             result->mono.assign ((size_t) length, 0.0f);
             for (int c = 0; c < ch; ++c)
                 juce::FloatVectorOperations::addWithMultiply (result->mono.data(), buf.getReadPointer (c), 1.0f / (float) ch, length);
+            result->bpm = detectBpm (result->mono.data(), length, result->sampleRate);
         }
         if (! flag->load())
             return;
@@ -183,7 +185,9 @@ void ChopView::loaded (std::unique_ptr<Loaded> l)
         peaks[(size_t) p * 2 + 1] = hi;
     }
 
-    bpmKnob.setValue (guessLoopBpm ((double) n / source->sampleRate, editor.proc.getHostBpm()), juce::dontSendNotification);
+    // Tempo: detected from the hits, else from the length (a whole number of beats).
+    bpmKnob.setValue (source->bpm > 0.0 ? source->bpm : guessLoopBpm ((double) n / source->sampleRate, editor.proc.getHostBpm()),
+                      juce::dontSendNotification);
     if (mode == Manual)
         mode = Transient;
     setMode (mode);
@@ -750,6 +754,27 @@ KeysView::KeysView (SamplerEditor& e) : editor (e), keyboard (e.proc.keyboard, e
     for (auto* l : { &rootLabel, &glideLabel, &bendLabel, &scaleLabel, &keyLabel, &modeLabel })
         addAndMakeVisible (l);
 
+    detectButton.setButtonText (juce::String::fromUTF8 ("D\xc3\x92 N\xe1\xbb\x90T G\xe1\xbb\x90" "C"));
+    detectButton.setTooltip (juce::String::fromUTF8 ("N\xe1\xbb\x91t g\xe1\xbb\x91" "c theo cao \xc4\x91\xe1\xbb\x99 d\xc3\xb2 \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c c\xe1\xbb\xa7" "a sample"));
+    detectButton.onClick = [this] {
+        const auto* smp = editor.proc.kit.getSample (editor.proc.kit.getKeys().sourcePad);
+        if (smp == nullptr)
+            return;
+        int root = -1;
+        if (smp->info.note >= 0.0f)
+            root = juce::jlimit (0, 127, (int) std::lround (smp->info.note));
+        else if (smp->info.keyTonic >= 0)
+            root = 60 + smp->info.keyTonic - (smp->info.keyTonic > 6 ? 12 : 0);
+        // Same pitch class, kept within the keys people play (C2..C6).
+        while (root >= 0 && root < 36)
+            root += 12;
+        while (root > 84)
+            root -= 12;
+        if (root >= 0)
+            edit ([root] (KeysSettings& k) { k.rootNote = root; });
+    };
+    addAndMakeVisible (detectButton);
+
     addAndMakeVisible (keyboard);
     refresh();
 }
@@ -786,6 +811,8 @@ void KeysView::refresh()
     scaleBox.setSelectedId (k.scale + 1, juce::dontSendNotification);
     keyBox.setSelectedId (k.scaleKey + 1, juce::dontSendNotification);
     keyBox.setEnabled (k.scale != 0);
+    const auto* smp = editor.proc.kit.getSample (k.sourcePad);
+    detectButton.setEnabled (smp != nullptr && (smp->info.note >= 0.0f || smp->info.keyTonic >= 0));
     keyboard.repaint();
     repaint();
 }
@@ -857,6 +884,8 @@ void KeysView::resized()
     {
         b->setBounds (modeRow.removeFromLeft (92).reduced (2, 0));
     }
+    modeRow.removeFromLeft (16);
+    detectButton.setBounds (modeRow.removeFromLeft (110).reduced (2, 0)); // root note from the analysis
     body.removeFromTop (12);
 
     auto right = body.removeFromRight (juce::jmin (190, body.getWidth() / 3));
@@ -884,5 +913,253 @@ void KeysView::resized()
     keyboard.setKeyWidth (juce::jmax (14.0f, (float) kb.getWidth() / 29.0f));
 
     applyInk (*this, styleOf (Family::Pitch).ink);
+}
+// ---- StretchView -------------------------------------------------------------------------------
+
+StretchView::StretchView (SamplerEditor& e) : editor (e)
+{
+    const String names[] = { juce::String::fromUTF8 ("B\xc4\x82NG"), "BEAT", juce::String::fromUTF8 ("GI\xe1\xbb\xae T\xc3\x94NG"), juce::String::fromUTF8 ("GI\xe1\xbb\x8cNG"), juce::String::fromUTF8 ("H\xe1\xba\xa0T") };
+    const String tips[] = { juce::String::fromUTF8 ("Nhanh th\xc3\xac cao, ch\xe1\xba\xadm th\xc3\xac tr\xe1\xba\xa7m, nh\xc6\xb0 b\xc4\x83ng c\xe1\xbb\x91i"), juce::String::fromUTF8 ("Gi\xe1\xbb\xaf nguy\xc3\xaan t\xe1\xbb\xabng nh\xc3\xa1t, d\xe1\xbb\x9di theo nh\xe1\xbb\x8bp m\xe1\xbb\x9bi"),
+                            juce::String::fromUTF8 ("\xc4\x90\xe1\xbb\x95i tempo kh\xc3\xb4ng \xc4\x91\xe1\xbb\x95i cao \xc4\x91\xe1\xbb\x99"), juce::String::fromUTF8 ("Cho gi\xe1\xbb\x8dng h\xc3\xa1t: gi\xe1\xbb\xaf m\xc3\xa0u gi\xe1\xbb\x8dng khi \xc4\x91\xe1\xbb\x95i cao \xc4\x91\xe1\xbb\x99"),
+                            juce::String::fromUTF8 ("M\xc3\xa2y h\xe1\xba\xa1t: k\xc3\xa9o d\xc3\xa0i, \xc4\x91\xe1\xba\xa3o, \xc4\x91\xc3\xb3ng b\xc4\x83ng") };
+    for (int i = 0; i < numStretchModes; ++i)
+    {
+        auto* b = modeButtons.add (new juce::TextButton (names[i]));
+        b->setTooltip (tips[i]);
+        b->onClick = [this, i] { edit ([i] (PadSettings& p) { p.stretch = i; }); };
+        addAndMakeVisible (b);
+    }
+
+    auto toggle = [this] (juce::TextButton& b, const String& text, const String& tip, std::function<void (PadSettings&, bool)> set) {
+        b.setButtonText (text);
+        b.setTooltip (tip);
+        b.setClickingTogglesState (true);
+        b.onClick = [this, &b, set] {
+            const bool on = b.getToggleState();
+            edit ([set, on] (PadSettings& p) { set (p, on); });
+        };
+        addAndMakeVisible (b);
+    };
+    toggle (syncToggle, juce::String::fromUTF8 ("THEO NH\xe1\xbb\x8aP"), juce::String::fromUTF8 ("Theo tempo c\xe1\xbb\xa7" "a DAW (ho\xe1\xba\xb7" "c tempo b\xc3\xa0i)"), [] (PadSettings& p, bool on) { p.sync = on; });
+    toggle (keyToggle, juce::String::fromUTF8 ("THEO T\xc3\x94NG"), juce::String::fromUTF8 ("D\xe1\xbb\x9di v\xe1\xbb\x81 t\xc3\xb4ng b\xc3\xa0i, \xc4\x91\xc6\xb0\xe1\xbb\x9dng ng\xe1\xba\xafn nh\xe1\xba\xa5t"), [] (PadSettings& p, bool on) { p.followKey = on; });
+    toggle (reverseToggle, juce::String::fromUTF8 ("\xc4\x90\xe1\xba\xa2O"), juce::String::fromUTF8 ("H\xe1\xba\xa1t ph\xc3\xa1t ng\xc6\xb0\xe1\xbb\xa3" "c"), [] (PadSettings& p, bool on) { p.grain.reverse = on; });
+    toggle (freezeToggle, juce::String::fromUTF8 ("\xc4\x90\xc3\x93NG B\xc4\x82NG"), juce::String::fromUTF8 ("M\xe1\xbb\x8di h\xe1\xba\xa1t l\xe1\xba\xa5y t\xe1\xbb\xab \xc4\x91i\xe1\xbb\x83m S"), [] (PadSettings& p, bool on) { p.grain.freeze = on; });
+
+    setupKnob (bpmKnob, knobLook, 39.0, 240.0, 39.0, 0.1, "");
+    bpmKnob.setSkewFactorFromMidPoint (110.0);
+    bpmKnob.textFromValueFunction = [this] (double v) {
+        if (v >= 39.95)
+            return String (v, 1);
+        const auto st = editor.proc.kit.getStretchState (editor.getSelectedPad());
+        return st.sourceBpm > 0.0 ? "AUTO " + String (st.sourceBpm, 1) : String ("AUTO");
+    };
+    bpmKnob.valueFromTextFunction = [] (const String& t) { return t.getDoubleValue() < 40.0 ? 39.0 : t.getDoubleValue(); };
+    bpmKnob.setTooltip (juce::String::fromUTF8 ("Tempo g\xe1\xbb\x91" "c c\xe1\xbb\xa7" "a sample. Tr\xc3\xa1i h\xe1\xba\xbft = t\xe1\xbb\xb1 d\xc3\xb2"));
+    bpmKnob.onValueChange = [this] {
+        const double v = bpmKnob.getValue();
+        edit ([v] (PadSettings& p) { p.sourceBpm = v < 39.95 ? 0.0f : (float) v; });
+    };
+    setupKnob (sizeKnob, knobLook, 10.0, 500.0, 80.0, 1.0, " ms");
+    sizeKnob.setSkewFactorFromMidPoint (80.0);
+    sizeKnob.onValueChange = [this] { const auto v = (float) sizeKnob.getValue(); edit ([v] (PadSettings& p) { p.grain.sizeMs = v; }); };
+    setupKnob (densityKnob, knobLook, 1.0, 8.0, 4.0, 0.1, "x");
+    densityKnob.onValueChange = [this] { const auto v = (float) densityKnob.getValue(); edit ([v] (PadSettings& p) { p.grain.density = v; }); };
+    setupKnob (spreadKnob, knobLook, 0.0, 100.0, 10.0, 1.0, " %");
+    spreadKnob.onValueChange = [this] { const auto v = (float) spreadKnob.getValue() / 100.0f; edit ([v] (PadSettings& p) { p.grain.spread = v; }); };
+    for (auto* k : { &bpmKnob, &sizeKnob, &densityKnob, &spreadKnob })
+        addAndMakeVisible (k);
+
+    setupCaption (modeLabel, juce::String::fromUTF8 ("CH\xe1\xba\xbe \xc4\x90\xe1\xbb\x98"));
+    modeLabel.setJustificationType (juce::Justification::centredLeft);
+    setupCaption (bpmLabel, juce::String::fromUTF8 ("BPM G\xe1\xbb\x90" "C"));
+    setupCaption (sizeLabel, juce::String::fromUTF8 ("H\xe1\xba\xa0T"));
+    setupCaption (densityLabel, juce::String::fromUTF8 ("M\xe1\xba\xacT \xc4\x90\xe1\xbb\x98"));
+    setupCaption (spreadLabel, juce::String::fromUTF8 ("T\xe1\xba\xa2N"));
+    for (auto* l : { &modeLabel, &bpmLabel, &sizeLabel, &densityLabel, &spreadLabel })
+        addAndMakeVisible (l);
+}
+
+void StretchView::edit (const std::function<void (PadSettings&)>& change)
+{
+    if (updating)
+        return;
+    const int pad = editor.getSelectedPad();
+    auto p = editor.proc.kit.getPad (pad);
+    change (p);
+    editor.proc.kit.setPad (pad, p);
+    refresh();
+}
+
+void StretchView::refresh()
+{
+    const juce::ScopedValueSetter<bool> svs (updating, true);
+    const auto& p = editor.proc.kit.getPad (editor.getSelectedPad());
+    for (int i = 0; i < modeButtons.size(); ++i)
+        modeButtons[i]->setToggleState (i == p.stretch, juce::dontSendNotification);
+    syncToggle.setToggleState (p.sync, juce::dontSendNotification);
+    keyToggle.setToggleState (p.followKey, juce::dontSendNotification);
+    reverseToggle.setToggleState (p.grain.reverse, juce::dontSendNotification);
+    freezeToggle.setToggleState (p.grain.freeze, juce::dontSendNotification);
+    if (! bpmKnob.isMouseButtonDown())
+        bpmKnob.setValue (p.sourceBpm > 0.0f ? (double) p.sourceBpm : 39.0, juce::dontSendNotification);
+    bpmKnob.updateText();
+    if (! sizeKnob.isMouseButtonDown())
+        sizeKnob.setValue (p.grain.sizeMs, juce::dontSendNotification);
+    if (! densityKnob.isMouseButtonDown())
+        densityKnob.setValue (p.grain.density, juce::dontSendNotification);
+    if (! spreadKnob.isMouseButtonDown())
+        spreadKnob.setValue (p.grain.spread * 100.0, juce::dontSendNotification);
+
+    const bool grain = p.stretch == (int) StretchMode::Grain;
+    for (juce::Component* c : { (juce::Component*) &sizeKnob, (juce::Component*) &densityKnob, (juce::Component*) &spreadKnob,
+                                (juce::Component*) &sizeLabel, (juce::Component*) &densityLabel, (juce::Component*) &spreadLabel,
+                                (juce::Component*) &reverseToggle, (juce::Component*) &freezeToggle })
+        c->setVisible (grain);
+    repaint();
+}
+
+void StretchView::setInk (juce::Colour c)
+{
+    ink = c;
+    applyInk (*this, c);
+    repaint();
+}
+
+void StretchView::paint (juce::Graphics& g)
+{
+    // Readout: where the pad goes (tempo, key shift), on a small glass screen.
+    const auto screen = juce::Rectangle<float> ((float) getWidth() - 230.0f, 44.0f, 230.0f, 74.0f);
+    drawGlass (g, screen);
+    const int pad = editor.getSelectedPad();
+    const auto st = editor.proc.kit.getStretchState (pad);
+    const auto& p = editor.proc.kit.getPad (pad);
+    const auto* smp = editor.proc.kit.getSample (pad);
+    auto r = screen.reduced (12.0f, 8.0f);
+
+    g.setFont (hudFont (17.0f, true));
+    g.setColour (colours::accent);
+    String tempoLine = "--";
+    if (p.sync && st.sourceBpm > 0.0)
+        tempoLine = String (st.sourceBpm, 1) + juce::String::fromUTF8 (" \xe2\x86\x92 ") + String (editor.proc.kit.currentTempo(), 1);
+    else if (st.sourceBpm > 0.0)
+        tempoLine = String (st.sourceBpm, 1);
+    g.drawText (tempoLine + " BPM", r.removeFromTop (26.0f), juce::Justification::centredLeft);
+
+    g.setFont (hudFont (12.0f, true));
+    g.setColour (colours::text);
+    String keyText;
+    if (smp != nullptr && smp->info.keyTonic >= 0)
+        keyText = String (pitchClassName (smp->info.keyTonic)) + (smp->info.keyMinor ? "m" : "");
+    else if (smp != nullptr && smp->info.note >= 0.0f)
+        keyText = noteName ((int) std::lround (smp->info.note));
+    const double semis = std::round (st.semitones * 10.0) / 10.0;
+    String line = (keyText.isNotEmpty() ? keyText + juce::String::fromUTF8 ("  \xc2\xb7  ") : String())
+                  + (semis > 0.0 ? "+" : "") + String (semis, std::abs (semis - std::round (semis)) > 0.01 ? 1 : 0) + " st";
+    if (std::abs (st.timeRatio - 1.0) > 1.0e-3)
+        line << juce::String::fromUTF8 ("  \xc2\xb7  x") << String (1.0 / st.timeRatio, 2);
+    g.drawText (line, r.removeFromTop (18.0f), juce::Justification::centredLeft);
+    if (st.rendering)
+    {
+        g.setColour (colours::hot);
+        g.setFont (hudFont (10.5f, true));
+        g.drawText (juce::String::fromUTF8 ("\xc4\x90" "ANG N\xe1\xba\xa4U"), r.removeFromTop (16.0f), juce::Justification::centredLeft);
+    }
+}
+
+void StretchView::resized()
+{
+    auto r = getLocalBounds();
+    auto row = r.removeFromTop (30);
+    modeLabel.setBounds (row.removeFromLeft (70));
+    const int bw = juce::jmin (100, row.getWidth() / numStretchModes);
+    for (auto* b : modeButtons)
+        b->setBounds (row.removeFromLeft (bw).reduced (2, 0));
+    r.removeFromTop (14);
+
+    auto bottom = r.removeFromBottom (30);
+    for (auto* b : { &syncToggle, &keyToggle, &reverseToggle, &freezeToggle })
+    {
+        b->setBounds (bottom.removeFromLeft (112).reduced (2, 0));
+        bottom.removeFromLeft (4);
+    }
+    r.removeFromBottom (10);
+
+    auto knobs = r.withTrimmedTop (84); // under the readout
+    const int cw = juce::jmin (120, knobs.getWidth() / 4);
+    const int size = juce::jmax (40, juce::jmin (cw - 16, knobs.getHeight() - 20 - 22, 100));
+    auto place = [&] (juce::Label& l, juce::Slider& s, int i) {
+        l.setBounds (knobs.getX() + i * cw, knobs.getY(), cw, 18);
+        s.setBounds (knobs.getX() + i * cw + (cw - size - 16) / 2, knobs.getY() + 20, size + 16, size + 22);
+    };
+    place (bpmLabel, bpmKnob, 0);
+    place (sizeLabel, sizeKnob, 1);
+    place (densityLabel, densityKnob, 2);
+    place (spreadLabel, spreadKnob, 3);
+}
+
+// ---- SongBar -----------------------------------------------------------------------------------
+
+SongBar::SongBar (SamplerEditor& e) : editor (e)
+{
+    tempo.setSliderStyle (juce::Slider::LinearBar);
+    tempo.setRange (40.0, 240.0, 0.1);
+    tempo.setTextValueSuffix (" BPM");
+    tempo.setTooltip (juce::String::fromUTF8 ("Tempo b\xc3\xa0i khi DAW kh\xc3\xb4ng g\xe1\xbb\xadi tempo"));
+    tempo.setColour (juce::Slider::trackColourId, colours::accent.withAlpha (0.25f));
+    tempo.setColour (juce::Slider::textBoxTextColourId, colours::text);
+    tempo.setColour (juce::Slider::textBoxOutlineColourId, colours::outline);
+    tempo.onValueChange = [this] {
+        if (updating)
+            return;
+        auto sg = editor.proc.kit.getSong();
+        sg.tempo = tempo.getValue();
+        editor.proc.kit.setSong (sg);
+    };
+    addAndMakeVisible (tempo);
+
+    keyBox.addItem (juce::String::fromUTF8 ("\xe2\x80\x93"), 1);
+    for (int k = 0; k < 12; ++k)
+    {
+        keyBox.addItem (pitchClassName (k), 2 + k * 2);
+        keyBox.addItem (String (pitchClassName (k)) + "m", 3 + k * 2);
+    }
+    keyBox.setTooltip (juce::String::fromUTF8 ("T\xc3\xb4ng b\xc3\xa0i: pad b\xe1\xba\xadt THEO T\xc3\x94NG d\xe1\xbb\x9di v\xe1\xbb\x81 \xc4\x91\xc3\xa2y"));
+    keyBox.onChange = [this] {
+        if (updating)
+            return;
+        auto sg = editor.proc.kit.getSong();
+        const int id = keyBox.getSelectedId();
+        sg.key = id <= 1 ? -1 : (id - 2) / 2;
+        sg.minor = id > 1 && (id - 2) % 2 == 1;
+        editor.proc.kit.setSong (sg);
+    };
+    addAndMakeVisible (keyBox);
+    refresh();
+}
+
+void SongBar::refresh()
+{
+    const juce::ScopedValueSetter<bool> svs (updating, true);
+    const auto& sg = editor.proc.kit.getSong();
+    const double host = editor.proc.getHostBpm();
+    tempo.setEnabled (host <= 0.0);
+    if (! tempo.isMouseButtonDown())
+        tempo.setValue (host > 0.0 ? host : sg.tempo, juce::dontSendNotification);
+    shownHost = host;
+    keyBox.setSelectedId (sg.key < 0 ? 1 : 2 + sg.key * 2 + (sg.minor ? 1 : 0), juce::dontSendNotification);
+}
+
+void SongBar::poll()
+{
+    if (std::abs (editor.proc.getHostBpm() - shownHost) > 1.0e-6)
+        refresh();
+}
+
+void SongBar::resized()
+{
+    auto r = getLocalBounds();
+    tempo.setBounds (r.removeFromLeft (r.getWidth() * 52 / 100).reduced (0, 2));
+    r.removeFromLeft (6);
+    keyBox.setBounds (r.reduced (0, 2));
 }
 } // namespace ttmix::sampler

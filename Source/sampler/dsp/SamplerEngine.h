@@ -38,6 +38,10 @@ public:
     // into the scale here; note-off finds the same note even if the scale changed meanwhile.
     void keyOn (int note, float velocity) noexcept;
     void keyOff (int note) noexcept;
+    // Tempo from the host this block (0 = none: the kit's song tempo is used). Tape-synced pads
+    // follow it.
+    void setHostTempo (double bpm) noexcept { hostTempo = bpm; }
+
     void setPitchBend (float amount) noexcept { bend = amount < -1.0f ? -1.0f : (amount > 1.0f ? 1.0f : amount); } // -1..1
 
     // Adds into outs[2 * o] (left) and outs[2 * o + 1] (right) for o < numPairs.
@@ -74,6 +78,7 @@ private:
         float pendingFrom = 0.0f, pendingTo = 0.0f;
         int keyNote = -1;                   // keys mode: the (scaled) note this voice plays
         float semis = 0.0f, targetSemis = 0.0f, glideStep = 0.0f; // keys pitch above the root
+        SlotPlay play;                      // how the slot played when the note started
         bool released = false;
         bool gainSet = false;               // gains jump to target on the first block (keeps the attack)
     };
@@ -110,6 +115,7 @@ private:
     std::vector<float> diskScratch[2];
     uint32_t ageCounter = 0;
     float bend = 0.0f, bendSmoothed = 0.0f;
+    double hostTempo = 0.0;
     std::array<int8_t, 128> keyMap {};       // incoming note -> note played (-1 = not held)
     std::array<int8_t, 32> heldKeys {};      // played notes held, oldest first (mono/slide)
     int numHeld = 0;

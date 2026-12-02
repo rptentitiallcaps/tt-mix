@@ -11,7 +11,7 @@ namespace
 {
     constexpr int fftOrder = 10;
     constexpr int fftSize = 1 << fftOrder;
-    constexpr int hop = 256;
+    constexpr int hop = fluxHop;
 
     // Last zero crossing at or before `position` (within maxDistance), else the position.
     int64_t zeroCrossingBefore (const float* x, int64_t length, int64_t position, int maxDistance)
@@ -60,22 +60,16 @@ namespace
     }
 }
 
-std::vector<int64_t> detectTransients (const float* x, int64_t length, double sampleRate, float sensitivity,
-                                       double minGapMs)
+std::vector<float> spectralFlux (const float* x, int64_t length)
 {
-    std::vector<int64_t> result { 0 };
-    if (x == nullptr || length < fftSize * 2 || sampleRate <= 0.0)
-        return result;
-
-    sensitivity = std::clamp (sensitivity, 0.0f, 1.0f);
+    if (x == nullptr || length < fftSize)
+        return {};
     const int numFrames = (int) ((length - fftSize) / hop) + 1;
-
     juce::dsp::FFT fft (fftOrder);
     std::vector<float> window ((size_t) fftSize), buf ((size_t) fftSize * 2), prev ((size_t) fftSize / 2 + 1, 0.0f);
     for (int i = 0; i < fftSize; ++i)
         window[(size_t) i] = 0.5f - 0.5f * std::cos (2.0f * juce::MathConstants<float>::pi * (float) i / fftSize);
 
-    // Spectral flux: how much louder each frequency got since the previous frame.
     std::vector<float> flux ((size_t) numFrames, 0.0f);
     for (int f = 0; f < numFrames; ++f)
     {
@@ -94,6 +88,23 @@ std::vector<int64_t> detectTransients (const float* x, int64_t length, double sa
         }
         flux[(size_t) f] = sum;
     }
+    return flux;
+}
+
+std::vector<int64_t> detectTransients (const float* x, int64_t length, double sampleRate, float sensitivity,
+                                       double minGapMs)
+{
+    std::vector<int64_t> result { 0 };
+    if (x == nullptr || length < fftSize * 2 || sampleRate <= 0.0)
+        return result;
+
+    sensitivity = std::clamp (sensitivity, 0.0f, 1.0f);
+    const int numFrames = (int) ((length - fftSize) / hop) + 1;
+
+    // Spectral flux: how much louder each frequency got since the previous frame.
+    const auto flux = spectralFlux (x, length);
+    if ((int) flux.size() != numFrames)
+        return result;
 
     double mean = 0.0;
     for (auto v : flux)

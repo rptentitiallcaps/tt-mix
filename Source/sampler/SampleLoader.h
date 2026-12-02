@@ -14,7 +14,9 @@ constexpr int64_t wholeLimitFrames = 1 << 24; // chop sources load whole up to ~
 constexpr int numPeakPairs = 1024;
 
 // whole: the entire file goes to memory (chop slices start anywhere, so nothing may wait on the disk).
-std::unique_ptr<SampleData> loadSample (const juce::File& file, juce::String& error, bool whole = false);
+// analyse: fills info (tempo, key, note) from the first minute.
+std::unique_ptr<SampleData> loadSample (const juce::File& file, juce::String& error, bool whole = false,
+                                        bool analyse = true);
 
 bool isAudioFile (const juce::File&);
 juce::String audioFileWildcard();

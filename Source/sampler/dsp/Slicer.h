@@ -8,6 +8,10 @@
 
 namespace ttmix::sampler
 {
+// Spectral flux per frame (STFT 1024, hop fluxHop): the onset strength curve.
+constexpr int fluxHop = 256;
+std::vector<float> spectralFlux (const float* mono, int64_t length);
+
 // Onsets by spectral flux (STFT 1024, hop 256) with an adaptive threshold (moving median x
 // sensitivity), at least minGapMs apart, each refined to the attack and moved to the nearest
 // zero crossing just before it. Always starts with 0. sensitivity: 0 (few cuts) .. 1 (many).
