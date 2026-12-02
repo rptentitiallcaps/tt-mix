@@ -16,6 +16,7 @@
 #include "sampler/dsp/Analysis.h"
 #include "sampler/dsp/Stretch.h"
 #include "sampler/dsp/PadFx.h"
+#include "sampler/dsp/LibraryQuery.h"
 #include "sampler/dsp/SampleTags.h"
 #include "sampler/Recipes.h"
 
@@ -1577,6 +1578,30 @@ void testSamplerTempo()
     check (std::abs (hz - 600.0) < 10.0, "Sampler tempo: tape key shift", hz);
 }
 
+void testLibraryQuery()
+{
+    using namespace ttmix::sampler;
+    const std::string kick = "kick hard trap pack/drums";
+    const std::string loop = "soul loop 2 samples/loops";
+    const std::string bass = "bass a1 pack/808";
+    auto match = [] (const std::string& text, const LibraryItem& item) { return matchesLibraryQuery (parseLibraryQuery (text), item); };
+
+    check (match ("kick trap", { kick }), "Library: words match name and folders", 1.0);
+    check (! match ("snare", { kick }), "Library: other words do not match", 0.0);
+    check (match ("90", { loop, true, false, 89.5 }), "Library: tempo word finds a loop near 90", 1.0);
+    check (match ("180bpm", { loop, true, false, 90.0 }), "Library: tempo word finds half tempo", 1.0);
+    check (! match ("120", { loop, true, false, 90.0 }), "Library: far tempo does not match", 0.0);
+    check (match ("am", { loop, true, false, 90.0, 9, true }), "Library: key am finds A minor", 1.0);
+    check (! match ("am", { loop, true, false, 90.0, 9, false }), "Library: key am skips A major", 0.0);
+    check (match ("c#", { loop, true, false, 90.0, 1, true }), "Library: key c# finds both modes", 1.0);
+    check (match ("bb", { loop, true, false, 90.0, 10, false }), "Library: key bb is B flat", 1.0);
+    check (match ("bass", { bass }) && ! match ("bass", { loop, true, false, 90.0, 11, false }),
+           "Library: words that start like a key are still words", 1.0);
+    check (match ("loop", { loop, true }) && ! match ("loop", { kick, false }), "Library: loop keeps loops", 1.0);
+    check (match ("one kick", { kick, false }) && ! match ("one", { loop, true }), "Library: one keeps one-shots", 1.0);
+    check (match ("* kick", { kick, false, true }) && ! match ("*", { kick, false, false }), "Library: * keeps favourites", 1.0);
+}
+
 void testSamplerPhase4()
 {
     const double sr = 48000.0;
@@ -2097,6 +2122,7 @@ int main (int argc, char** argv)
     testChopSlicing();
     testSamplerTempo();
     testSamplerPhase4();
+    testLibraryQuery();
     testSampleAnalysis();
     testStretch();
 

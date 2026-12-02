@@ -1,4 +1,6 @@
 #include "SamplerEditor.h"
+#include "dsp/Analysis.h"
+#include "dsp/LibraryQuery.h"
 #include "SampleLoader.h"
 #include "dsp/Analysis.h"
 
@@ -46,7 +48,7 @@ namespace
         { "T\xe1\xba\xa4T C\xe1\xba\xa2", -1 }, { "KICK", (int) Tag::Kick }, { "808", (int) Tag::Bass808 }, { "SNARE", (int) Tag::Snare },
         { "CLAP", (int) Tag::Clap }, { "HAT", (int) Tag::Hat }, { "PERC", (int) Tag::Perc }, { "VOX", (int) Tag::Vox },
         { "FX", (int) Tag::Fx }, { "BASS", (int) Tag::Bass }, { "KEYS", (int) Tag::Keys }, { "LOOP", numTags },
-        { "D\xc3\x82N GIAN", (int) Tag::Folk },
+        { "D\xc3\x82N GIAN", (int) Tag::Folk }, { "\xe2\x98\x85", numTags + 1 },
     };
 
     bool matchesFilter (const PackLibrary::Entry& e, int filter)
@@ -55,6 +57,8 @@ namespace
             return true;
         if (filter == numTags)
             return e.loop;
+        if (filter == numTags + 1)
+            return e.favourite;
         if (filter == (int) Tag::Hat)
             return e.tag == Tag::Hat || e.tag == Tag::OpenHat;
         if (filter == (int) Tag::Perc)
@@ -176,6 +180,14 @@ void PadButton::paint (juce::Graphics& g)
     {
         g.setColour (colours::accent);
         g.fillEllipse (r.getRight() - 14.0f, r.getBottom() - 14.0f, 6.0f, 6.0f);
+    }
+    if (kit.isLocked (pad))
+    {
+        // Small padlock.
+        const auto lockArea = juce::Rectangle<float> (r.getRight() - 17.0f, r.getBottom() - 17.0f, 10.0f, 8.0f);
+        g.setColour (colours::warn);
+        g.fillRoundedRectangle (lockArea, 1.5f);
+        g.drawEllipse (lockArea.getX() + 2.0f, lockArea.getY() - 5.0f, 6.0f, 8.0f, 1.4f);
     }
 }
 
@@ -403,7 +415,19 @@ CookOverlay::CookOverlay (SamplerEditor& e) : editor (e)
         for (int i = 0; i < padsPerBank; ++i)
         {
             if (picks[(size_t) i].existsAsFile())
-                editor.proc.kit.assign (base + i, picks[(size_t) i], r.tags[(size_t) i], true);
+            {
+                const auto t = r.tags[(size_t) i];
+                editor.proc.kit.assign (base + i, picks[(size_t) i], t, true);
+                // A touch of the reverb bus on tonal sounds and claps, so the kit sounds finished.
+                auto fx = editor.proc.kit.getFx (base + i);
+                fx.send[0] = (t == Tag::Vox || t == Tag::Keys || t == Tag::Folk) ? 0.18f
+                           : (t == Tag::Clap || t == Tag::Snare) ? 0.08f : 0.0f;
+                fx.send[1] = (t == Tag::Vox && recipe != 3) ? 0.10f : 0.0f;
+                editor.proc.kit.setFx (base + i, fx);
+                auto p = editor.proc.kit.getPad (base + i);
+                p.followKey = t == Tag::Bass808 || t == Tag::Bass || t == Tag::Keys || t == Tag::Folk || t == Tag::Vox;
+                editor.proc.kit.setPad (base + i, p);
+            }
             else
                 editor.proc.kit.clearPad (base + i);
         }
@@ -465,9 +489,28 @@ void CookOverlay::reroll()
         auto pool = editor.entriesFor (r.tags[(size_t) i], &folderOn);
         // Prefer files not already on another pad of this bank.
         std::vector<PackLibrary::Entry> fresh;
-        for (auto& e : pool)
-            if (std::find (used.begin(), used.end(), e.file) == used.end() && ! e.loop)
-                fresh.push_back (e);
+        // In the song's key first (same key or its relative), when the song has one.
+        const auto& song = editor.proc.kit.getSong();
+        auto inKey = [&song] (const PackLibrary::Entry& e) {
+            if (song.key < 0)
+                return true;
+            int tonic = e.keyTonic;
+            bool minor = e.keyMinor;
+            if (tonic < 0 && e.note >= 0.0f)
+            {
+                tonic = (int) std::lround (e.note) % 12;
+                minor = song.minor;
+            }
+            if (tonic < 0)
+                return true; // drums and unknowns fit any key
+            const int relative = minor ? (tonic + 3) % 12 : (tonic + 9) % 12;
+            return (tonic == song.key && minor == song.minor) || (relative == song.key && minor != song.minor)
+                   || semitonesToKey (tonic, minor, song.key, song.minor) == 0;
+        };
+        for (int pass = 0; pass < 2 && fresh.empty(); ++pass)
+            for (auto& e : pool)
+                if (std::find (used.begin(), used.end(), e.file) == used.end() && ! e.loop && (pass == 1 || inKey (e)))
+                    fresh.push_back (e);
         auto& from = fresh.empty() ? pool : fresh;
         picks[(size_t) i] = from.empty() ? juce::File() : from[(size_t) editor.random.nextInt ((int) from.size())].file;
         used.push_back (picks[(size_t) i]);
@@ -591,7 +634,10 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     cookButton.onClick = [this] { cookOverlay.open(); cookOverlay.setBounds (getLocalBounds()); };
     saveButton.onClick = [this] { saveKit(); };
     openButton.onClick = [this] { loadKit(); };
-    for (auto* b : { &cookButton, &saveButton, &openButton })
+    packButton.setButtonText (juce::String::fromUTF8 ("G\xc3\x93I"));
+    packButton.setTooltip (juce::String::fromUTF8 ("\xc4\x90\xc3\xb3ng g\xc3\xb3i kit: ch\xc3\xa9p sample v\xc3\xa0o m\xe1\xbb\x99t th\xc6\xb0 m\xe1\xbb\xa5" "c \xc4\x91\xe1\xbb\x83 mang sang m\xc3\xa1y kh\xc3\xa1" "c"));
+    packButton.onClick = [this] { packKit(); };
+    for (auto* b : { &cookButton, &saveButton, &openButton, &packButton })
         addAndMakeVisible (b);
 
     const char* tabNames[] = { "PAD", "PH\xc3\x8dM", "CHOP", "TH\xc6\xaf VI\xe1\xbb\x86N" };
@@ -599,7 +645,6 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     {
         auto* b = tabs.add (new juce::TextButton (String::fromUTF8 (tabNames[i])));
         b->setToggleState (i == 0, juce::dontSendNotification);
-        b->setEnabled (i <= 2); // library tab: a later phase
         b->onClick = [this, i] { setTab (i); };
         addAndMakeVisible (b);
     }
@@ -633,6 +678,17 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     addAndMakeVisible (folderList);
 
     sampleList.setModel (this);
+    sampleList.addMouseListener (this, true); // Nem: hover a row to hear it
+    tasteButton.setButtonText (juce::String::fromUTF8 ("N\xe1\xba\xbeM"));
+    tasteButton.setClickingTogglesState (true);
+    tasteButton.setToggleState (true, juce::dontSendNotification);
+    tasteButton.setTooltip (juce::String::fromUTF8 ("R\xc3\xaa chu\xe1\xbb\x99t qua sample l\xc3\xa0 nghe, theo tempo v\xc3\xa0 t\xc3\xb4ng b\xc3\xa0i"));
+    addAndMakeVisible (tasteButton);
+    missingButton.setTooltip (juce::String::fromUTF8 ("File c\xe1\xbb\xa7" "a kit kh\xc3\xb4ng t\xc3\xacm th\xe1\xba\xa5y. B\xe1\xba\xa5m \xc4\x91\xe1\xbb\x83 ch\xe1\xbb\x8dn th\xc6\xb0 m\xe1\xbb\xa5" "c t\xc3\xacm l\xe1\xba\xa1i"));
+    missingButton.setColour (juce::TextButton::textColourOffId, colours::hot);
+    missingButton.onClick = [this] { relinkMissing(); };
+    addChildComponent (missingButton);
+    addChildComponent (libraryTable);
     sampleList.setRowHeight (24);
     sampleList.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
     sampleList.setColour (juce::ListBox::outlineColourId, juce::Colours::transparentBlack);
@@ -662,6 +718,11 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
             addAndMakeVisible (b);
         }
     }
+    lockButton.setButtonText (juce::String::fromUTF8 ("KHO\xc3\x81"));
+    lockButton.setClickingTogglesState (true);
+    lockButton.setTooltip (juce::String::fromUTF8 ("Gi\xe1\xbb\xaf pad n\xc3\xa0y khi X\xc3\x81O KIT"));
+    lockButton.onClick = [this] { proc.kit.setLocked (selectedPad, lockButton.getToggleState()); for (auto* b : pads) b->repaint(); };
+    addAndMakeVisible (lockButton);
     addAndMakeVisible (shuffleButton);
     addAndMakeVisible (lidButton);
     addChildComponent (stretchView);
@@ -770,7 +831,8 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     shuffleKitButton.setButtonText (juce::String::fromUTF8 ("X\xc3\x81O KIT"));
     shuffleKitButton.onClick = [this] {
         for (int i = 0; i < padsPerBank; ++i)
-            shufflePad (bank * padsPerBank + i);
+            if (! proc.kit.isLocked (bank * padsPerBank + i))
+                shufflePad (bank * padsPerBank + i);
     };
     addAndMakeVisible (shuffleKitButton);
     for (int i = 0; i < padsPerBank; ++i)
@@ -834,7 +896,8 @@ std::vector<PackLibrary::Entry> SamplerEditor::entriesFor (Tag tag, const std::v
 
 void SamplerEditor::setTab (int t)
 {
-    tab = juce::jlimit (0, 2, t);
+    tab = juce::jlimit (0, 3, t);
+    libraryTable.setVisible (tab == 3);
     for (int i = 0; i < tabs.size(); ++i)
         tabs[i]->setToggleState (i == tab, juce::dontSendNotification);
     chopView.setVisible (tab == 2);
@@ -931,10 +994,142 @@ void SamplerEditor::loadKit()
                               if (auto xml = juce::XmlDocument::parse (f))
                               {
                                   auto tree = juce::ValueTree::fromXml (*xml);
+                                  // A packed kit: its samples sit next to the kit file, wherever it is now.
+                                  auto useRelative = [&f] (juce::ValueTree node) {
+                                      const auto rel = node.getProperty ("rel").toString();
+                                      const auto local = f.getParentDirectory().getChildFile (rel);
+                                      if (rel.isNotEmpty() && local.existsAsFile())
+                                          node.setProperty ("path", local.getFullPathName(), nullptr);
+                                  };
+                                  for (auto pad : tree)
+                                      if (pad.hasType ("Pad"))
+                                      {
+                                          useRelative (pad);
+                                          for (auto layer : pad)
+                                              if (layer.hasType ("Layer"))
+                                                  useRelative (layer);
+                                      }
                                   if (tree.hasType (KitModel::kitType()))
                                       proc.kit.fromTree (tree);
                               }
                           });
+}
+
+void SamplerEditor::auditionEntry (const PackLibrary::Entry& e)
+{
+    const bool pitched = e.note >= 0.0f || e.tag == Tag::Bass808 || e.tag == Tag::Bass || e.tag == Tag::Keys
+                         || e.tag == Tag::Folk || e.tag == Tag::Vox;
+    proc.preview (e.file, e.loop, pitched);
+}
+
+void SamplerEditor::hoverEntry (int row)
+{
+    if (row == hoverRow)
+        return;
+    hoverRow = row;
+    hoverSince = juce::Time::getMillisecondCounterHiRes();
+    if (row < 0)
+    {
+        if (tastedRow >= 0 && tasteButton.getToggleState())
+            proc.stopPreview();
+        tastedRow = -1;
+    }
+}
+
+void SamplerEditor::mouseMove (const juce::MouseEvent& e)
+{
+    if (! sampleList.isParentOf (e.eventComponent))
+        return;
+    const auto p = e.getEventRelativeTo (&sampleList).getPosition();
+    hoverEntry (sampleList.getRowContainingPosition (p.x, p.y));
+}
+
+void SamplerEditor::mouseExit (const juce::MouseEvent& e)
+{
+    if (sampleList.isParentOf (e.eventComponent) && ! sampleList.getScreenBounds().contains (e.getScreenPosition()))
+        hoverEntry (-1);
+}
+
+void SamplerEditor::toggleFavourite (const PackLibrary::Entry& e)
+{
+    proc.library.setFavourite (e.file, ! proc.library.isFavourite (e.file));
+}
+
+void SamplerEditor::setSort (int column, bool forwards)
+{
+    sortColumn = column;
+    sortForwards = forwards;
+    refilter();
+}
+
+void SamplerEditor::relinkMissing()
+{
+    chooser = std::make_unique<juce::FileChooser> (juce::String::fromUTF8 ("Th\xc6\xb0 m\xe1\xbb\xa5" "c c\xc3\xb3 file thi\xe1\xba\xbfu"), juce::File::getSpecialLocation (juce::File::userHomeDirectory));
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                          [this] (const juce::FileChooser& fc) {
+                              const auto dir = fc.getResult();
+                              if (dir.isDirectory())
+                                  proc.kit.relinkFrom (dir);
+                          });
+}
+
+void SamplerEditor::packKit()
+{
+    const auto dir = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Bep Anh Trung 2").getChildFile ("Kit");
+    dir.createDirectory();
+    chooser = std::make_unique<juce::FileChooser> (juce::String::fromUTF8 ("\xc4\x90\xc3\xb3ng g\xc3\xb3i kit"), dir.getChildFile ("Kit.bat2kit"), "*.bat2kit");
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [this] (const juce::FileChooser& fc) {
+        auto f = fc.getResult();
+        if (f == juce::File())
+            return;
+        // Kit.bat2kit -> folder Kit/ holding Kit.bat2kit and Samples/.
+        const auto folder = f.getParentDirectory().getChildFile (f.getFileNameWithoutExtension());
+        const auto samples = folder.getChildFile ("Samples");
+        const auto kitFile = folder.getChildFile (f.getFileNameWithoutExtension() + ".bat2kit");
+        auto tree = proc.kit.toTree();
+
+        // Source path -> name in Samples/ (same names from different folders get a number).
+        std::map<juce::String, juce::String> names;
+        juce::StringArray taken;
+        for (const auto& path : proc.kit.usedFiles())
+        {
+            const juce::File src (path);
+            auto name = src.getFileName();
+            for (int n = 2; taken.contains (name, true); ++n)
+                name = src.getFileNameWithoutExtension() + " " + String (n) + src.getFileExtension();
+            taken.add (name);
+            names[path] = name;
+        }
+        auto relink = [&] (juce::ValueTree node) {
+            const auto it = names.find (node.getProperty ("path").toString());
+            if (it == names.end())
+                return;
+            node.setProperty ("path", samples.getChildFile (it->second).getFullPathName(), nullptr);
+            node.setProperty ("rel", "Samples/" + it->second, nullptr);
+        };
+        for (auto pad : tree)
+            if (pad.hasType ("Pad"))
+            {
+                relink (pad);
+                for (auto layer : pad)
+                    if (layer.hasType ("Layer"))
+                        relink (layer);
+            }
+
+        // Copying may take a while: in the background, then the kit file.
+        juce::Thread::launch ([names, samples, kitFile, xml = std::shared_ptr<juce::XmlElement> (tree.createXml())] {
+            samples.createDirectory();
+            for (const auto& [path, name] : names)
+            {
+                const juce::File src (path), dst = samples.getChildFile (name);
+                if (src.existsAsFile() && ! (dst.existsAsFile() && dst.getSize() == src.getSize()))
+                    src.copyFileTo (dst);
+            }
+            if (xml != nullptr)
+                xml->writeTo (kitFile);
+        });
+    });
 }
 
 void SamplerEditor::setBank (int b)
@@ -949,23 +1144,48 @@ void SamplerEditor::setBank (int b)
 
 void SamplerEditor::refilter()
 {
-    const auto text = search.getText().toLowerCase().trim();
-    juce::StringArray words;
-    words.addTokens (text, " ", "");
-    words.removeEmptyStrings();
+    const auto query = parseLibraryQuery (search.getText().toLowerCase().trim().toStdString());
     filtered.clear();
     for (const auto& e : entries)
     {
         if (! matchesFilter (e, tagFilter))
             continue;
-        bool ok = true;
-        for (auto& w : words)
-            ok = ok && e.search.contains (w);
-        if (ok)
+        const auto text = e.search.toStdString();
+        if (matchesLibraryQuery (query, { text, e.loop, e.favourite, e.bpm, e.keyTonic, e.keyMinor }))
             filtered.push_back (e);
     }
+    if (sortColumn > LibraryTable::Name)
+    {
+        // Unknown values go last whichever way the column is sorted.
+        auto keyOf = [this] (const PackLibrary::Entry& e) -> double {
+            switch (sortColumn)
+            {
+                case LibraryTable::Kind: return e.loop ? 100.0 : (double) e.tag;
+                case LibraryTable::Bpm: return e.bpm > 0.0 ? e.bpm : -1.0;
+                case LibraryTable::Key: return e.keyTonic >= 0 ? e.keyTonic * 2 + (e.keyMinor ? 1 : 0) : -1.0;
+                case LibraryTable::Note: return e.note >= 0.0f ? (double) e.note : -1.0;
+                case LibraryTable::Length: return e.analysed ? (double) e.seconds : -1.0;
+                default: return 0.0;
+            }
+        };
+        if (sortColumn == LibraryTable::Folder)
+            std::stable_sort (filtered.begin(), filtered.end(), [this] (const PackLibrary::Entry& a, const PackLibrary::Entry& b) {
+                const int c = a.file.getParentDirectory().getFileName().compareNatural (b.file.getParentDirectory().getFileName());
+                return sortForwards ? c < 0 : c > 0;
+            });
+        else
+            std::stable_sort (filtered.begin(), filtered.end(), [&] (const PackLibrary::Entry& a, const PackLibrary::Entry& b) {
+                const double ka = keyOf (a), kb = keyOf (b);
+                if ((ka < 0.0) != (kb < 0.0))
+                    return kb < 0.0;
+                return sortForwards ? ka < kb : ka > kb;
+            });
+    }
+    else if (sortColumn == LibraryTable::Name && ! sortForwards)
+        std::reverse (filtered.begin(), filtered.end());
     sampleList.updateContent();
     sampleList.repaint();
+    libraryTable.update();
 }
 
 void SamplerEditor::paintListBoxItem (int row, juce::Graphics& g, int width, int height, bool selected)
@@ -982,17 +1202,33 @@ void SamplerEditor::paintListBoxItem (int row, juce::Graphics& g, int width, int
     g.fillRect (4, height / 2 - 3, 3, 6);
     g.setFont (hudFont (12.0f, selected));
     g.setColour (selected ? colours::accent : colours::text);
-    g.drawText (e.name, 14, 0, width - 70, height, juce::Justification::centredLeft, true);
+    g.drawText (e.name, 14, 0, width - 96, height, juce::Justification::centredLeft, true);
+    // Tempo and key when known, else the kind of sound.
+    String info;
+    if (e.bpm > 0.0 && e.loop)
+        info << juce::roundToInt (e.bpm);
+    if (e.keyTonic >= 0)
+        info << (info.isEmpty() ? "" : " ") << pitchClassName (e.keyTonic) << (e.keyMinor ? "m" : "");
+    else if (e.note >= 0.0f && ! e.loop)
+        info << juce::MidiMessage::getMidiNoteName ((int) std::lround (e.note), true, true, 3);
+    if (info.isEmpty())
+        info = e.loop ? String ("LOOP") : String::fromUTF8 (tagName (e.tag));
     g.setFont (hudFont (9.5f));
     g.setColour (colours::textDim);
-    g.drawText (e.loop ? String ("LOOP") : String::fromUTF8 (tagName (e.tag)), width - 62, 0, 58, height,
-                juce::Justification::centredRight);
+    g.drawText (info, width - 84, 0, 60, height, juce::Justification::centredRight);
+    g.setFont (hudFont (12.0f));
+    g.setColour (e.favourite ? colours::warn : juce::Colour (0xff2a3842));
+    g.drawText (juce::String::fromUTF8 ("\xe2\x98\x85"), width - 20, 0, 18, height, juce::Justification::centred);
 }
 
-void SamplerEditor::listBoxItemClicked (int row, const juce::MouseEvent&)
+void SamplerEditor::listBoxItemClicked (int row, const juce::MouseEvent& e)
 {
-    if (juce::isPositiveAndBelow (row, (int) filtered.size()))
-        proc.preview (filtered[(size_t) row].file);
+    if (! juce::isPositiveAndBelow (row, (int) filtered.size()))
+        return;
+    if (e.getEventRelativeTo (&sampleList).x >= sampleList.getVisibleRowWidth() - 22)
+        toggleFavourite (filtered[(size_t) row]);
+    else
+        auditionEntry (filtered[(size_t) row]);
 }
 
 void SamplerEditor::listBoxItemDoubleClicked (int row, const juce::MouseEvent&)
@@ -1006,6 +1242,11 @@ void SamplerEditor::listBoxItemDoubleClicked (int row, const juce::MouseEvent&)
 }
 
 juce::var SamplerEditor::getDragSourceDescription (const juce::SparseSet<int>& rows)
+{
+    return dragDescription (rows);
+}
+
+juce::var SamplerEditor::dragDescription (const juce::SparseSet<int>& rows) const
 {
     juce::StringArray paths;
     for (int i = 0; i < rows.size(); ++i)
@@ -1025,6 +1266,7 @@ void SamplerEditor::refreshPanel()
     chokeBox.setSelectedId (p.choke + 1, juce::dontSendNotification);
     outBox.setSelectedId (p.output + 1, juce::dontSendNotification);
     monoToggle.setToggleState (p.mono, juce::dontSendNotification);
+    lockButton.setToggleState (proc.kit.isLocked (selectedPad), juce::dontSendNotification);
 
     const auto style = styleOf (familyForTag (proc.kit.getTag (selectedPad)));
     for (auto* k : closedKnobs)
@@ -1073,6 +1315,22 @@ void SamplerEditor::timerCallback()
     for (auto* b : pads)
         b->setLevel (proc.engine.padLevel (b->getPad()));
     songBar.poll();
+
+    // Nem: a row hovered for a moment plays.
+    if (tasteButton.getToggleState() && hoverRow >= 0 && hoverRow != tastedRow
+        && juce::Time::getMillisecondCounterHiRes() - hoverSince > 220.0 && juce::isPositiveAndBelow (hoverRow, (int) filtered.size()))
+    {
+        tastedRow = hoverRow;
+        auditionEntry (filtered[(size_t) hoverRow]);
+    }
+
+    const int missing = proc.kit.countMissing();
+    if (missing != shownMissing)
+    {
+        shownMissing = missing;
+        missingButton.setButtonText (juce::String::fromUTF8 ("THI\xe1\xba\xbeU ") + String (missing));
+        missingButton.setVisible (missing > 0);
+    }
     if (stretchView.isVisible())
         stretchView.repaint(); // render progress, DAW tempo
 }
@@ -1157,7 +1415,7 @@ void SamplerEditor::layoutPanel()
 {
     const auto panel = panelArea();
     const bool padTab = tab == 0;
-    for (juce::Component* c : { (juce::Component*) &wave, (juce::Component*) &shuffleButton })
+    for (juce::Component* c : { (juce::Component*) &wave, (juce::Component*) &shuffleButton, (juce::Component*) &lockButton })
         c->setVisible (padTab);
     lidButton.setVisible (padTab && devicePage == 0);
     for (auto* b : pageButtons)
@@ -1180,6 +1438,7 @@ void SamplerEditor::layoutPanel()
     if (! padTab)
         return;
     shuffleButton.setBounds (panel.getRight() - 24 - (devicePage == 0 ? 196 : 90), panel.getY() + 12, 90, 26);
+    lockButton.setBounds (shuffleButton.getX() - 84, panel.getY() + 12, 78, 26);
     lidButton.setBounds (panel.getRight() - 24 - 100, panel.getY() + 12, 100, 26);
     lidButton.setToggleState (lidOpen, juce::dontSendNotification);
     {
@@ -1248,9 +1507,16 @@ void SamplerEditor::resized()
         t->setBounds (x, 13, w, 30);
         x += w + 6;
     }
-    openButton.setBounds (getWidth() - 20 - 64, 13, 64, 30);
-    saveButton.setBounds (getWidth() - 20 - 64 - 70, 13, 64, 30);
-    songBar.setBounds (saveButton.getX() - 16 - 160, 13, 160, 30);
+    packButton.setBounds (getWidth() - 20 - 56, 13, 56, 30);
+    openButton.setBounds (packButton.getX() - 62, 13, 56, 30);
+    saveButton.setBounds (openButton.getX() - 62, 13, 56, 30);
+    {
+        const int from = x + 6, to = saveButton.getX() - 14;
+        const int w = juce::jmin (160, to - from);
+        songBar.setBounds (to - w, 13, w, 30);
+    }
+    tasteButton.setBounds (196, 70, 48, 20);
+    missingButton.setBounds (112, 70, 80, 20);
 
     // Library
     search.setBounds (18, 94, 226, 28);
@@ -1280,6 +1546,7 @@ void SamplerEditor::resized()
     wave.setBounds (left, 64, right - left, waveH);
     chopView.setBounds (left, 64, right - left, getHeight() - 74);
     keysView.setBounds (left, 64, right - left, getHeight() - 74);
+    libraryTable.setBounds (left, 64, right - left, getHeight() - 74);
     layoutPanel();
 
     // Pads column

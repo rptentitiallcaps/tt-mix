@@ -34,6 +34,18 @@ public:
     bool isLoading (int slot) const { return slots[(size_t) slot].loading; }
     bool isMissing (int slot) const { return slots[(size_t) slot].missing; }
 
+    // A locked pad keeps its sample when the kit is shuffled.
+    bool isLocked (int pad) const { return slots[(size_t) pad].locked; }
+    void setLocked (int pad, bool);
+
+    // Files of the kit that could not be found (pads and layers).
+    int countMissing() const;
+    // Looks for the missing files (same name, same size first) in a folder and its subfolders.
+    // Returns how many were found.
+    int relinkFrom (const juce::File& folder);
+    // Every file the kit plays (pads and layers), without repeats.
+    juce::StringArray usedFiles() const;
+
     // Puts a file on a pad. With applyTagSettings the pad gets the settings for its kind of sound.
     // whole: load the entire file to memory (chop slices).
     void assign (int slot, const juce::File&, Tag tag, bool applyTagSettings, bool whole = false);
@@ -76,8 +88,10 @@ public:
     juce::ValueTree toTree() const;
     void fromTree (const juce::ValueTree&);
 
-    std::function<juce::File (const juce::String& fileName)> findMissing; // relink by file name
+    std::function<juce::File (const juce::String& fileName, juce::int64 size)> findMissing; // relink by name (+ size)
     std::function<void (int slot)> onLoaded;   // a pad's sample is ready (or failed)
+    std::function<void (int slot)> onRendered; // a pad's co gian render is ready (or failed)
+    bool needsRender (int slot) const;         // the slot plays a render (tempo / key / mode)
     int getChangeCount() const noexcept { return changeCount; } // bumps on every change or load
 
     // ---- audio thread ----
@@ -99,8 +113,11 @@ private:
         juce::String path;
         Tag tag = Tag::Other;
         SampleData* sample = nullptr;
-        bool loading = false, missing = false, whole = false;
+        bool loading = false, missing = false, whole = false, locked = false;
+        juce::int64 size = -1;            // of the file when it was put on the pad (-1 unknown)
         std::array<juce::String, maxLayers - 1> layerPath;
+        std::array<juce::int64, maxLayers - 1> layerSize { -1, -1, -1 };
+        std::array<bool, maxLayers - 1> layerMissing {};
         std::array<SampleData*, maxLayers - 1> layerSample {};
         std::array<bool, maxLayers - 1> layerLoading {};
         SampleData* rendered = nullptr;   // co gian render playing now (null: the sample itself)

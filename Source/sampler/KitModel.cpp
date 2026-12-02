@@ -322,6 +322,8 @@ void KitModel::assignLayer (int slot, int layer, const juce::File& file)
     auto& s = slots[(size_t) slot];
     const auto i = (size_t) layer - 1;
     s.layerPath[i] = file.getFullPathName();
+    s.layerSize[i] = file.existsAsFile() ? file.getSize() : -1;
+    s.layerMissing[i] = false;
     const auto it = registry.find (s.layerPath[i]);
     if (it != registry.end())
     {
@@ -344,6 +346,7 @@ void KitModel::clearLayer (int slot, int layer)
     auto& s = slots[(size_t) slot];
     s.layerPath[(size_t) layer - 1] = {};
     s.layerSample[(size_t) layer - 1] = nullptr;
+    s.layerMissing[(size_t) layer - 1] = false;
     s.layerLoading[(size_t) layer - 1] = false;
     publish();
 }
@@ -439,7 +442,8 @@ void KitModel::updateRenders()
 {
     const double now = juce::Time::getMillisecondCounterHiRes();
     bool changed = false;
-    for (int i = 0; i < numPads; ++i)
+    std::vector<int> ready; // slots that got a render made earlier
+    for (int i = 0; i < numSlots; ++i) // pads and the preview slot (Nem at the song's tempo / key)
     {
         auto& s = slots[(size_t) i];
         StretchJob job;
@@ -466,6 +470,7 @@ void KitModel::updateRenders()
             s.rendered = it->second.get();
             s.renderKey = s.wantKey = want;
             changed = true;
+            ready.push_back (i);
             continue;
         }
         if (want != s.wantKey)
@@ -480,6 +485,15 @@ void KitModel::updateRenders()
     }
     if (changed)
         publish();
+    if (onRendered)
+        for (int i : ready)
+            onRendered (i);
+}
+
+bool KitModel::needsRender (int slot) const
+{
+    StretchJob job;
+    return juce::isPositiveAndBelow (slot, numSlots) && renderKeyFor (slot, job).isNotEmpty();
 }
 
 void KitModel::startRender (const juce::String& key, const juce::String& path, const StretchJob& job)
@@ -517,6 +531,7 @@ void KitModel::assign (int slot, const juce::File& file, Tag tag, bool applyTagS
         return;
     auto& s = slots[(size_t) slot];
     s.path = file.getFullPathName();
+    s.size = file.existsAsFile() ? file.getSize() : -1;
     s.tag = tag;
     s.whole = whole;
     s.missing = false;
@@ -538,6 +553,92 @@ void KitModel::assign (int slot, const juce::File& file, Tag tag, bool applyTagS
     s.loading = true;
     startLoad (s.key());
     publish();
+}
+
+void KitModel::setLocked (int pad, bool on)
+{
+    if (! juce::isPositiveAndBelow (pad, numPads))
+        return;
+    slots[(size_t) pad].locked = on;
+    ++changeCount;
+}
+
+int KitModel::countMissing() const
+{
+    int n = 0;
+    for (int i = 0; i < numPads; ++i)
+    {
+        const auto& s = slots[(size_t) i];
+        n += s.missing ? 1 : 0;
+        for (bool m : s.layerMissing)
+            n += m ? 1 : 0;
+    }
+    return n;
+}
+
+juce::StringArray KitModel::usedFiles() const
+{
+    juce::StringArray out;
+    for (int i = 0; i < numPads; ++i)
+    {
+        const auto& s = slots[(size_t) i];
+        if (s.path.isNotEmpty())
+            out.addIfNotAlreadyThere (s.path);
+        for (const auto& lp : s.layerPath)
+            if (lp.isNotEmpty())
+                out.addIfNotAlreadyThere (lp);
+    }
+    return out;
+}
+
+int KitModel::relinkFrom (const juce::File& folder)
+{
+    if (! folder.isDirectory() || countMissing() == 0)
+        return 0;
+    std::multimap<juce::String, juce::File> byName;
+    for (const auto& it : juce::RangedDirectoryIterator (folder, true, "*", juce::File::findFiles))
+        byName.emplace (it.getFile().getFileName().toLowerCase(), it.getFile());
+    auto find = [&] (const juce::String& path, juce::int64 size) {
+        juce::File first;
+        const auto range = byName.equal_range (juce::File (path).getFileName().toLowerCase());
+        for (auto it = range.first; it != range.second; ++it)
+        {
+            if (size < 0 || it->second.getSize() == size)
+                return it->second;
+            if (first == juce::File())
+                first = it->second;
+        }
+        return first;
+    };
+
+    int found = 0;
+    for (int i = 0; i < numPads; ++i)
+    {
+        auto& s = slots[(size_t) i];
+        if (s.missing)
+        {
+            const auto f = find (s.path, s.size);
+            if (f.existsAsFile())
+            {
+                const auto settings = s.settings;
+                assign (i, f, s.tag, false, s.whole);
+                s.settings = settings;
+                ++found;
+            }
+        }
+        for (int l = 1; l < maxLayers; ++l)
+            if (s.layerMissing[(size_t) l - 1])
+            {
+                const auto f = find (s.layerPath[(size_t) l - 1], s.layerSize[(size_t) l - 1]);
+                if (f.existsAsFile())
+                {
+                    assignLayer (i, l, f);
+                    ++found;
+                }
+            }
+    }
+    publish();
+    return found;
 }
 
 void KitModel::clearPad (int slot)
@@ -584,6 +685,7 @@ void KitModel::timerCallback()
     }
 
     bool changed = false;
+    std::vector<int> rendered;
     for (auto& d : ready)
     {
         pendingLoads.erase (std::remove (pendingLoads.begin(), pendingLoads.end(), d.path), pendingLoads.end());
@@ -601,13 +703,17 @@ void KitModel::timerCallback()
         {
             // A render: every pad still waiting for it plays it from now on (null: it failed,
             // the pad plays its sample as it is and does not try again).
-            for (auto& sl : slots)
+            for (int i = 0; i < numSlots; ++i)
+            {
+                auto& sl = slots[(size_t) i];
                 if (sl.wantKey == d.path)
                 {
                     sl.rendered = ptr;
                     sl.renderKey = d.path;
                     changed = true;
+                    rendered.push_back (i);
                 }
+            }
             continue;
         }
 
@@ -616,8 +722,19 @@ void KitModel::timerCallback()
                 if (sl.layerLoading[l] && sl.layerPath[l] == d.path)
                 {
                     sl.layerLoading[l] = false;
-                    sl.layerSample[l] = ptr; // null: file gone, the layer stays silent
+                    sl.layerSample[l] = ptr; // null: file gone, the layer stays silent until relinked
                     changed = true;
+                    if (ptr != nullptr)
+                        continue;
+                    const juce::File again = findMissing ? findMissing (juce::File (d.path).getFileName(), sl.layerSize[l]) : juce::File();
+                    if (again.existsAsFile() && again.getFullPathName() != d.path)
+                    {
+                        sl.layerPath[l] = again.getFullPathName();
+                        sl.layerLoading[l] = true;
+                        startLoad (sl.layerPath[l]);
+                    }
+                    else
+                        sl.layerMissing[l] = true;
                 }
 
         for (int i = 0; i < numSlots; ++i)
@@ -630,7 +747,7 @@ void KitModel::timerCallback()
             if (ptr == nullptr)
             {
                 // The file is gone or unreadable: look for the same name in the pack folders.
-                const juce::File again = findMissing ? findMissing (juce::File (d.path).getFileName()) : juce::File();
+                const juce::File again = findMissing ? findMissing (juce::File (d.path).getFileName(), s.size) : juce::File();
                 if (again.existsAsFile() && again.getFullPathName() != d.path)
                 {
                     s.path = again.getFullPathName();
@@ -648,6 +765,9 @@ void KitModel::timerCallback()
 
     if (changed || std::abs (playbackRate.load() - chainRate) > 0.5)
         publish();
+    if (onRendered)
+        for (int i : rendered)
+            onRendered (i);
     updateRenders();
     collectGarbage();
 }
@@ -773,6 +893,10 @@ juce::ValueTree KitModel::toTree() const
         pad.setProperty ("tag", (int) s.tag, nullptr);
         if (s.whole)
             pad.setProperty ("whole", true, nullptr);
+        if (s.size >= 0)
+            pad.setProperty ("size", juce::String (s.size), nullptr);
+        if (s.locked)
+            pad.setProperty ("lock", true, nullptr);
         writePad (pad, s.settings);
         writeFxSlots (pad, fx[(size_t) i].slots);
         pad.setProperty ("sendA", fx[(size_t) i].send[0], nullptr);
@@ -783,6 +907,8 @@ juce::ValueTree KitModel::toTree() const
                 juce::ValueTree layer ("Layer");
                 layer.setProperty ("i", l, nullptr);
                 layer.setProperty ("path", s.layerPath[(size_t) l - 1], nullptr);
+                if (s.layerSize[(size_t) l - 1] >= 0)
+                    layer.setProperty ("size", juce::String (s.layerSize[(size_t) l - 1]), nullptr);
                 pad.appendChild (layer, nullptr);
             }
         kit.appendChild (pad, nullptr);
@@ -831,7 +957,13 @@ void KitModel::fromTree (const juce::ValueTree& kit)
         if (! juce::isPositiveAndBelow (i, numPads) || ! juce::File::isAbsolutePath (path))
             continue;
         const int tag = (int) pad.getProperty ("tag", 0);
+        // The size saved with the kit (relinks by name + size) until the file is found again.
+        const auto savedSize = pad.getProperty ("size", "-1").toString().getLargeIntValue();
+        slots[(size_t) i].size = savedSize;
         assign (i, juce::File (path), (Tag) juce::jlimit (0, numTags - 1, tag), false, (bool) pad.getProperty ("whole", false));
+        if (slots[(size_t) i].size < 0)
+            slots[(size_t) i].size = savedSize;
+        slots[(size_t) i].locked = (bool) pad.getProperty ("lock", false);
         slots[(size_t) i].settings = readPad (pad);
         readFxSlots (pad, fx[(size_t) i].slots);
         fx[(size_t) i].send[0] = juce::jlimit (0.0f, 1.0f, (float) pad.getProperty ("sendA", 0.0f));
@@ -842,7 +974,11 @@ void KitModel::fromTree (const juce::ValueTree& kit)
                 const int l = (int) layer.getProperty ("i", 0);
                 const auto lp = layer.getProperty ("path").toString();
                 if (l >= 1 && l < maxLayers && juce::File::isAbsolutePath (lp))
+                {
                     assignLayer (i, l, juce::File (lp));
+                    if (slots[(size_t) i].layerSize[(size_t) l - 1] < 0)
+                        slots[(size_t) i].layerSize[(size_t) l - 1] = layer.getProperty ("size", "-1").toString().getLargeIntValue();
+                }
             }
     }
 

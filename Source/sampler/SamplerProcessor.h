@@ -49,8 +49,9 @@ public:
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
 
-    // Plays a file from the library once (the preview slot). Message thread.
-    void preview (const juce::File&);
+    // Plays a file from the library once (the preview slot), at the song's tempo (loops) and key
+    // (loops and pitched sounds). Message thread.
+    void preview (const juce::File&, bool loop = false, bool pitched = false);
     void stopPreview() { previewRequest.store (2); }
     // Plays part of a file (a chop slice); the file is loaded whole. Message thread.
     void previewSlice (const juce::File&, float start, float end);

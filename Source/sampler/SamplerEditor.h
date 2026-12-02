@@ -143,6 +143,14 @@ public:
     int getTab() const noexcept { return tab; }
     void setTab (int);
 
+    // Library (left column and the THU VIEN tab share the filtered list).
+    const std::vector<PackLibrary::Entry>& getFiltered() const { return filtered; }
+    void auditionEntry (const PackLibrary::Entry&);   // at the song's tempo / key
+    void hoverEntry (int row);                       // Nem: plays after a short hover (-1 = none)
+    void toggleFavourite (const PackLibrary::Entry&);
+    void setSort (int column, bool forwards);        // LibraryTable column ids, 0 = by name
+    juce::var dragDescription (const juce::SparseSet<int>& rows) const;
+
 private:
     // ListBoxModel (sample list)
     int getNumRows() override { return (int) filtered.size(); }
@@ -152,6 +160,10 @@ private:
     juce::var getDragSourceDescription (const juce::SparseSet<int>& rows) override;
 
     void timerCallback() override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void packKit();
+    void relinkMissing();
     void refilter();
     void refreshPanel();
     void layoutPanel();
@@ -170,20 +182,23 @@ private:
     int devicePage = 0; // 0 knobs, 1 stretch, 2 FX, 3 modulation, 4 layers
 
     // Top bar
-    juce::TextButton cookButton, saveButton, openButton;
+    juce::TextButton cookButton, saveButton, openButton, packButton;
     juce::OwnedArray<juce::TextButton> tabs;
 
     // Library
     juce::TextEditor search;
     juce::OwnedArray<juce::TextButton> tagChips;
-    juce::TextButton addFolderButton;
+    juce::TextButton addFolderButton, tasteButton, missingButton;
+    int hoverRow = -1, tastedRow = -1, sortColumn = 0, shownMissing = -1;
+    bool sortForwards = true;
+    double hoverSince = 0.0;
     FolderList folderList { *this };
     juce::ListBox sampleList;
     std::vector<PackLibrary::Entry> entries, filtered;
 
     // Sample + pad device
     WaveView wave { *this };
-    juce::TextButton shuffleButton, lidButton;
+    juce::TextButton shuffleButton, lidButton, lockButton;
     juce::OwnedArray<juce::TextButton> pageButtons;
     juce::OwnedArray<PadKnob> closedKnobs, openKnobs;
     juce::ComboBox modeBox, chokeBox, outBox;
@@ -199,6 +214,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> outAttachment;
 
     ChopView chopView { *this };
+    LibraryTable libraryTable { *this };
     KeysView keysView { *this };
     StretchView stretchView { *this };
     FxView fxView { *this };
