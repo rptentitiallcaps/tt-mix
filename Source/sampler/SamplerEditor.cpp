@@ -640,8 +640,8 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     for (auto* b : { &cookButton, &saveButton, &openButton, &packButton })
         addAndMakeVisible (b);
 
-    const char* tabNames[] = { "PAD", "PH\xc3\x8dM", "CHOP", "TH\xc6\xaf VI\xe1\xbb\x86N" };
-    for (int i = 0; i < 4; ++i)
+    const char* tabNames[] = { "PAD", "PH\xc3\x8dM", "CHOP", "TH\xc6\xaf VI\xe1\xbb\x86N", "D\xe1\xba\xaaN \xc4\x90\xc6\xaf\xe1\xbb\x9cNG" };
+    for (int i = 0; i < 5; ++i)
     {
         auto* b = tabs.add (new juce::TextButton (String::fromUTF8 (tabNames[i])));
         b->setToggleState (i == 0, juce::dontSendNotification);
@@ -689,6 +689,8 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     missingButton.onClick = [this] { relinkMissing(); };
     addChildComponent (missingButton);
     addChildComponent (libraryTable);
+    addChildComponent (guideView);
+    addAndMakeVisible (resampleBar);
     sampleList.setRowHeight (24);
     sampleList.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
     sampleList.setColour (juce::ListBox::outlineColourId, juce::Colours::transparentBlack);
@@ -855,7 +857,7 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
 
     setBank (0);
     setResizable (true, true);
-    setResizeLimits (1100, 680, 1800, 1100);
+    setResizeLimits (1180, 680, 1800, 1100);
     setSize (1180, 720);
     startTimerHz (30);
 
@@ -896,8 +898,11 @@ std::vector<PackLibrary::Entry> SamplerEditor::entriesFor (Tag tag, const std::v
 
 void SamplerEditor::setTab (int t)
 {
-    tab = juce::jlimit (0, 3, t);
+    tab = juce::jlimit (0, 4, t);
     libraryTable.setVisible (tab == 3);
+    guideView.setVisible (tab == 4);
+    if (tab == 4)
+        guideView.refresh();
     for (int i = 0; i < tabs.size(); ++i)
         tabs[i]->setToggleState (i == tab, juce::dontSendNotification);
     chopView.setVisible (tab == 2);
@@ -1140,6 +1145,8 @@ void SamplerEditor::setBank (int b)
     for (int i = 0; i < pads.size(); ++i)
         pads[i]->setPad (bank * padsPerBank + i);
     selectPad (bank * padsPerBank + (selectedPad % padsPerBank));
+    if (tab == 4)
+        guideView.refresh();
 }
 
 void SamplerEditor::refilter()
@@ -1307,6 +1314,8 @@ void SamplerEditor::timerCallback()
         refreshPanel();
         if (tab == 1)
             keysView.refresh();
+        if (tab == 4)
+            guideView.refresh();
         wave.repaint();
         for (auto* b : pads)
             b->repaint();
@@ -1315,6 +1324,7 @@ void SamplerEditor::timerCallback()
     for (auto* b : pads)
         b->setLevel (proc.engine.padLevel (b->getPad()));
     songBar.poll();
+    resampleBar.poll();
 
     // Nem: a row hovered for a moment plays.
     if (tasteButton.getToggleState() && hoverRow >= 0 && hoverRow != tastedRow
@@ -1499,11 +1509,11 @@ void SamplerEditor::layoutPanel()
 void SamplerEditor::resized()
 {
     // Top bar
-    cookButton.setBounds (300, 13, 120, 30);
-    int x = 440;
+    cookButton.setBounds (290, 13, 110, 30);
+    int x = 412;
     for (auto* t : tabs)
     {
-        const int w = t->getButtonText().length() > 5 ? 100 : 72;
+        const int w = t->getButtonText().length() > 5 ? 92 : 64;
         t->setBounds (x, 13, w, 30);
         x += w + 6;
     }
@@ -1547,6 +1557,7 @@ void SamplerEditor::resized()
     chopView.setBounds (left, 64, right - left, getHeight() - 74);
     keysView.setBounds (left, 64, right - left, getHeight() - 74);
     libraryTable.setBounds (left, 64, right - left, getHeight() - 74);
+    guideView.setBounds (left, 64, right - left, getHeight() - 74);
     layoutPanel();
 
     // Pads column
@@ -1564,6 +1575,7 @@ void SamplerEditor::resized()
     const int below = gy + 4 * cell + 10;
     const int knobH = juce::jmin (110, getHeight() - below - 30);
     macroStrip.setBounds (px + 10, below, 248, knobH + 18);
+    resampleBar.setBounds (px + 12, macroStrip.getBottom() + 12, 340, 30);
     outKnobLabel.setBounds (px + 254, below, 70, 18);
     outKnob.setBounds (px + 254, below + 18, 70, knobH);
 

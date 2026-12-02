@@ -17,6 +17,7 @@
 #include "sampler/dsp/Stretch.h"
 #include "sampler/dsp/PadFx.h"
 #include "sampler/dsp/LibraryQuery.h"
+#include "sampler/dsp/Guide.h"
 #include "sampler/dsp/SampleTags.h"
 #include "sampler/Recipes.h"
 
@@ -1578,6 +1579,97 @@ void testSamplerTempo()
     check (std::abs (hz - 600.0) < 10.0, "Sampler tempo: tape key shift", hz);
 }
 
+void testSamplerPhase6()
+{
+    using namespace ttmix::sampler;
+    const double sr = 48000.0;
+
+    // Resampling one pad: only that pad is recorded (another pad playing at the same time is not).
+    {
+        EngineRig rig (sr, 2);
+        auto a = makeSample (sineData (sr, 440.0, 0.2), sr);
+        auto b = makeSample (sineData (sr, 1000.0, 0.2), sr);
+        rig.kit.samples[0] = a.get();
+        rig.kit.samples[1] = b.get();
+        rig.kit.pads[1].output = 1;
+        rig.engine.startCapture (0);
+        rig.engine.noteOn (0, 1.0f);
+        rig.engine.noteOn (1, 1.0f);
+        rig.run (9600);
+        rig.engine.stopCapture();
+        rig.run (512);
+        check (rig.engine.captureReady(), "Resample: stop is confirmed by the audio thread", 1.0);
+        std::vector<float> l, r;
+        rig.engine.takeCapture (l, r);
+        check (l.size() >= 9600 && l.size() <= 9600 + 512, "Resample: recorded length", (double) l.size());
+        const double hz = zeroCrossHz (l, 480, sr);
+        check (std::abs (hz - 440.0) < 10.0, "Resample: only the pad is in the recording", hz);
+        check (! rig.engine.captureReady(), "Resample: taken once", 0.0);
+    }
+
+    // Resampling the kit: every output summed.
+    {
+        EngineRig rig (sr, 2);
+        auto a = makeSample (sineData (sr, 440.0, 0.2), sr);
+        rig.kit.samples[3] = a.get();
+        rig.kit.pads[3].output = 1;
+        rig.engine.startCapture (-1);
+        rig.engine.noteOn (3, 1.0f);
+        rig.run (4800);
+        rig.engine.stopCapture();
+        rig.run (256);
+        std::vector<float> l, r;
+        rig.engine.takeCapture (l, r);
+        float peak = 0.0f;
+        for (float v : l)
+            peak = std::max (peak, std::abs (v));
+        check (peak > 0.1f, "Resample: kit recording includes the extra outputs", peak);
+    }
+
+    // Dan duong.
+    {
+        std::array<GuidePad, 16> pads {};
+        auto set = [&] (int i, Tag t, float rmsDb, float peak) {
+            pads[(size_t) i].used = true;
+            pads[(size_t) i].tag = t;
+            pads[(size_t) i].rmsDb = rmsDb;
+            pads[(size_t) i].peak = peak;
+            pads[(size_t) i].seconds = 0.5;
+        };
+        set (0, Tag::Kick, -10.0f, 0.8f);
+        set (1, Tag::Snare, -11.0f, 0.7f);
+        set (2, Tag::Hat, -18.0f, 0.3f);
+        set (3, Tag::OpenHat, -18.0f, 0.3f);
+        set (4, Tag::Clap, -30.0f, 0.05f);          // far too quiet
+        set (5, Tag::Bass808, -10.0f, 0.9f);
+        pads[5].note = 37.0f;                       // C#2: not in C minor
+        set (6, Tag::Perc, -16.0f, 0.95f);
+        pads[6].gainDb = 6.0f;                      // clips
+        set (7, Tag::Perc, -16.0f, 0.5f);
+        pads[7].soundStart = 0.1f;                  // 50 ms of silence
+
+        const auto issues = checkBank (pads, 0, true);
+        auto find = [&] (GuideKind k, int pad) -> const GuideIssue* {
+            for (const auto& is : issues)
+                if (is.kind == k && is.pad == pad)
+                    return &is;
+            return nullptr;
+        };
+        const auto* clip = find (GuideKind::Clip, 6);
+        check (clip != nullptr && clip->fix < 0.0f, "Guide: clipping pad gets less gain", clip != nullptr ? clip->fix : 99.0);
+        const auto* quiet = find (GuideKind::Level, 4);
+        check (quiet != nullptr && quiet->fix > 10.0f, "Guide: quiet clap is raised", quiet != nullptr ? quiet->fix : -99.0);
+        check (find (GuideKind::Level, 0) == nullptr && find (GuideKind::Level, 2) == nullptr, "Guide: balanced pads are left alone", 0.0);
+        const auto* key = find (GuideKind::OffKey, 5);
+        check (key != nullptr && (int) std::lround (key->fix) == -1, "Guide: 808 off key moves to C", key != nullptr ? key->fix : 99.0);
+        const auto* gap = find (GuideKind::Silence, 7);
+        check (gap != nullptr && gap->fix > 0.09f && gap->fix < 0.1f, "Guide: start moves to the sound", gap != nullptr ? gap->fix : 0.0);
+        const auto* choke = find (GuideKind::Choke, 3);
+        check (choke != nullptr && choke->fix >= 1.0f, "Guide: hats get a choke group", choke != nullptr ? choke->fix : 0.0);
+        check (checkBank (pads, -1, false).size() == issues.size() - 1, "Guide: no key, no off-key check", 0.0);
+    }
+}
+
 void testLibraryQuery()
 {
     using namespace ttmix::sampler;
@@ -2123,6 +2215,7 @@ int main (int argc, char** argv)
     testSamplerTempo();
     testSamplerPhase4();
     testLibraryQuery();
+    testSamplerPhase6();
     testSampleAnalysis();
     testStretch();
 

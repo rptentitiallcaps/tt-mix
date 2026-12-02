@@ -7,6 +7,7 @@
 //        scale lock. Notes outside the scale are dimmed on the keyboard.
 
 #include "SamplerProcessor.h"
+#include "dsp/Guide.h"
 #include "ui/DeviceStyle.h"
 
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -365,5 +366,61 @@ private:
     juce::TableListBox table;
 
     JUCE_DECLARE_NON_COPYABLE (LibraryTable)
+};
+// DAN DUONG tab: problems of the bank's pads, each with a one-click fix.
+class GuideView : public juce::Component
+{
+public:
+    explicit GuideView (SamplerEditor&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void refresh();              // after a kit change, a new bank or the song key
+
+private:
+    void apply (const GuideIssue&);
+    juce::Rectangle<int> rowArea (int i) const;
+
+    SamplerEditor& editor;
+    std::vector<GuideIssue> issues;
+    juce::OwnedArray<juce::TextButton> fixButtons;
+    juce::TextButton fixAll;
+    int bank = 0;
+
+    JUCE_DECLARE_NON_COPYABLE (GuideView)
+};
+
+// Under the pads: record a pad or the kit into a new sample, and keep the last minute as MIDI.
+class ResampleBar : public juce::Component
+{
+public:
+    explicit ResampleBar (SamplerEditor&);
+    void resized() override;
+    void poll();                 // timer: recording time, a finished recording, notes kept
+
+private:
+    class KeepBox : public juce::Component, public juce::SettableTooltipClient
+    {
+    public:
+        explicit KeepBox (SamplerProcessor& p) : proc (p) {}
+        void paint (juce::Graphics&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override { dragging = false; }
+        int shown = -1;
+
+    private:
+        SamplerProcessor& proc;
+        bool dragging = false;
+    };
+
+    void toggle (int source);    // pad index, or -1 for the kit
+
+    SamplerEditor& editor;
+    juce::TextButton padRec, kitRec;
+    KeepBox keepBox;
+    int recording = -2;          // source being recorded (-2 none)
+    int recordedPad = 0;
+    double stopAsked = 0.0;      // ms, when the user asked to stop (0 = not asked)
+
+    JUCE_DECLARE_NON_COPYABLE (ResampleBar)
 };
 } // namespace ttmix::sampler

@@ -57,7 +57,26 @@ void SamplerEngine::prepare (double sr)
         ch.assign ((size_t) diskChunk, 0.0f);
     padBus.assign ((size_t) numPads * 2 * chunkFrames, 0.0f);
     sendBus.assign ((size_t) numSends * 2 * chunkFrames, 0.0f);
+    for (auto& c : capture)
+        c.assign ((size_t) (maxCaptureSeconds * sampleRate), 0.0f);
+    captureWanted.store (captureOff);
+    captureRunning.store (false);
     reset();
+}
+
+void SamplerEngine::startCapture (int source) noexcept
+{
+    captureDone.store (false);
+    captureLength.store (0);
+    captureWanted.store (source < -1 || source >= numPads ? captureOff : source);
+}
+
+void SamplerEngine::takeCapture (std::vector<float>& left, std::vector<float>& right)
+{
+    const auto n = (size_t) std::min<int64_t> (captureLength.load(), (int64_t) capture[0].size());
+    left.assign (capture[0].begin(), capture[0].begin() + (std::ptrdiff_t) n);
+    right.assign (capture[1].begin(), capture[1].begin() + (std::ptrdiff_t) n);
+    captureDone.store (false);
 }
 
 void SamplerEngine::reset() noexcept
@@ -495,13 +514,29 @@ void SamplerEngine::renderChunk (float* const* outs, int numPairs, int numSample
     std::array<float, numSlots> peak {};
     const double tempo = hostTempo > 0.0 ? hostTempo : (snapshot != nullptr ? snapshot->songTempo : 120.0);
 
-    // Pads with FX or sends play into their own bus.
+    // Recording: follows the UI's start / stop at chunk boundaries.
+    {
+        const int wanted = captureWanted.load();
+        const bool full = captureLength.load() >= (int64_t) capture[0].size();
+        if (captureRunning.load() && (wanted == captureOff || full))
+        {
+            captureRunning.store (false);
+            captureWanted.store (captureOff);
+            captureDone.store (true);
+        }
+        else if (! captureRunning.load() && wanted != captureOff && ! capture[0].empty())
+            captureRunning.store (true);
+        captureSource = captureRunning.load() ? wanted : captureOff;
+    }
+
+    // Pads with FX or sends play into their own bus (a pad being recorded too).
     if (snapshot != nullptr && ! padBus.empty())
     {
         for (int p = 0; p < numPads; ++p)
         {
             const auto& fx = snapshot->fx[(size_t) p];
-            routed[(size_t) p] = snapshot->fxChain[(size_t) p] != nullptr || fx.send[0] > 0.0f || fx.send[1] > 0.0f;
+            routed[(size_t) p] = snapshot->fxChain[(size_t) p] != nullptr || fx.send[0] > 0.0f || fx.send[1] > 0.0f
+                                 || captureSource == p;
             if (routed[(size_t) p])
                 std::fill_n (padBus.data() + (size_t) p * 2 * chunkFrames, 2 * chunkFrames, 0.0f);
         }
@@ -703,6 +738,17 @@ void SamplerEngine::renderChunk (float* const* outs, int numPairs, int numSample
                 o = 0;
             float* outL = outs[2 * o];
             float* outR = outs[2 * o + 1] != nullptr ? outs[2 * o + 1] : outs[2 * o];
+            if (captureSource == p)
+            {
+                const int64_t at = captureLength.load();
+                const int n = (int) std::min<int64_t> (numSamples, (int64_t) capture[0].size() - at);
+                if (n > 0)
+                {
+                    std::copy_n (bus[0], n, capture[0].data() + at);
+                    std::copy_n (bus[1], n, capture[1].data() + at);
+                    captureLength.store (at + n);
+                }
+            }
             float busPeak = 0.0f;
             for (int i = 0; i < numSamples; ++i)
             {
@@ -739,6 +785,30 @@ void SamplerEngine::renderChunk (float* const* outs, int numPairs, int numSample
                 outs[0][i] += sb[0][i];
                 outR[i] += sb[1][i];
             }
+        }
+    }
+    // Whole kit: every output summed (the main mix and the extra outputs).
+    if (captureSource == -1)
+    {
+        const int64_t at = captureLength.load();
+        const int n = (int) std::min<int64_t> (numSamples, (int64_t) capture[0].size() - at);
+        if (n > 0)
+        {
+            std::fill_n (capture[0].data() + at, n, 0.0f);
+            std::fill_n (capture[1].data() + at, n, 0.0f);
+            for (int o = 0; o < numPairs; ++o)
+            {
+                const float* l = outs[2 * o];
+                const float* r = outs[2 * o + 1] != nullptr ? outs[2 * o + 1] : l;
+                if (l == nullptr)
+                    continue;
+                for (int i = 0; i < n; ++i)
+                {
+                    capture[0][(size_t) (at + i)] += l[i];
+                    capture[1][(size_t) (at + i)] += r[i];
+                }
+            }
+            captureLength.store (at + n);
         }
     }
     clockSeconds += numSamples / sampleRate;
