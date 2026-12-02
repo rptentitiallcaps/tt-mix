@@ -131,7 +131,7 @@ private:
     juce::Rectangle<float> faceArea() const;
 
     SamplerEditor& editor;
-    juce::TextButton playToggle;
+    juce::TextButton playToggle, multiToggle;
     juce::OwnedArray<juce::TextButton> modeButtons;
     juce::Slider rootKnob, glideKnob, bendKnob;
     juce::Label rootLabel, glideLabel, bendLabel, scaleLabel, keyLabel, modeLabel;
@@ -185,5 +185,158 @@ private:
     bool updating = false;
 
     JUCE_DECLARE_NON_COPYABLE (SongBar)
+};
+// FX page of the pad device: up to 4 modules on the selected pad, the 2 send buses (A reverb,
+// B delay) and the pad's send levels. The selected module's controls are built from its specs.
+class FxView : public juce::Component
+{
+public:
+    explicit FxView (SamplerEditor&);
+    void resized() override;
+    void paint (juce::Graphics&) override;
+    void refresh();
+    void setInk (juce::Colour);
+
+private:
+    struct Control
+    {
+        int index = 0;
+        std::unique_ptr<juce::Slider> knob;
+        std::unique_ptr<juce::ComboBox> box;
+        std::unique_ptr<juce::TextButton> toggle;
+        juce::Label caption;
+    };
+
+    std::array<FxSlotSettings, fxSlotsPerPad> current() const;
+    void store (const std::array<FxSlotSettings, fxSlotsPerPad>&);
+    void chooseModule (int slot);
+    void slotMenu (int slot);
+    void rebuild();
+    void layoutControls();
+    void setValue (int index, float v);
+
+    SamplerEditor& editor;
+    ui::DeviceLookAndFeel knobLook;
+    int target = 0; // 0 = the pad, 1 = bus A, 2 = bus B
+    int slot = 0, page = 0;
+    juce::String builtFor;
+    juce::OwnedArray<juce::TextButton> targetButtons, slotButtons;
+    juce::TextButton onToggle, removeButton, prevPage, nextPage;
+    juce::Slider sendA, sendB;
+    juce::Label sendALabel, sendBLabel, emptyLabel;
+    std::vector<std::unique_ptr<Control>> controls;
+    juce::Colour ink { 0xffd8e2ea };
+    bool updating = false;
+
+    JUCE_DECLARE_NON_COPYABLE (FxView)
+};
+
+// DIEU CHE page: 2 LFOs, 2 aux envelopes and 4 routes (source -> target, amount).
+class ModView : public juce::Component
+{
+public:
+    explicit ModView (SamplerEditor&);
+    void resized() override;
+    void paint (juce::Graphics&) override;
+    void refresh();
+    void setInk (juce::Colour);
+
+private:
+    void edit (const std::function<void (PadSettings&)>&);
+
+    struct LfoRow
+    {
+        juce::ComboBox shape, division;
+        juce::Slider rate;
+        juce::TextButton sync, retrig;
+    };
+    struct EnvRow
+    {
+        juce::Slider attack, decay;
+    };
+    struct RouteRow
+    {
+        juce::ComboBox source, target;
+        juce::Slider amount;
+    };
+
+    SamplerEditor& editor;
+    std::array<LfoRow, 2> lfo;
+    std::array<EnvRow, 2> env;
+    std::array<RouteRow, modRoutesPerPad> route;
+    juce::Colour ink { 0xffd8e2ea };
+    bool updating = false;
+
+    JUCE_DECLARE_NON_COPYABLE (ModView)
+};
+
+// LOP page: the pad's sample and 3 more layers, each with a velocity range. Layers that fit a
+// hit take turns (round robin).
+class LayerView : public juce::Component,
+                  public juce::DragAndDropTarget,
+                  public juce::FileDragAndDropTarget
+{
+public:
+    explicit LayerView (SamplerEditor&);
+    void resized() override;
+    void paint (juce::Graphics&) override;
+    void refresh();
+    void setInk (juce::Colour);
+
+    bool isInterestedInDragSource (const SourceDetails&) override;
+    void itemDropped (const SourceDetails&) override;
+    bool isInterestedInFileDrag (const juce::StringArray&) override;
+    void filesDropped (const juce::StringArray&, int, int) override;
+
+private:
+    juce::Rectangle<int> rowArea (int layer) const;
+    int rowAt (int y) const;
+    void assign (int layer, const juce::File&);
+    void editRange (int layer);
+
+    SamplerEditor& editor;
+    std::array<juce::Slider, maxLayers> range;
+    std::array<juce::TextButton, maxLayers> openButtons, clearButtons;
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::Colour ink { 0xffd8e2ea };
+    bool updating = false;
+
+    JUCE_DECLARE_NON_COPYABLE (LayerView)
+};
+
+// The 4 macros under the pads. Right click: MIDI learn.
+class MacroStrip : public juce::Component, private juce::Timer
+{
+public:
+    explicit MacroStrip (SamplerProcessor&);
+    ~MacroStrip() override;
+    void resized() override;
+
+private:
+    class Knob : public juce::Slider
+    {
+    public:
+        std::function<void()> onMenu;
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu() && onMenu != nullptr)
+                onMenu();
+            else
+                juce::Slider::mouseDown (e);
+        }
+    };
+
+    void timerCallback() override;
+    void updateCaptions();
+
+    SamplerProcessor& proc;
+    ui::DeviceLookAndFeel knobLook;
+    std::array<Knob, numMacros> knobs;
+    std::array<juce::Label, numMacros> captions;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, numMacros> attachments;
+    int shownLearn = -2;
+    std::array<int, numMacros> shownCC { -2, -2, -2, -2 };
+
+    JUCE_DECLARE_NON_COPYABLE (MacroStrip)
 };
 } // namespace ttmix::sampler

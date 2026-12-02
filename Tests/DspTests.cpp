@@ -15,6 +15,7 @@
 #include "sampler/dsp/Slicer.h"
 #include "sampler/dsp/Analysis.h"
 #include "sampler/dsp/Stretch.h"
+#include "sampler/dsp/PadFx.h"
 #include "sampler/dsp/SampleTags.h"
 #include "sampler/Recipes.h"
 
@@ -1576,6 +1577,148 @@ void testSamplerTempo()
     check (std::abs (hz - 600.0) < 10.0, "Sampler tempo: tape key shift", hz);
 }
 
+void testSamplerPhase4()
+{
+    const double sr = 48000.0;
+    auto peakOf = [] (const std::vector<float>& v, size_t from, size_t to) {
+        float p = 0.0f;
+        for (size_t i = from; i < std::min (to, v.size()); ++i)
+            p = std::max (p, std::abs (v[i]));
+        return p;
+    };
+
+    // Pad FX: a reverb on the pad keeps ringing after the sample ends.
+    {
+        EngineRig rig;
+        auto s = makeSample (sineData (sr, 440.0, 0.1), sr);
+        rig.kit.samples[0] = s.get();
+        auto& fx = rig.kit.fx[0];
+        fx.slots[0] = defaultFxSlot ("reverb");
+        const auto& params = ttmix::dsp::moduleRegistry()[(size_t) ttmix::dsp::moduleIndexForKey ("reverb")].params;
+        for (size_t i = 0; i < params.size(); ++i)
+            if (std::string (params[i].id) == "reverb_wet")
+                fx.slots[0].values[i] = 100.0f;
+        FxChain chain ({ "reverb", "", "", "" });
+        chain.prepare (sr, SamplerEngine::chunkFrames);
+        rig.kit.fxChain[0] = &chain;
+        rig.engine.noteOn (0, 1.0f);
+        rig.run (48000);
+        const float tail = peakOf (rig.out[0], 14400, 24000); // 0.3..0.5 s, the sample ended at 0.1 s
+        check (tail > 0.002f, "Pad FX: reverb tail after the hit", tail);
+
+        // Without FX the same pad is silent there.
+        EngineRig dry;
+        dry.kit.samples[0] = s.get();
+        dry.engine.noteOn (0, 1.0f);
+        dry.run (48000);
+        check (peakOf (dry.out[0], 14400, 24000) < 1.0e-6f, "Pad FX: dry pad is silent after the sample", 0.0);
+    }
+
+    // Send A: pad dry on its own output 3-4, the send bus returns on the main output.
+    {
+        EngineRig rig (sr, 2);
+        auto s = makeSample (sineData (sr, 440.0, 0.2), sr);
+        rig.kit.samples[0] = s.get();
+        rig.kit.pads[0].output = 1;
+        rig.kit.fx[0].send[0] = 1.0f;
+        FxChain sendA ({ "delay", "", "", "" });
+        sendA.prepare (sr, SamplerEngine::chunkFrames);
+        rig.kit.sendFx[0][0] = defaultFxSlot ("delay");
+        rig.kit.sendChain[0] = &sendA;
+        rig.engine.noteOn (0, 1.0f);
+        rig.run (24000);
+        check (peakOf (rig.out[2], 0, 9600) > 0.3f && peakOf (rig.out[0], 0, 24000) > 0.01f, "Pad FX: send returns on main, pad on its output",
+               peakOf (rig.out[0], 0, 24000));
+    }
+
+    // Layers: soft and hard hits pick their layer; two layers on the same range take turns.
+    {
+        EngineRig rig;
+        auto soft = makeSample (sineData (sr, 220.0, 0.5), sr);
+        auto hard = makeSample (sineData (sr, 440.0, 0.5), sr);
+        auto hard2 = makeSample (sineData (sr, 660.0, 0.5), sr);
+        rig.kit.samples[0] = soft.get();
+        rig.kit.layers[0][0] = hard.get();
+        rig.kit.layers[0][1] = hard2.get();
+        rig.kit.pads[0].layerVel[0] = { 0, 63 };
+        rig.kit.pads[0].layerVel[1] = { 64, 127 };
+        rig.kit.pads[0].layerVel[2] = { 64, 127 };
+        auto hit = [&rig] (float vel) {
+            rig.engine.allNotesOff();
+            rig.run (960);
+            rig.engine.noteOn (0, vel);
+            rig.run (9600);
+            return zeroCrossHz (rig.out[0], 480, 48000.0);
+        };
+        const double a = hit (0.3f), b = hit (0.9f), c = hit (0.9f);
+        const bool hardOnes = (std::abs (b - 440.0) < 8.0 && std::abs (c - 660.0) < 8.0) || (std::abs (b - 660.0) < 8.0 && std::abs (c - 440.0) < 8.0);
+        check (std::abs (a - 220.0) < 8.0 && hardOnes,
+               "Layers: velocity picks the layer, round robin alternates", c);
+    }
+
+    // Modulation: macro 1 -> pitch +12 st; LFO square -> pitch moves.
+    {
+        EngineRig rig;
+        auto s = makeSample (sineData (sr, 220.0, 1.0), sr);
+        rig.kit.samples[0] = s.get();
+        rig.kit.pads[0].mod[0] = { (int) ModSource::Macro1, (int) ModTarget::Pitch, 0.5f };
+        rig.engine.setMacro (0, 1.0f);
+        rig.engine.noteOn (0, 1.0f);
+        rig.run (9600);
+        const double hz = zeroCrossHz (rig.out[0], 480, 48000.0);
+        check (std::abs (hz - 440.0) < 8.0, "Mod: macro 1 -> pitch +12 st", hz);
+
+        EngineRig rig2;
+        rig2.kit.samples[0] = s.get();
+        rig2.kit.pads[0].lfo[0].shape = 3;
+        rig2.kit.pads[0].lfo[0].rateHz = 5.0f;
+        rig2.kit.pads[0].mod[0] = { (int) ModSource::Lfo1, (int) ModTarget::Pitch, 0.5f };
+        rig2.engine.noteOn (0, 1.0f);
+        rig2.run (19200);
+        const double up = zeroCrossHz (std::vector<float> (rig2.out[0].begin() + 960, rig2.out[0].begin() + 4320), 0, 48000.0);
+        const double down = zeroCrossHz (std::vector<float> (rig2.out[0].begin() + 5760, rig2.out[0].begin() + 9120), 0, 48000.0);
+        check (up > 400.0 && down < 130.0, "Mod: square LFO swings the pitch an octave each way", up);
+
+        // Env 1 -> volume down: louder at the start than later.
+        EngineRig rig3;
+        rig3.kit.samples[0] = s.get();
+        rig3.kit.pads[0].modEnv[0] = { 0.0f, 100.0f };
+        rig3.kit.pads[0].mod[0] = { (int) ModSource::Env1, (int) ModTarget::Volume, 1.0f };
+        rig3.kit.pads[0].gainDb = -24.0f;
+        rig3.engine.noteOn (0, 1.0f);
+        rig3.run (24000);
+        check (peakOf (rig3.out[0], 0, 2400) > 4.0f * peakOf (rig3.out[0], 19200, 24000), "Mod: envelope -> volume", 0.0);
+    }
+
+    // Multi-sample keys: each note plays the pad whose root is nearest.
+    {
+        EngineRig rig;
+        auto low = makeSample (sineData (sr, 220.0, 1.0), sr);  // A3 = 57
+        auto high = makeSample (sineData (sr, 880.0, 1.0), sr); // A5 = 81
+        rig.kit.samples[0] = low.get();
+        rig.kit.samples[1] = high.get();
+        rig.kit.keys.multi = true;
+        for (int n = 0; n < 128; ++n)
+        {
+            const bool useHigh = std::abs (n - 81) < std::abs (n - 57);
+            rig.kit.zonePad[(size_t) n] = (int16_t) (useHigh ? 1 : 0);
+            rig.kit.zoneRoot[(size_t) n] = (int8_t) (useHigh ? 81 : 57);
+        }
+        rig.engine.keyOn (79, 1.0f); // G5: from the high pad, 2 st down
+        rig.run (9600);
+        const double hz = zeroCrossHz (rig.out[0], 480, 48000.0);
+        check (std::abs (hz - 784.0) < 10.0, "Keys multi: G5 from the A5 zone", hz);
+    }
+
+    check (isPadFxKey ("reverb") && ! isPadFxKey ("lim") && ! isPadFxKey ("tune"), "Pad FX: no look-ahead modules", 0.0);
+    bool fits = true;
+    for (const auto& k : padFxKeys())
+        fits = fits && ttmix::dsp::moduleIndexForKey (k) >= 0
+               && ttmix::dsp::moduleRegistry()[(size_t) ttmix::dsp::moduleIndexForKey (k)].params.size() <= (size_t) maxFxParams
+               && ttmix::dsp::moduleRegistry()[(size_t) ttmix::dsp::moduleIndexForKey (k)].create()->getLatencySamples() == 0;
+    check (fits, "Pad FX: every module exists, fits, has no latency", 0.0);
+}
+
 void testChopSlicing()
 {
     const double sr = 44100.0;
@@ -1953,6 +2096,7 @@ int main (int argc, char** argv)
     testSamplerKeys();
     testChopSlicing();
     testSamplerTempo();
+    testSamplerPhase4();
     testSampleAnalysis();
     testStretch();
 

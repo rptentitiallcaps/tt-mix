@@ -65,7 +65,9 @@ set(TTSAMPLER_DSP_SOURCES
     Source/sampler/dsp/Analysis.h
     Source/sampler/dsp/Analysis.cpp
     Source/sampler/dsp/Stretch.h
-    Source/sampler/dsp/Stretch.cpp)
+    Source/sampler/dsp/Stretch.cpp
+    Source/sampler/dsp/PadFx.h
+    Source/sampler/dsp/PadFx.cpp)
 
 # Interface font: Be Vietnam Pro (SIL Open Font License, see Resources/Fonts/OFL.txt).
 juce_add_binary_data(TTMixFonts

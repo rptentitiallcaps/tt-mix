@@ -22,6 +22,7 @@ class SamplerEngine
 public:
     static constexpr int maxVoices = 64;
     static constexpr int ringFrames = 1 << 16; // per voice and channel, streamed part of a sample
+    static constexpr int chunkFrames = 512;     // render() works in chunks of at most this
 
     void prepare (double sampleRate);
     void reset() noexcept;
@@ -41,6 +42,15 @@ public:
     // Tempo from the host this block (0 = none: the kit's song tempo is used). Tape-synced pads
     // follow it.
     void setHostTempo (double bpm) noexcept { hostTempo = bpm; }
+
+    // Modulation sources from MIDI and the host (0..1).
+    void setModWheel (float v) noexcept { modWheel = v; }
+    void setAftertouch (float v) noexcept { aftertouch = v; }
+    void setMacro (int index, float v) noexcept
+    {
+        if (index >= 0 && index < numMacros)
+            macros[(size_t) index] = v;
+    }
 
     void setPitchBend (float amount) noexcept { bend = amount < -1.0f ? -1.0f : (amount > 1.0f ? 1.0f : amount); } // -1..1
 
@@ -79,6 +89,12 @@ private:
         int keyNote = -1;                   // keys mode: the (scaled) note this voice plays
         float semis = 0.0f, targetSemis = 0.0f, glideStep = 0.0f; // keys pitch above the root
         SlotPlay play;                      // how the slot played when the note started
+        int keyRoot = 60;                   // keys: root note of the zone this voice plays
+        double time = 0.0;                  // seconds since the note started (mod envelopes)
+        double lfoPhase[2] {};
+        float lfoHold[2] {};                // random-step LFO value
+        float noteRandom = 0.0f;            // -1..1, fixed per note
+        float resonanceMod = 0.0f;
         bool released = false;
         bool gainSet = false;               // gains jump to target on the first block (keeps the attack)
     };
@@ -96,6 +112,10 @@ private:
     static constexpr uint64_t filledMask = (uint64_t (1) << stateShift) - 1;
 
     void startVoice (int index, int slot, float velocity, int keyNote = -1, float fromSemis = 0.0f, float toSemis = 0.0f) noexcept;
+    void renderChunk (float* const* outs, int numPairs, int numSamples) noexcept;
+    SampleData* pickLayer (int slot, float velocity) noexcept;
+    float nextRandom() noexcept; // -1..1
+    void modValues (Voice&, const PadSettings&, double tempo, float* targets) noexcept;
     void startNote (int slot, float velocity, int keyNote, float fromSemis, float toSemis) noexcept;
     int monoKeyVoice() const noexcept;
     void glideTo (Voice&, float semis) const noexcept;
@@ -116,6 +136,16 @@ private:
     uint32_t ageCounter = 0;
     float bend = 0.0f, bendSmoothed = 0.0f;
     double hostTempo = 0.0;
+    float modWheel = 0.0f, aftertouch = 0.0f;
+    std::array<float, numMacros> macros {};
+    std::array<uint8_t, numSlots> roundRobin {};
+    uint32_t rngState = 0x9e3779b9u;
+    double clockSeconds = 0.0;              // for LFOs that do not restart with the note
+
+    // Pads with FX or sends play into their own bus first. 2 channels x chunkFrames each.
+    std::vector<float> padBus;
+    std::array<bool, numPads> routed {};
+    std::vector<float> sendBus;
     std::array<int8_t, 128> keyMap {};       // incoming note -> note played (-1 = not held)
     std::array<int8_t, 32> heldKeys {};      // played notes held, oldest first (mono/slide)
     int numHeld = 0;

@@ -155,6 +155,7 @@ private:
     void refilter();
     void refreshPanel();
     void layoutPanel();
+    void setDevicePage (int);
     void saveKit();
     void loadKit();
     juce::Rectangle<int> panelArea() const;
@@ -165,7 +166,8 @@ private:
 
     int selectedPad = 0, bank = 0, lastKitChange = -1, lastLibraryVersion = -1, tab = 0;
     int tagFilter = -1; // -1 all, numTags = loops
-    bool lidOpen = false, stretchOpen = false;
+    bool lidOpen = false;
+    int devicePage = 0; // 0 knobs, 1 stretch, 2 FX, 3 modulation, 4 layers
 
     // Top bar
     juce::TextButton cookButton, saveButton, openButton;
@@ -181,7 +183,8 @@ private:
 
     // Sample + pad device
     WaveView wave { *this };
-    juce::TextButton shuffleButton, lidButton, stretchButton;
+    juce::TextButton shuffleButton, lidButton;
+    juce::OwnedArray<juce::TextButton> pageButtons;
     juce::OwnedArray<PadKnob> closedKnobs, openKnobs;
     juce::ComboBox modeBox, chokeBox, outBox;
     juce::Label modeLabel, chokeLabel, outLabel;
@@ -198,6 +201,10 @@ private:
     ChopView chopView { *this };
     KeysView keysView { *this };
     StretchView stretchView { *this };
+    FxView fxView { *this };
+    ModView modView { *this };
+    LayerView layerView { *this };
+    MacroStrip macroStrip { proc };
     SongBar songBar { *this };
     CookOverlay cookOverlay { *this };
     std::unique_ptr<juce::FileChooser> chooser;

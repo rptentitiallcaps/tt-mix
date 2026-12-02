@@ -21,6 +21,14 @@ namespace
 
     inline float clampf (float v, float lo, float hi) noexcept { return std::min (hi, std::max (lo, v)); }
 
+    // LFO cycles per second: free rate, or a note length at the song tempo.
+    inline double lfoRate (const LfoSettings& lfo, double tempo) noexcept
+    {
+        static constexpr double beats[] = { 16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25, 0.125 };
+        return lfo.sync ? std::max (1.0, tempo) / 60.0 / beats[std::clamp (lfo.division, 0, 7)]
+                        : std::clamp ((double) lfo.rateHz, 0.01, 40.0);
+    }
+
     // Velocity curve: amount 0 = every hit at full level, 1 = level follows velocity squared.
     inline float velocityGain (float velocity, float amount) noexcept
     {
@@ -47,6 +55,8 @@ void SamplerEngine::prepare (double sr)
             ch.assign ((size_t) ringFrames, 0.0f);
     for (auto& ch : diskScratch)
         ch.assign ((size_t) diskChunk, 0.0f);
+    padBus.assign ((size_t) numPads * 2 * chunkFrames, 0.0f);
+    sendBus.assign ((size_t) numSends * 2 * chunkFrames, 0.0f);
     reset();
 }
 
@@ -63,6 +73,74 @@ void SamplerEngine::reset() noexcept
     keyMap.fill (-1);
     numHeld = 0;
     bend = bendSmoothed = 0.0f;
+    roundRobin.fill (0);
+}
+
+float SamplerEngine::nextRandom() noexcept
+{
+    rngState ^= rngState << 13;
+    rngState ^= rngState >> 17;
+    rngState ^= rngState << 5;
+    return (float) ((double) rngState / 2147483647.5 - 1.0);
+}
+
+SampleData* SamplerEngine::pickLayer (int slot, float velocity) noexcept
+{
+    // Layers whose velocity range holds this hit; several take turns.
+    const auto& pad = snapshot->pads[(size_t) slot];
+    const int vel = (int) std::lround (clampf (velocity, 0.0f, 1.0f) * 127.0f);
+    std::array<SampleData*, maxLayers> fit {};
+    int n = 0;
+    for (int l = 0; l < maxLayers; ++l)
+    {
+        auto* smp = l == 0 ? snapshot->samples[(size_t) slot] : snapshot->layers[(size_t) slot][(size_t) l - 1];
+        const auto& r = pad.layerVel[(size_t) l];
+        if (smp != nullptr && vel >= r.lo && vel <= r.hi)
+            fit[(size_t) n++] = smp;
+    }
+    if (n == 0)
+        return snapshot->samples[(size_t) slot]; // nothing fits: the pad's own sample
+    const int pick = roundRobin[(size_t) slot] % n;
+    roundRobin[(size_t) slot] = (uint8_t) ((roundRobin[(size_t) slot] + 1) % 240);
+    return fit[(size_t) pick];
+}
+
+void SamplerEngine::modValues (Voice& v, const PadSettings& pad, double tempo, float* targets) noexcept
+{
+    for (int t = 0; t < numModTargets; ++t)
+        targets[t] = 0.0f;
+    float src[numModSources] {};
+    for (int l = 0; l < 2; ++l)
+    {
+        const auto& lfo = pad.lfo[(size_t) l];
+        const double phase = lfo.retrigger ? v.lfoPhase[l] : std::fmod (clockSeconds * lfoRate (lfo, tempo), 1.0);
+        float value = 0.0f;
+        switch (lfo.shape)
+        {
+            case 1: value = (float) (phase < 0.5 ? 4.0 * phase - 1.0 : 3.0 - 4.0 * phase); break;
+            case 2: value = (float) (1.0 - 2.0 * phase); break;
+            case 3: value = phase < 0.5 ? 1.0f : -1.0f; break;
+            case 4: value = v.lfoHold[l]; break;
+            default: value = (float) std::sin (6.283185307179586 * phase); break;
+        }
+        src[(int) ModSource::Lfo1 + l] = value;
+            }
+    for (int e = 0; e < 2; ++e)
+    {
+        const auto& env = pad.modEnv[(size_t) e];
+        const double a = std::max (0.0, (double) env.attackMs) * 0.001, d = std::max (0.005, (double) env.decayMs * 0.001);
+        src[(int) ModSource::Env1 + e] = (float) (v.time < a ? v.time / a : std::exp (-6.9 * (v.time - a) / d));
+    }
+    src[(int) ModSource::Velocity] = v.velocity;
+    src[(int) ModSource::ModWheel] = modWheel;
+    src[(int) ModSource::Aftertouch] = aftertouch;
+    src[(int) ModSource::Random] = v.noteRandom;
+    for (int m = 0; m < numMacros; ++m)
+        src[(int) ModSource::Macro1 + m] = macros[(size_t) m];
+
+    for (const auto& r : pad.mod)
+        if (r.source > 0 && r.source < numModSources && r.target > 0 && r.target < numModTargets)
+            targets[r.target] += src[r.source] * clampf (r.amount, -1.0f, 1.0f);
 }
 
 int SamplerEngine::findVoice() noexcept
@@ -146,7 +224,7 @@ void SamplerEngine::startNote (int slot, float velocity, int keyNote, float from
 void SamplerEngine::startVoice (int index, int slot, float velocity, int keyNote, float fromSemis, float toSemis) noexcept
 {
     auto& v = voices[(size_t) index];
-    auto* sample = snapshot->samples[(size_t) slot];
+    auto* sample = pickLayer (slot, velocity);
     const auto& pad = snapshot->pads[(size_t) slot];
     if (sample == nullptr || sample->length < 2)
         return;
@@ -157,6 +235,8 @@ void SamplerEngine::startVoice (int index, int slot, float velocity, int keyNote
     v.slot = slot;
     v.sample = sample;
     v.play = snapshot->play[(size_t) slot];
+    if (sample != snapshot->samples[(size_t) slot])
+        v.play.baked = false; // an extra layer is never a stretch render
     v.startFrame = (int64_t) (std::min (s, e) * (len - 1.0));
     v.endFrame = std::max (v.startFrame + 1, (int64_t) (std::max (s, e) * len));
     v.pos = (double) v.startFrame;
@@ -167,8 +247,27 @@ void SamplerEngine::startVoice (int index, int slot, float velocity, int keyNote
     v.cutoff = pad.cutoffHz;
     v.age = ++ageCounter;
     v.keyNote = keyNote;
+    v.keyRoot = keyNote >= 0 ? keyNote - (int) std::lround (toSemis) : 60;
     v.semis = fromSemis;
     glideTo (v, toSemis);
+
+    // Modulation state; a Start route moves the start point once, at the hit.
+    v.noteRandom = nextRandom();
+    for (int l = 0; l < 2; ++l)
+    {
+        v.lfoPhase[l] = 0.0;
+        v.lfoHold[l] = nextRandom();
+    }
+    {
+        float mods[numModTargets];
+        modValues (v, pad, 0.0, mods);
+        if (std::abs (mods[(int) ModTarget::Start]) > 1.0e-4f)
+        {
+            const auto shift = (int64_t) ((double) mods[(int) ModTarget::Start] * 0.5 * len);
+            v.startFrame = std::clamp<int64_t> (v.startFrame + shift, 0, v.endFrame - 1);
+            v.pos = (double) v.startFrame;
+        }
+    }
 
     sample->voiceRefs.fetch_add (1);
 
@@ -257,13 +356,20 @@ void SamplerEngine::keyOn (int note, float velocity) noexcept
     if (snapshot == nullptr || note < 0 || note > 127)
         return;
     const auto& k = snapshot->keys;
-    const int slot = k.sourcePad;
+    const int played = quantizeToScale (note, k.scale, k.scaleKey);
+
+    // Multi-sample: the zone's pad and root note; else the source pad.
+    int slot = k.sourcePad, root = k.rootNote;
+    if (k.multi && snapshot->zonePad[(size_t) played] >= 0)
+    {
+        slot = snapshot->zonePad[(size_t) played];
+        root = snapshot->zoneRoot[(size_t) played];
+    }
     if (slot < 0 || slot >= numPads || snapshot->samples[(size_t) slot] == nullptr)
         return;
 
-    const int played = quantizeToScale (note, k.scale, k.scaleKey);
     keyMap[(size_t) note] = (int8_t) played;
-    const float semis = (float) (played - k.rootNote);
+    const float semis = (float) (played - root);
 
     if (k.mode == 0)
     {
@@ -300,7 +406,7 @@ void SamplerEngine::keyOn (int note, float velocity) noexcept
     {
         // Slide: same voice, same envelope, the pitch glides (808 slides).
         v.keyNote = played;
-        glideTo (v, semis);
+        glideTo (v, (float) (played - v.keyRoot)); // the voice keeps its own zone
         return;
     }
 
@@ -353,7 +459,7 @@ void SamplerEngine::keyOff (int note) noexcept
     if (numHeld > 0)
     {
         v.keyNote = heldKeys[(size_t) numHeld - 1];
-        glideTo (v, (float) (v.keyNote - k.rootNote));
+        glideTo (v, (float) (v.keyNote - v.keyRoot));
     }
     else
         release (v);
@@ -374,7 +480,35 @@ float SamplerEngine::frameAt (const Voice& v, int index, int64_t frame, int ch, 
 
 void SamplerEngine::render (float* const* outs, int numPairs, int numSamples) noexcept
 {
+    for (int start = 0; start < numSamples; start += chunkFrames)
+    {
+        const int n = std::min (chunkFrames, numSamples - start);
+        std::array<float*, numOutputs * 2> o {};
+        for (int i = 0; i < numPairs * 2 && i < (int) o.size(); ++i)
+            o[(size_t) i] = outs[i] != nullptr ? outs[i] + start : nullptr;
+        renderChunk (o.data(), std::min (numPairs, numOutputs), n);
+    }
+}
+
+void SamplerEngine::renderChunk (float* const* outs, int numPairs, int numSamples) noexcept
+{
     std::array<float, numSlots> peak {};
+    const double tempo = hostTempo > 0.0 ? hostTempo : (snapshot != nullptr ? snapshot->songTempo : 120.0);
+
+    // Pads with FX or sends play into their own bus.
+    if (snapshot != nullptr && ! padBus.empty())
+    {
+        for (int p = 0; p < numPads; ++p)
+        {
+            const auto& fx = snapshot->fx[(size_t) p];
+            routed[(size_t) p] = snapshot->fxChain[(size_t) p] != nullptr || fx.send[0] > 0.0f || fx.send[1] > 0.0f;
+            if (routed[(size_t) p])
+                std::fill_n (padBus.data() + (size_t) p * 2 * chunkFrames, 2 * chunkFrames, 0.0f);
+        }
+        std::fill (sendBus.begin(), sendBus.end(), 0.0f);
+    }
+    else
+        routed.fill (false);
     int active = 0;
     bendSmoothed += 0.5f * (bend - bendSmoothed);
     if (std::abs (bend - bendSmoothed) < 1.0e-4f)
@@ -398,10 +532,32 @@ void SamplerEngine::render (float* const* outs, int numPairs, int numSamples) no
             o = 0;
         float* outL = outs[2 * o];
         float* outR = outs[2 * o + 1] != nullptr ? outs[2 * o + 1] : outs[2 * o];
+        if (v.slot < numPads && routed[(size_t) v.slot])
+        {
+            outL = padBus.data() + (size_t) v.slot * 2 * chunkFrames;
+            outR = outL + chunkFrames;
+        }
+
+        // Modulation, once per chunk.
+        float mods[numModTargets];
+        modValues (v, pad, tempo, mods);
+        for (int l = 0; l < 2; ++l)
+        {
+            v.lfoPhase[l] += lfoRate (pad.lfo[(size_t) l], tempo) * numSamples / sampleRate;
+            if (v.lfoPhase[l] >= 1.0)
+            {
+                v.lfoPhase[l] -= std::floor (v.lfoPhase[l]);
+                v.lfoHold[l] = nextRandom();
+            }
+        }
+        v.time += numSamples / sampleRate;
+        const double modSemis = mods[(int) ModTarget::Pitch] * modPitchRange;
+        v.resonanceMod = mods[(int) ModTarget::Resonance];
 
         // Per-block targets.
-        const float base = std::pow (10.0f, clampf (pad.gainDb, -60.0f, 12.0f) * 0.05f) * velocityGain (v.velocity, pad.velToVol);
-        const float pan = clampf (pad.pan, -1.0f, 1.0f);
+        const float base = std::pow (10.0f, (clampf (pad.gainDb, -60.0f, 12.0f) + mods[(int) ModTarget::Volume] * modVolumeRange) * 0.05f)
+                           * velocityGain (v.velocity, pad.velToVol);
+        const float pan = clampf (pad.pan + mods[(int) ModTarget::Pan], -1.0f, 1.0f);
         const float angle = (pan + 1.0f) * 0.25f * 3.14159265f;
         const float targetL = base * std::cos (angle) * 1.41421356f;
         const float targetR = base * std::sin (angle) * 1.41421356f;
@@ -411,10 +567,9 @@ void SamplerEngine::render (float* const* outs, int numPairs, int numSamples) no
             v.gainR = targetR;
             v.gainSet = true;
         }
-        const double tempo = hostTempo > 0.0 ? hostTempo : snapshot->songTempo;
         const double speed = v.play.tapeBpm > 0.0f && tempo > 0.0 ? std::clamp (tempo / v.play.tapeBpm, 0.25, 4.0) : 1.0;
         const double ratio = s->sampleRate / sampleRate * speed;
-        const double padSemis = v.play.baked ? pad.fine * 0.01 : pad.tune + pad.fine * 0.01 + v.play.extraSemis;
+        const double padSemis = (v.play.baked ? pad.fine * 0.01 : pad.tune + pad.fine * 0.01 + v.play.extraSemis) + modSemis;
         const float bendSemis = v.keyNote >= 0 ? bendSmoothed * (float) snapshot->keys.bendRange : 0.0f;
         auto pitchInc = [&] { return std::pow (2.0, (padSemis + (v.keyNote >= 0 ? v.semis + bendSemis : 0.0f)) / 12.0) * ratio; };
         v.inc = pitchInc();
@@ -425,11 +580,11 @@ void SamplerEngine::render (float* const* outs, int numPairs, int numSamples) no
         const float sustain = clampf (pad.sustain, 0.0f, 1.0f);
 
         // State-variable low-pass (TPT), smoothed cutoff per block.
-        const float targetCut = clampf (pad.cutoffHz, 40.0f, 20000.0f);
+        const float targetCut = clampf (pad.cutoffHz * std::exp2 (mods[(int) ModTarget::Cutoff] * modCutoffRange), 40.0f, 20000.0f);
         v.cutoff += 0.5f * (targetCut - v.cutoff);
         const bool filterOn = v.cutoff < 19500.0f;
         const float g = (float) std::tan (3.14159265 * std::min ((double) v.cutoff, sampleRate * 0.45) / sampleRate);
-        const float k = 2.0f - 1.9f * clampf (pad.resonance, 0.0f, 1.0f);
+        const float k = 2.0f - 1.9f * clampf (pad.resonance + v.resonanceMod, 0.0f, 1.0f);
         const float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
 
         float voicePeak = 0.0f;
@@ -529,6 +684,64 @@ void SamplerEngine::render (float* const* outs, int numPairs, int numSamples) no
             peak[(size_t) v.slot] = std::max (peak[(size_t) v.slot], voicePeak);
         }
     }
+
+    // Pad buses: FX, then to the pad's output and the sends.
+    if (snapshot != nullptr && ! padBus.empty())
+    {
+        dsp::ProcessContext ctx;
+        ctx.bpm = tempo;
+        for (int p = 0; p < numPads; ++p)
+        {
+            if (! routed[(size_t) p])
+                continue;
+            float* bus[2] = { padBus.data() + (size_t) p * 2 * chunkFrames, padBus.data() + (size_t) p * 2 * chunkFrames + chunkFrames };
+            const auto& fx = snapshot->fx[(size_t) p];
+            if (auto* chain = snapshot->fxChain[(size_t) p])
+                chain->process (fx.slots, ctx, bus, numSamples);
+            int o = snapshot->pads[(size_t) p].output;
+            if (o < 0 || o >= numPairs || outs[2 * o] == nullptr)
+                o = 0;
+            float* outL = outs[2 * o];
+            float* outR = outs[2 * o + 1] != nullptr ? outs[2 * o + 1] : outs[2 * o];
+            float busPeak = 0.0f;
+            for (int i = 0; i < numSamples; ++i)
+            {
+                outL[i] += bus[0][i];
+                outR[i] += bus[1][i];
+                busPeak = std::max (busPeak, std::max (std::abs (bus[0][i]), std::abs (bus[1][i])));
+            }
+            peak[(size_t) p] = std::max (peak[(size_t) p], busPeak); // FX tails light the pad too
+            for (int k = 0; k < numSends; ++k)
+            {
+                const float g = clampf (fx.send[(size_t) k], 0.0f, 1.0f);
+                if (g <= 0.0f)
+                    continue;
+                float* sl = sendBus.data() + (size_t) k * 2 * chunkFrames;
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    sl[i] += g * bus[0][i];
+                    sl[chunkFrames + i] += g * bus[1][i];
+                }
+            }
+        }
+
+        // Send returns on the main output.
+        for (int k = 0; k < numSends; ++k)
+        {
+            auto* chain = snapshot->sendChain[(size_t) k];
+            if (chain == nullptr || outs[0] == nullptr)
+                continue;
+            float* sb[2] = { sendBus.data() + (size_t) k * 2 * chunkFrames, sendBus.data() + (size_t) k * 2 * chunkFrames + chunkFrames };
+            chain->process (snapshot->sendFx[(size_t) k], ctx, sb, numSamples);
+            float* outR = outs[1] != nullptr ? outs[1] : outs[0];
+            for (int i = 0; i < numSamples; ++i)
+            {
+                outs[0][i] += sb[0][i];
+                outR[i] += sb[1][i];
+            }
+        }
+    }
+    clockSeconds += numSamples / sampleRate;
 
     for (int i = 0; i < numSlots; ++i)
         levels[(size_t) i].store (peak[(size_t) i], std::memory_order_relaxed);
