@@ -7,6 +7,7 @@ Người dùng là đạo diễn, rapper ở Việt Nam, không viết code. Cla
 ## Quy tắc kỹ thuật
 
 - Audio thread (`processBlock` và mọi thứ trong `Source/dsp/`): không cấp phát bộ nhớ, không khóa, không I/O. Cấp phát trong `prepare`.
+- Ngoại lệ có kiểm soát: khi host báo xuất offline (`isNonRealtime`) và processBlock không chạy trên message thread, Bếp Anh Trung 2 được chờ tối đa 5 s cho kit nạp xong (`KitModel::outstandingLoads`). Phát thời gian thực không bao giờ chờ.
 - Code DSP nằm trong `Source/dsp/`, không include header UI, để test được trong `TTMixTests`.
 - Mỗi module DSP mới phải có test trong `Tests/DspTests.cpp`.
 - Tham số mới khai báo trong `ModuleInfo` của module (Parameters.cpp tạo `ParameterID{id, 1}`); không đổi ID đã phát hành (làm hỏng project cũ của người dùng).

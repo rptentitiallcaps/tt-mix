@@ -145,6 +145,18 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     buffer.clear();
 
     const int numSamples = buffer.getNumSamples();
+
+    // Offline export right after a project opens: the samples are still being read in the
+    // background, so wait for them (up to 5 s) instead of rendering silence into the file.
+    // Only for an offline render on a non-message thread; real-time playback never waits.
+    if (isNonRealtime() && ! juce::MessageManager::existsAndIsCurrentThread()
+        && (statesPending.load() > 0 || kit.outstandingLoads() > 0))
+    {
+        const auto until = juce::Time::getMillisecondCounterHiRes() + 5000.0;
+        while ((statesPending.load() > 0 || kit.outstandingLoads() > 0) && juce::Time::getMillisecondCounterHiRes() < until)
+            juce::Thread::sleep (2);
+    }
+
     const auto* snap = kit.acquire();
     engine.setSnapshot (snap);
 
@@ -464,9 +476,13 @@ void SamplerProcessor::setStateInformation (const void* data, int size)
         kit.fromTree (kitTree);
         return;
     }
+    ++statesPending;
     juce::MessageManager::callAsync ([safe = juce::WeakReference<SamplerProcessor> (this), kitTree] {
         if (auto* p = safe.get())
+        {
             p->kit.fromTree (kitTree);
+            --p->statesPending;
+        }
     });
 }
 } // namespace ttmix::sampler

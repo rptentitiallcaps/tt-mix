@@ -499,6 +499,7 @@ bool KitModel::needsRender (int slot) const
 void KitModel::startRender (const juce::String& key, const juce::String& path, const StretchJob& job)
 {
     pendingLoads.push_back (key);
+    outstanding.store ((int) pendingLoads.size());
     auto flag = alive;
     pool.addJob ([this, flag, key, path, job] {
         juce::String error;
@@ -662,6 +663,7 @@ void KitModel::startLoad (const juce::String& key)
     if (std::find (pendingLoads.begin(), pendingLoads.end(), key) != pendingLoads.end())
         return;
     pendingLoads.push_back (key);
+    outstanding.store ((int) pendingLoads.size());
 
     auto flag = alive;
     pool.addJob ([this, flag, key] {
@@ -689,6 +691,7 @@ void KitModel::timerCallback()
     for (auto& d : ready)
     {
         pendingLoads.erase (std::remove (pendingLoads.begin(), pendingLoads.end(), d.path), pendingLoads.end());
+        outstanding.store ((int) pendingLoads.size());
         SampleData* ptr = nullptr;
         if (d.sample != nullptr)
         {
