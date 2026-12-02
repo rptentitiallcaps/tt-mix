@@ -23,6 +23,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout SamplerProcessor::createLayo
         juce::ParameterID { ids::outGain, 1 }, "Output",
         juce::NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("dB")));
+    for (int i = 0; i < numMacros; ++i)
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { ids::macro[i], 1 }, "Macro " + juce::String (i + 1),
+            juce::NormalisableRange<float> (0.0f, 1.0f), 0.0f));
     return layout;
 }
 
@@ -31,6 +35,9 @@ SamplerProcessor::SamplerProcessor()
       state (*this, nullptr, "BepAnhTrung2", createLayout())
 {
     outGainDb = state.getRawParameterValue (ids::outGain);
+    for (int i = 0; i < numMacros; ++i)
+        macroValue[(size_t) i] = state.getRawParameterValue (ids::macro[i]);
+    ccTimer.startTimerHz (30);
     kit.findMissing = [this] (const juce::String& name) { return library.findByName (name); };
     kit.hostTempo = [this] { return hostBpm.load(); };
     kit.onLoaded = [this] (int slot) {
@@ -42,6 +49,7 @@ SamplerProcessor::SamplerProcessor()
 
 SamplerProcessor::~SamplerProcessor()
 {
+    ccTimer.stopTimer();
     disk.stopThread (2000);
     kit.onLoaded = nullptr;
     kit.hostTempo = nullptr;
@@ -51,6 +59,8 @@ void SamplerProcessor::prepareToPlay (double sampleRate, int)
 {
     disk.stopThread (2000);
     engine.prepare (sampleRate);
+    kit.setPlayback (sampleRate);
+    aftertouchPoly = aftertouchChannel = 0.0f;
     keyboard.reset();
     gainCoef = (float) (1.0 - std::exp (-1.0 / (0.02 * sampleRate)));
     outGainSmoothed = juce::Decibels::decibelsToGain (outGainDb->load());
@@ -137,6 +147,13 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     hostBpm.store (bpmNow);
     engine.setHostTempo (bpmNow);
 
+    // Macros: a learned CC wins until the parameter has caught up with it.
+    for (int i = 0; i < numMacros; ++i)
+    {
+        const float cc = ccPending[(size_t) i].load();
+        engine.setMacro (i, cc >= 0.0f ? cc : macroValue[(size_t) i]->load());
+    }
+
     {
         const auto scope = padFifo.read (padFifo.getNumReady());
         auto apply = [this] (int start, int n) {
@@ -210,10 +227,42 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             if (pad >= 0)
                 engine.noteOff (pad);
         }
+        else if (msg.isController())
+        {
+            const int cc = msg.getControllerNumber();
+            const float value = (float) msg.getControllerValue() / 127.0f;
+            const int learn = learning.load();
+            if (learn >= 0 && learn < numMacros && cc != 1 && cc < 120)
+            {
+                for (auto& m : macroCC)
+                    if (m.load() == cc)
+                        m.store (-1);
+                macroCC[(size_t) learn].store (cc);
+                learning.store (-1);
+            }
+            if (cc == 1)
+                engine.setModWheel (value);
+            for (int i = 0; i < numMacros; ++i)
+                if (macroCC[(size_t) i].load() == cc)
+                {
+                    ccPending[(size_t) i].store (value);
+                    engine.setMacro (i, value);
+                }
+            if (cc == 120 || cc == 123)
+                engine.allNotesOff();
+        }
+        else if (msg.isChannelPressure())
+        {
+            aftertouchChannel = (float) msg.getChannelPressureValue() / 127.0f;
+            engine.setAftertouch (juce::jmax (aftertouchChannel, aftertouchPoly));
+        }
+        else if (msg.isAftertouch())
+        {
+            aftertouchPoly = (float) msg.getAfterTouchValue() / 127.0f;
+            engine.setAftertouch (juce::jmax (aftertouchChannel, aftertouchPoly));
+        }
         else if (msg.isPitchWheel())
             engine.setPitchBend ((float) (msg.getPitchWheelValue() - 8192) / 8192.0f);
-        else if (msg.isAllNotesOff() || msg.isAllSoundOff())
-            engine.allNotesOff();
     }
     renderRange (pos, numSamples - pos);
 
@@ -225,6 +274,20 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         buffer.applyGainRamp (ch, 0, numSamples, startGain, outGainSmoothed);
 }
 
+void SamplerProcessor::applyCcValues()
+{
+    for (int i = 0; i < numMacros; ++i)
+    {
+        float v = ccPending[(size_t) i].load();
+        if (v < 0.0f)
+            continue;
+        if (auto* param = state.getParameter (ids::macro[i]))
+            param->setValueNotifyingHost (v);
+        // Cleared only if no newer CC came in meanwhile.
+        ccPending[(size_t) i].compare_exchange_strong (v, -1.0f);
+    }
+}
+
 juce::AudioProcessorEditor* SamplerProcessor::createEditor()
 {
     return new SamplerEditor (*this);
@@ -234,6 +297,8 @@ void SamplerProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
     juce::ValueTree root (stateTag);
     root.setProperty ("version", 1, nullptr);
+    for (int i = 0; i < numMacros; ++i)
+        root.setProperty ("macroCC" + juce::String (i), macroCC[(size_t) i].load(), nullptr);
     root.appendChild (state.copyState(), nullptr);
     root.appendChild (kit.toTree(), nullptr);
     if (auto xml = root.createXml())
@@ -251,6 +316,8 @@ void SamplerProcessor::setStateInformation (const void* data, int size)
     auto params = root.getChildWithName (state.state.getType());
     if (params.isValid())
         state.replaceState (params);
+    for (int i = 0; i < numMacros; ++i)
+        macroCC[(size_t) i].store (juce::jlimit (-1, 127, (int) root.getProperty ("macroCC" + juce::String (i), -1)));
 
     // The kit is message-thread data; hosts may call this from another thread.
     auto kitTree = root.getChildWithName (KitModel::kitType()).createCopy();

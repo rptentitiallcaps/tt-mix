@@ -710,6 +710,11 @@ KeysView::KeysView (SamplerEditor& e) : editor (e), keyboard (e.proc.keyboard, e
     playToggle.setTooltip (juce::String::fromUTF8 ("B\xe1\xba\xadt: m\xe1\xbb\x8di n\xe1\xbb\x91t MIDI ch\xc6\xa1i pad ngu\xe1\xbb\x93n tr\xc3\xaan ph\xc3\xadm"));
     playToggle.onClick = [this] { edit ([this] (KeysSettings& k) { k.enabled = playToggle.getToggleState(); }); };
     addAndMakeVisible (playToggle);
+    multiToggle.setButtonText (juce::String::fromUTF8 ("\xc4\x90" "A M\xe1\xba\xaaU"));
+    multiToggle.setClickingTogglesState (true);
+    multiToggle.setTooltip (juce::String::fromUTF8 ("M\xe1\xbb\x97i n\xe1\xbb\x91t l\xe1\xba\xa5y pad g\xe1\xba\xa7n nh\xe1\xba\xa5t trong bank theo n\xe1\xbb\x91t g\xe1\xbb\x91" "c"));
+    multiToggle.onClick = [this] { edit ([this] (KeysSettings& k) { k.multi = multiToggle.getToggleState(); }); };
+    addAndMakeVisible (multiToggle);
 
     const String modeNames[] = { juce::String::fromUTF8 ("\xc4\x90" "A \xc3\x82M"), juce::String::fromUTF8 ("\xc4\x90\xc6\xa0N"), juce::String::fromUTF8 ("TR\xc6\xaf\xe1\xbb\xa2T") };
     const String modeTips[] = { juce::String::fromUTF8 ("Nhi\xe1\xbb\x81u n\xe1\xbb\x91t c\xc3\xb9ng l\xc3\xba" "c"), juce::String::fromUTF8 ("M\xe1\xbb\x99t n\xe1\xbb\x91t, \xc4\x91\xc3\xa1nh l\xe1\xba\xa1i t\xe1\xbb\xab \xc4\x91\xe1\xba\xa7u"), juce::String::fromUTF8 ("M\xe1\xbb\x99t n\xe1\xbb\x91t, n\xe1\xbb\x91t sau tr\xc6\xb0\xe1\xbb\xa3t t\xe1\xbb\xab n\xe1\xbb\x91t tr\xc6\xb0\xe1\xbb\x9b" "c (808)") };
@@ -799,6 +804,7 @@ void KeysView::refresh()
     const juce::ScopedValueSetter<bool> svs (updating, true);
     const auto& k = editor.proc.kit.getKeys();
     playToggle.setToggleState (k.enabled, juce::dontSendNotification);
+    multiToggle.setToggleState (k.multi, juce::dontSendNotification);
     for (int i = 0; i < modeButtons.size(); ++i)
         modeButtons[i]->setToggleState (i == k.mode, juce::dontSendNotification);
     if (! rootKnob.isMouseButtonDown())
@@ -876,6 +882,7 @@ void KeysView::resized()
 {
     const auto face = faceArea().toNearestInt().reduced (24, 12);
     playToggle.setBounds (face.getRight() - 150, face.getY(), 150, 28);
+    multiToggle.setBounds (face.getRight() - 150 - 8 - 110, face.getY(), 110, 28);
 
     auto body = face.withTrimmedTop (44);
     auto modeRow = body.removeFromTop (30);
@@ -1161,5 +1168,830 @@ void SongBar::resized()
     tempo.setBounds (r.removeFromLeft (r.getWidth() * 52 / 100).reduced (0, 2));
     r.removeFromLeft (6);
     keyBox.setBounds (r.reduced (0, 2));
+}
+
+// ---- FxView ------------------------------------------------------------------------------------
+
+namespace
+{
+    const dsp::ModuleInfo* infoFor (const std::string& key)
+    {
+        const int i = dsp::moduleIndexForKey (key);
+        return i >= 0 ? &dsp::moduleRegistry()[(size_t) i] : nullptr;
+    }
+
+    String formatSpec (dsp::Unit unit, float v)
+    {
+        using dsp::Unit;
+        switch (unit)
+        {
+            case Unit::Db: return String (v, 1) + " dB";
+            case Unit::Hz: return v >= 1000.0f ? String (v / 1000.0f, v >= 10000.0f ? 1 : 2) + " kHz" : String (juce::roundToInt (v)) + " Hz";
+            case Unit::Ms: return v < 10.0f ? String (v, 1) + " ms" : String (juce::roundToInt (v)) + " ms";
+            case Unit::Seconds: return String (v, 2) + " s";
+            case Unit::Percent: return String (juce::roundToInt (v)) + " %";
+            case Unit::Ratio: return String (v, 1) + ":1";
+            case Unit::Semitones: return (v > 0.04f ? "+" : "") + String (v, 1) + " st";
+            case Unit::Cents: return String (juce::roundToInt (v)) + " ct";
+            case Unit::Q: return String (v, 2);
+            case Unit::Integer: return String (juce::roundToInt (v));
+            case Unit::None:
+            case Unit::Choice:
+            case Unit::Toggle:
+            default: return String (v, 2);
+        }
+    }
+
+    void setupBar (juce::Slider& s, double lo, double hi, double step)
+    {
+        s.setSliderStyle (juce::Slider::LinearBar);
+        s.setRange (lo, hi, step);
+        s.setColour (juce::Slider::trackColourId, colours::accent.withAlpha (0.25f));
+        s.setColour (juce::Slider::textBoxTextColourId, colours::text);
+        s.setColour (juce::Slider::textBoxOutlineColourId, colours::outline);
+    }
+
+    constexpr int fxPerPage = 12;
+}
+
+FxView::FxView (SamplerEditor& e) : editor (e)
+{
+    const String targets[] = { "PAD", "BUS A", "BUS B" };
+    const String targetTips[] = { juce::String::fromUTF8 ("FX ri\xc3\xaang c\xe1\xbb\xa7" "a pad"), juce::String::fromUTF8 ("Bus g\xe1\xbb\xadi A, m\xe1\xba\xb7" "c \xc4\x91\xe1\xbb\x8bnh reverb, ra \xc4\x91\xe1\xba\xa7u ra ch\xc3\xadnh"),
+                                  juce::String::fromUTF8 ("Bus g\xe1\xbb\xadi B, m\xe1\xba\xb7" "c \xc4\x91\xe1\xbb\x8bnh delay, ra \xc4\x91\xe1\xba\xa7u ra ch\xc3\xadnh") };
+    for (int i = 0; i < 3; ++i)
+    {
+        auto* b = targetButtons.add (new juce::TextButton (targets[i]));
+        b->setTooltip (targetTips[i]);
+        b->onClick = [this, i] { target = i; slot = 0; page = 0; refresh(); };
+        addAndMakeVisible (b);
+    }
+    for (int i = 0; i < fxSlotsPerPad; ++i)
+    {
+        auto* b = slotButtons.add (new juce::TextButton ("+"));
+        b->onClick = [this, i] {
+            const auto s = current();
+            if (s[(size_t) i].key.empty() || i == slot)
+                chooseModule (i);
+            slot = i;
+            page = 0;
+            refresh();
+        };
+        b->setTooltip (juce::String::fromUTF8 ("B\xe1\xba\xa5m l\xe1\xba\xa1i \xc4\x91\xe1\xbb\x83 \xc4\x91\xe1\xbb\x95i module"));
+        addAndMakeVisible (b);
+    }
+    onToggle.setButtonText (juce::String::fromUTF8 ("B\xe1\xba\xacT"));
+    onToggle.setClickingTogglesState (true);
+    onToggle.onClick = [this] {
+        if (updating)
+            return;
+        auto s = current();
+        s[(size_t) slot].on = onToggle.getToggleState();
+        store (s);
+    };
+    removeButton.setButtonText (juce::String::fromUTF8 ("G\xe1\xbb\xa0"));
+    removeButton.onClick = [this] {
+        auto s = current();
+        s[(size_t) slot] = FxSlotSettings {};
+        store (s);
+    };
+    prevPage.setButtonText ("<");
+    prevPage.onClick = [this] { page = juce::jmax (0, page - 1); refresh(); };
+    nextPage.setButtonText (">");
+    nextPage.onClick = [this] { ++page; refresh(); };
+    for (auto* b : { &onToggle, &removeButton, &prevPage, &nextPage })
+        addAndMakeVisible (b);
+
+    auto setupSend = [this] (juce::Slider& s, juce::Label& l, const String& name, int k) {
+        setupBar (s, 0.0, 100.0, 1.0);
+        s.setTextValueSuffix (" %");
+        s.onValueChange = [this, &s, k] {
+            if (updating)
+                return;
+            const int pad = editor.getSelectedPad();
+            auto fx = editor.proc.kit.getFx (pad);
+            fx.send[(size_t) k] = (float) s.getValue() / 100.0f;
+            editor.proc.kit.setFx (pad, fx);
+        };
+        setupCaption (l, name);
+        addAndMakeVisible (s);
+        addAndMakeVisible (l);
+    };
+    setupSend (sendA, sendALabel, juce::String::fromUTF8 ("G\xe1\xbb\xacI A"), 0);
+    setupSend (sendB, sendBLabel, juce::String::fromUTF8 ("G\xe1\xbb\xacI B"), 1);
+    setupCaption (emptyLabel, juce::String::fromUTF8 ("TR\xe1\xbb\x90NG"));
+    addChildComponent (emptyLabel);
+}
+
+std::array<FxSlotSettings, fxSlotsPerPad> FxView::current() const
+{
+    if (target == 0)
+        return editor.proc.kit.getFx (editor.getSelectedPad()).slots;
+    return editor.proc.kit.getSendFx (target - 1);
+}
+
+void FxView::store (const std::array<FxSlotSettings, fxSlotsPerPad>& s)
+{
+    if (target == 0)
+    {
+        const int pad = editor.getSelectedPad();
+        auto fx = editor.proc.kit.getFx (pad);
+        fx.slots = s;
+        editor.proc.kit.setFx (pad, fx);
+    }
+    else
+        editor.proc.kit.setSendFx (target - 1, s);
+    refresh();
+}
+
+void FxView::chooseModule (int index)
+{
+    juce::PopupMenu menu;
+    const auto& keys = padFxKeys();
+    for (size_t i = 0; i < keys.size(); ++i)
+        if (const auto* info = infoFor (keys[i]))
+            menu.addItem ((int) i + 1, String::fromUTF8 (info->name));
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (slotButtons[index]),
+                        [safe = juce::Component::SafePointer<FxView> (this), index] (int result) {
+                            if (safe == nullptr || result <= 0)
+                                return;
+                            auto s = safe->current();
+                            s[(size_t) index] = defaultFxSlot (padFxKeys()[(size_t) result - 1]);
+                            safe->slot = index;
+                            safe->page = 0;
+                            safe->store (s);
+                        });
+}
+
+void FxView::setValue (int index, float v)
+{
+    if (updating)
+        return;
+    auto s = current();
+    if (s[(size_t) slot].key.empty())
+        return;
+    s[(size_t) slot].values[(size_t) index] = v;
+    if (target == 0)
+    {
+        const int pad = editor.getSelectedPad();
+        auto fx = editor.proc.kit.getFx (pad);
+        fx.slots = s;
+        editor.proc.kit.setFx (pad, fx);
+    }
+    else
+        editor.proc.kit.setSendFx (target - 1, s);
+}
+
+void FxView::rebuild()
+{
+    for (auto& c : controls)
+        if (c->knob != nullptr)
+            c->knob->setLookAndFeel (nullptr);
+    controls.clear();
+
+    const auto s = current()[(size_t) slot];
+    const auto* info = infoFor (s.key);
+    if (info == nullptr)
+        return;
+    const int n = juce::jmin ((int) info->params.size(), maxFxParams);
+    const int pages = juce::jmax (1, (n + fxPerPage - 1) / fxPerPage);
+    page = juce::jlimit (0, pages - 1, page);
+    for (int j = page * fxPerPage; j < juce::jmin (n, (page + 1) * fxPerPage); ++j)
+    {
+        const auto& spec = info->params[(size_t) j];
+        auto c = std::make_unique<Control>();
+        c->index = j;
+        setupCaption (c->caption, String::fromUTF8 (spec.label));
+        c->caption.setFont (hudFont (10.5f, true));
+        addAndMakeVisible (c->caption);
+        if (spec.unit == dsp::Unit::Choice)
+        {
+            c->box = std::make_unique<juce::ComboBox>();
+            const auto items = juce::StringArray::fromTokens (String::fromUTF8 (spec.choices), "|", {});
+            for (int k = 0; k < items.size(); ++k)
+                c->box->addItem (items[k], k + 1);
+            c->box->onChange = [this, j, box = c->box.get()] { setValue (j, (float) (box->getSelectedId() - 1)); };
+            addAndMakeVisible (*c->box);
+        }
+        else if (spec.unit == dsp::Unit::Toggle)
+        {
+            c->toggle = std::make_unique<juce::TextButton> (juce::String::fromUTF8 ("B\xe1\xba\xacT"));
+            c->toggle->setClickingTogglesState (true);
+            c->toggle->onClick = [this, j, t = c->toggle.get()] { setValue (j, t->getToggleState() ? 1.0f : 0.0f); };
+            addAndMakeVisible (*c->toggle);
+        }
+        else
+        {
+            c->knob = std::make_unique<juce::Slider>();
+            auto& k = *c->knob;
+            setupKnob (k, knobLook, spec.min, spec.max, s.values[(size_t) j], spec.step, "");
+            k.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 72, 16);
+            if (spec.centre > spec.min && spec.centre < spec.max)
+                k.setSkewFactorFromMidPoint (spec.centre);
+            else if (spec.unit == dsp::Unit::Hz && spec.min > 0.0f)
+                k.setSkewFactorFromMidPoint (std::sqrt (spec.min * spec.max));
+            const auto unit = spec.unit;
+            k.textFromValueFunction = [unit] (double v) { return formatSpec (unit, (float) v); };
+            k.valueFromTextFunction = [] (const String& t) { return t.retainCharacters ("0123456789.-").getDoubleValue(); };
+            k.updateText();
+            k.onValueChange = [this, j, &k] { setValue (j, (float) k.getValue()); };
+            k.setDoubleClickReturnValue (true, spec.def);
+            addAndMakeVisible (k);
+        }
+        controls.push_back (std::move (c));
+    }
+    applyInk (*this, ink);
+    layoutControls();
+}
+
+void FxView::refresh()
+{
+    const juce::ScopedValueSetter<bool> svs (updating, true);
+    const int pad = editor.getSelectedPad();
+    const auto s = current();
+    slot = juce::jlimit (0, fxSlotsPerPad - 1, slot);
+    for (int i = 0; i < targetButtons.size(); ++i)
+        targetButtons[i]->setToggleState (i == target, juce::dontSendNotification);
+    for (int i = 0; i < slotButtons.size(); ++i)
+    {
+        const auto* info = infoFor (s[(size_t) i].key);
+        slotButtons[i]->setButtonText (info != nullptr ? String (i + 1) + "  " + String::fromUTF8 (info->name) : String ("+"));
+        slotButtons[i]->setToggleState (i == slot, juce::dontSendNotification);
+        slotButtons[i]->setAlpha (info != nullptr && ! s[(size_t) i].on ? 0.5f : 1.0f);
+    }
+    const auto& sel = s[(size_t) slot];
+    const bool has = ! sel.key.empty();
+    onToggle.setToggleState (sel.on, juce::dontSendNotification);
+    for (auto* b : { &onToggle, &removeButton })
+        b->setVisible (has);
+    emptyLabel.setVisible (! has);
+
+    for (juce::Component* c : { (juce::Component*) &sendA, (juce::Component*) &sendB, (juce::Component*) &sendALabel,
+                                (juce::Component*) &sendBLabel })
+        c->setVisible (target == 0);
+    const auto& fx = editor.proc.kit.getFx (pad);
+    if (! sendA.isMouseButtonDown())
+        sendA.setValue (fx.send[0] * 100.0, juce::dontSendNotification);
+    if (! sendB.isMouseButtonDown())
+        sendB.setValue (fx.send[1] * 100.0, juce::dontSendNotification);
+
+    const auto* info = infoFor (sel.key);
+    const int n = info != nullptr ? juce::jmin ((int) info->params.size(), maxFxParams) : 0;
+    const int pages = juce::jmax (1, (n + fxPerPage - 1) / fxPerPage);
+    page = juce::jlimit (0, pages - 1, page);
+    prevPage.setVisible (pages > 1);
+    nextPage.setVisible (pages > 1);
+    prevPage.setEnabled (page > 0);
+    nextPage.setEnabled (page < pages - 1);
+
+    const String id = String (target) + "|" + String (target == 0 ? pad : -1) + "|" + String (slot) + "|" + String (sel.key) + "|" + String (page);
+    if (id != builtFor)
+    {
+        builtFor = id;
+        rebuild();
+    }
+    for (auto& c : controls)
+    {
+        const float v = sel.values[(size_t) c->index];
+        if (c->knob != nullptr && ! c->knob->isMouseButtonDown())
+            c->knob->setValue (v, juce::dontSendNotification);
+        if (c->box != nullptr)
+            c->box->setSelectedId (juce::roundToInt (v) + 1, juce::dontSendNotification);
+        if (c->toggle != nullptr)
+            c->toggle->setToggleState (v > 0.5f, juce::dontSendNotification);
+    }
+    repaint();
+}
+
+void FxView::setInk (juce::Colour c)
+{
+    ink = c;
+    applyInk (*this, c);
+    repaint();
+}
+
+void FxView::paint (juce::Graphics& g)
+{
+    g.setColour (ink.withAlpha (0.25f));
+    g.drawHorizontalLine (70, 0.0f, (float) getWidth());
+}
+
+void FxView::resized()
+{
+    auto r = getLocalBounds();
+    auto row = r.removeFromTop (26);
+    for (auto* b : targetButtons)
+    {
+        b->setBounds (row.removeFromLeft (64).reduced (2, 0));
+    }
+    auto sends = row.removeFromRight (juce::jmin (row.getWidth() - 8, 260));
+    const int half = sends.getWidth() / 2;
+    auto a = sends.removeFromLeft (half);
+    sendALabel.setBounds (a.removeFromLeft (46));
+    sendA.setBounds (a.reduced (2, 2));
+    sendBLabel.setBounds (sends.removeFromLeft (46));
+    sendB.setBounds (sends.reduced (2, 2));
+
+    r.removeFromTop (8);
+    row = r.removeFromTop (26);
+    auto tools = row.removeFromRight (176);
+    nextPage.setBounds (tools.removeFromRight (28).reduced (1, 0));
+    prevPage.setBounds (tools.removeFromRight (28).reduced (1, 0));
+    tools.removeFromRight (6);
+    removeButton.setBounds (tools.removeFromRight (50).reduced (2, 0));
+    onToggle.setBounds (tools.removeFromRight (58).reduced (2, 0));
+    const int sw = row.getWidth() / fxSlotsPerPad;
+    for (auto* b : slotButtons)
+        b->setBounds (row.removeFromLeft (sw).reduced (2, 0));
+    layoutControls();
+}
+
+void FxView::layoutControls()
+{
+    auto body = getLocalBounds().withTrimmedTop (80);
+    emptyLabel.setBounds (body.withHeight (40));
+    const int cols = 6, rows = 2;
+    const int cw = body.getWidth() / cols, ch = body.getHeight() / rows;
+    for (size_t i = 0; i < controls.size(); ++i)
+    {
+        auto& c = *controls[i];
+        auto cell = juce::Rectangle<int> (body.getX() + (int) (i % cols) * cw, body.getY() + (int) (i / cols) * ch, cw, ch).reduced (2, 2);
+        c.caption.setBounds (cell.removeFromTop (16));
+        if (c.knob != nullptr)
+        {
+            const int size = juce::jmin (cell.getWidth(), cell.getHeight() - 16);
+            c.knob->setBounds (cell.withSizeKeepingCentre (juce::jmax (cell.getWidth(), size), size + 16).withY (cell.getY()));
+        }
+        if (c.box != nullptr)
+            c.box->setBounds (cell.withSizeKeepingCentre (cell.getWidth() - 4, 24));
+        if (c.toggle != nullptr)
+            c.toggle->setBounds (cell.withSizeKeepingCentre (juce::jmin (cell.getWidth() - 4, 64), 24));
+    }
+}
+
+// ---- ModView -----------------------------------------------------------------------------------
+
+ModView::ModView (SamplerEditor& e) : editor (e)
+{
+    const String shapes[] = { "SIN", juce::String::fromUTF8 ("TAM GI\xc3\x81" "C"), juce::String::fromUTF8 ("R\xc4\x82NG C\xc6\xaf" "A"), juce::String::fromUTF8 ("VU\xc3\x94NG"), juce::String::fromUTF8 ("NG\xe1\xba\xaaU NHI\xc3\x8aN") };
+    const String divisions[] = { "4 BAR", "2 BAR", "1 BAR", "1/2", "1/4", "1/8", "1/16", "1/32" };
+    for (int n = 0; n < 2; ++n)
+    {
+        auto& l = lfo[(size_t) n];
+        for (int i = 0; i < 5; ++i)
+            l.shape.addItem (shapes[i], i + 1);
+        l.shape.onChange = [this, n] {
+            const int v = lfo[(size_t) n].shape.getSelectedId() - 1;
+            edit ([n, v] (PadSettings& p) { p.lfo[(size_t) n].shape = v; });
+        };
+        setupBar (l.rate, 0.05, 30.0, 0.01);
+        l.rate.setSkewFactorFromMidPoint (2.0);
+        l.rate.setTextValueSuffix (" Hz");
+        l.rate.onValueChange = [this, n] {
+            const auto v = (float) lfo[(size_t) n].rate.getValue();
+            edit ([n, v] (PadSettings& p) { p.lfo[(size_t) n].rateHz = v; });
+        };
+        l.sync.setButtonText (juce::String::fromUTF8 ("NH\xe1\xbb\x8aP"));
+        l.sync.setTooltip (juce::String::fromUTF8 ("T\xe1\xbb\x91" "c \xc4\x91\xe1\xbb\x99 theo tempo b\xc3\xa0i"));
+        l.sync.setClickingTogglesState (true);
+        l.sync.onClick = [this, n] {
+            const bool on = lfo[(size_t) n].sync.getToggleState();
+            edit ([n, on] (PadSettings& p) { p.lfo[(size_t) n].sync = on; });
+        };
+        for (int i = 0; i < 8; ++i)
+            l.division.addItem (divisions[i], i + 1);
+        l.division.onChange = [this, n] {
+            const int v = lfo[(size_t) n].division.getSelectedId() - 1;
+            edit ([n, v] (PadSettings& p) { p.lfo[(size_t) n].division = v; });
+        };
+        l.retrig.setButtonText (juce::String::fromUTF8 ("T\xe1\xbb\xaa \xc4\x90\xe1\xba\xa6U"));
+        l.retrig.setTooltip (juce::String::fromUTF8 ("Ch\xe1\xba\xa1y l\xe1\xba\xa1i t\xe1\xbb\xab \xc4\x91\xe1\xba\xa7u m\xe1\xbb\x97i n\xe1\xbb\x91t"));
+        l.retrig.setClickingTogglesState (true);
+        l.retrig.onClick = [this, n] {
+            const bool on = lfo[(size_t) n].retrig.getToggleState();
+            edit ([n, on] (PadSettings& p) { p.lfo[(size_t) n].retrigger = on; });
+        };
+        for (juce::Component* c : { (juce::Component*) &l.shape, (juce::Component*) &l.rate, (juce::Component*) &l.sync,
+                                    (juce::Component*) &l.division, (juce::Component*) &l.retrig })
+            addAndMakeVisible (c);
+
+        auto& en = env[(size_t) n];
+        setupBar (en.attack, 0.0, 5000.0, 0.1);
+        en.attack.setSkewFactorFromMidPoint (100.0);
+        en.attack.textFromValueFunction = [] (double v) { return "A " + formatSpec (dsp::Unit::Ms, (float) v); };
+        en.attack.valueFromTextFunction = [] (const String& t) { return t.retainCharacters ("0123456789.").getDoubleValue(); };
+        en.attack.onValueChange = [this, n] {
+            const auto v = (float) env[(size_t) n].attack.getValue();
+            edit ([n, v] (PadSettings& p) { p.modEnv[(size_t) n].attackMs = v; });
+        };
+        setupBar (en.decay, 5.0, 10000.0, 1.0);
+        en.decay.setSkewFactorFromMidPoint (500.0);
+        en.decay.textFromValueFunction = [] (double v) { return "D " + formatSpec (dsp::Unit::Ms, (float) v); };
+        en.decay.valueFromTextFunction = [] (const String& t) { return t.retainCharacters ("0123456789.").getDoubleValue(); };
+        en.decay.onValueChange = [this, n] {
+            const auto v = (float) env[(size_t) n].decay.getValue();
+            edit ([n, v] (PadSettings& p) { p.modEnv[(size_t) n].decayMs = v; });
+        };
+        addAndMakeVisible (en.attack);
+        addAndMakeVisible (en.decay);
+    }
+
+    const String sources[] = { juce::String::fromUTF8 ("\xe2\x80\x93"), "LFO 1", "LFO 2", juce::String::fromUTF8 ("\xc4\x90" "B 1"), juce::String::fromUTF8 ("\xc4\x90" "B 2"), juce::String::fromUTF8 ("L\xe1\xbb\xb0" "C NH\xe1\xba\xa4N"), "MOD WHEEL", "AFTERTOUCH",
+                               juce::String::fromUTF8 ("NG\xe1\xba\xaaU NHI\xc3\x8aN"), "MACRO 1", "MACRO 2", "MACRO 3", "MACRO 4" };
+    const String targets[] = { juce::String::fromUTF8 ("\xe2\x80\x93"), juce::String::fromUTF8 ("CAO \xc4\x90\xe1\xbb\x98"), juce::String::fromUTF8 ("C\xe1\xba\xaeT T\xe1\xba\xa6N"), juce::String::fromUTF8 ("\xc3\x82M L\xc6\xaf\xe1\xbb\xa2NG"), "PAN", juce::String::fromUTF8 ("C\xe1\xbb\x98NG H\xc6\xaf\xe1\xbb\x9eNG"), juce::String::fromUTF8 ("\xc4\x90I\xe1\xbb\x82M \xc4\x90\xe1\xba\xa6U") };
+    for (int k = 0; k < modRoutesPerPad; ++k)
+    {
+        auto& rt = route[(size_t) k];
+        for (int i = 0; i < numModSources; ++i)
+            rt.source.addItem (sources[i], i + 1);
+        for (int i = 0; i < numModTargets; ++i)
+            rt.target.addItem (targets[i], i + 1);
+        rt.source.onChange = [this, k] {
+            const int v = route[(size_t) k].source.getSelectedId() - 1;
+            edit ([k, v] (PadSettings& p) { p.mod[(size_t) k].source = v; });
+        };
+        rt.target.onChange = [this, k] {
+            const int v = route[(size_t) k].target.getSelectedId() - 1;
+            edit ([k, v] (PadSettings& p) { p.mod[(size_t) k].target = v; });
+        };
+        setupBar (rt.amount, -100.0, 100.0, 1.0);
+        rt.amount.setTextValueSuffix (" %");
+        rt.amount.setDoubleClickReturnValue (true, 0.0);
+        rt.amount.onValueChange = [this, k] {
+            const auto v = (float) route[(size_t) k].amount.getValue() / 100.0f;
+            edit ([k, v] (PadSettings& p) { p.mod[(size_t) k].amount = v; });
+        };
+        addAndMakeVisible (rt.source);
+        addAndMakeVisible (rt.target);
+        addAndMakeVisible (rt.amount);
+    }
+}
+
+void ModView::edit (const std::function<void (PadSettings&)>& change)
+{
+    if (updating)
+        return;
+    const int pad = editor.getSelectedPad();
+    auto p = editor.proc.kit.getPad (pad);
+    change (p);
+    editor.proc.kit.setPad (pad, p);
+    refresh();
+}
+
+void ModView::refresh()
+{
+    const juce::ScopedValueSetter<bool> svs (updating, true);
+    const auto& p = editor.proc.kit.getPad (editor.getSelectedPad());
+    for (size_t n = 0; n < 2; ++n)
+    {
+        auto& l = lfo[n];
+        l.shape.setSelectedId (p.lfo[n].shape + 1, juce::dontSendNotification);
+        if (! l.rate.isMouseButtonDown())
+            l.rate.setValue (p.lfo[n].rateHz, juce::dontSendNotification);
+        l.sync.setToggleState (p.lfo[n].sync, juce::dontSendNotification);
+        l.division.setSelectedId (p.lfo[n].division + 1, juce::dontSendNotification);
+        l.retrig.setToggleState (p.lfo[n].retrigger, juce::dontSendNotification);
+        l.rate.setVisible (! p.lfo[n].sync);
+        l.division.setVisible (p.lfo[n].sync);
+        if (! env[n].attack.isMouseButtonDown())
+            env[n].attack.setValue (p.modEnv[n].attackMs, juce::dontSendNotification);
+        if (! env[n].decay.isMouseButtonDown())
+            env[n].decay.setValue (p.modEnv[n].decayMs, juce::dontSendNotification);
+    }
+    for (size_t k = 0; k < route.size(); ++k)
+    {
+        route[k].source.setSelectedId (p.mod[k].source + 1, juce::dontSendNotification);
+        route[k].target.setSelectedId (p.mod[k].target + 1, juce::dontSendNotification);
+        if (! route[k].amount.isMouseButtonDown())
+            route[k].amount.setValue (p.mod[k].amount * 100.0, juce::dontSendNotification);
+    }
+    repaint();
+}
+
+void ModView::setInk (juce::Colour c)
+{
+    ink = c;
+    applyInk (*this, c);
+    repaint();
+}
+
+void ModView::paint (juce::Graphics& g)
+{
+    g.setColour (ink);
+    g.setFont (hudFont (11.0f, true));
+    const String names[] = { "LFO 1", "LFO 2", juce::String::fromUTF8 ("\xc4\x90" "B 1"), juce::String::fromUTF8 ("\xc4\x90" "B 2"), "1", "2", "3", "4" };
+    const int rowH = juce::jmin (32, getHeight() / 8);
+    for (int i = 0; i < 8; ++i)
+        g.drawText (names[i], 0, i * rowH, 54, rowH - 6, juce::Justification::centredLeft);
+    g.setColour (ink.withAlpha (0.25f));
+    g.drawHorizontalLine (4 * rowH - 3, 0.0f, (float) getWidth());
+}
+
+void ModView::resized()
+{
+    const int rowH = juce::jmin (32, getHeight() / 8);
+    auto rowAt = [&] (int i) { return juce::Rectangle<int> (58, i * rowH, getWidth() - 58, rowH - 6); };
+    for (int n = 0; n < 2; ++n)
+    {
+        auto r = rowAt (n);
+        auto& l = lfo[(size_t) n];
+        const int w = r.getWidth();
+        l.shape.setBounds (r.removeFromLeft (w * 26 / 100).reduced (2, 0));
+        auto rate = r.removeFromLeft (w * 32 / 100).reduced (2, 0);
+        l.rate.setBounds (rate);
+        l.division.setBounds (rate);
+        l.sync.setBounds (r.removeFromLeft (w * 18 / 100).reduced (2, 0));
+        l.retrig.setBounds (r.reduced (2, 0));
+
+        r = rowAt (2 + n);
+        auto& en = env[(size_t) n];
+        en.attack.setBounds (r.removeFromLeft (r.getWidth() / 2).reduced (2, 0));
+        en.decay.setBounds (r.reduced (2, 0));
+    }
+    for (int k = 0; k < modRoutesPerPad; ++k)
+    {
+        auto r = rowAt (4 + k);
+        const int w = r.getWidth();
+        auto& rt = route[(size_t) k];
+        rt.source.setBounds (r.removeFromLeft (w * 34 / 100).reduced (2, 0));
+        rt.target.setBounds (r.removeFromLeft (w * 32 / 100).reduced (2, 0));
+        rt.amount.setBounds (r.reduced (2, 0));
+    }
+}
+
+// ---- LayerView ---------------------------------------------------------------------------------
+
+LayerView::LayerView (SamplerEditor& e) : editor (e)
+{
+    for (int i = 0; i < maxLayers; ++i)
+    {
+        auto& s = range[(size_t) i];
+        s.setSliderStyle (juce::Slider::TwoValueHorizontal);
+        s.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        s.setRange (0.0, 127.0, 1.0);
+        s.setColour (juce::Slider::trackColourId, colours::accent.withAlpha (0.5f));
+        s.setTooltip (juce::String::fromUTF8 ("L\xe1\xbb\xb1" "c nh\xe1\xba\xa5n ch\xc6\xa1i l\xe1\xbb\x9bp n\xc3\xa0y"));
+        s.onValueChange = [this, i] { editRange (i); };
+        addAndMakeVisible (s);
+
+        auto& o = openButtons[(size_t) i];
+        o.setButtonText (juce::String::fromUTF8 ("M\xe1\xbb\x9e"));
+        o.onClick = [this, i] {
+            chooser = std::make_unique<juce::FileChooser> (juce::String::fromUTF8 ("Ch\xe1\xbb\x8dn sample"), juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
+            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [safe = juce::Component::SafePointer<LayerView> (this), i] (const juce::FileChooser& fc) {
+                                      if (safe != nullptr && fc.getResult().existsAsFile())
+                                          safe->assign (i, fc.getResult());
+                                  });
+        };
+        addAndMakeVisible (o);
+        auto& c = clearButtons[(size_t) i];
+        c.setButtonText ("X");
+        c.onClick = [this, i] { editor.proc.kit.clearLayer (editor.getSelectedPad(), i); refresh(); };
+        if (i > 0)
+            addAndMakeVisible (c);
+    }
+}
+
+void LayerView::assign (int layer, const juce::File& file)
+{
+    if (! isAudioFile (file))
+        return;
+    if (layer == 0)
+        editor.assignFiles (editor.getSelectedPad(), juce::StringArray (file.getFullPathName()));
+    else
+        editor.proc.kit.assignLayer (editor.getSelectedPad(), layer, file);
+    refresh();
+}
+
+void LayerView::editRange (int layer)
+{
+    if (updating)
+        return;
+    const int pad = editor.getSelectedPad();
+    auto p = editor.proc.kit.getPad (pad);
+    auto& s = range[(size_t) layer];
+    p.layerVel[(size_t) layer].lo = juce::roundToInt (s.getMinValue());
+    p.layerVel[(size_t) layer].hi = juce::roundToInt (s.getMaxValue());
+    editor.proc.kit.setPad (pad, p);
+    repaint();
+}
+
+juce::Rectangle<int> LayerView::rowArea (int layer) const
+{
+    const int rowH = juce::jmin (48, getHeight() / maxLayers);
+    return { 0, layer * rowH, getWidth(), rowH - 8 };
+}
+
+int LayerView::rowAt (int y) const
+{
+    for (int i = 0; i < maxLayers; ++i)
+        if (rowArea (i).expanded (0, 4).contains (rowArea (i).getX() + 1, y))
+            return i;
+    return -1;
+}
+
+void LayerView::refresh()
+{
+    const juce::ScopedValueSetter<bool> svs (updating, true);
+    const auto& p = editor.proc.kit.getPad (editor.getSelectedPad());
+    for (int i = 0; i < maxLayers; ++i)
+    {
+        auto& s = range[(size_t) i];
+        if (! s.isMouseButtonDown())
+            s.setMinAndMaxValues (p.layerVel[(size_t) i].lo, p.layerVel[(size_t) i].hi, juce::dontSendNotification);
+        if (i > 0)
+            clearButtons[(size_t) i].setEnabled (editor.proc.kit.getLayerPath (editor.getSelectedPad(), i).isNotEmpty());
+    }
+    repaint();
+}
+
+void LayerView::setInk (juce::Colour c)
+{
+    ink = c;
+    applyInk (*this, c);
+    repaint();
+}
+
+void LayerView::paint (juce::Graphics& g)
+{
+    const int pad = editor.getSelectedPad();
+    const auto& p = editor.proc.kit.getPad (pad);
+    for (int i = 0; i < maxLayers; ++i)
+    {
+        auto r = rowArea (i);
+        g.setColour (juce::Colour (0x22000000));
+        g.fillRoundedRectangle (r.toFloat(), 4.0f);
+        g.setColour (ink.withAlpha (0.3f));
+        g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 4.0f, 1.0f);
+
+        r.reduce (10, 0);
+        g.setColour (ink);
+        g.setFont (hudFont (13.0f, true));
+        g.drawText (String (i + 1), r.removeFromLeft (20), juce::Justification::centredLeft);
+
+        String name;
+        bool loaded = true;
+        if (i == 0)
+        {
+            name = editor.proc.kit.getName (pad);
+            loaded = editor.proc.kit.getSample (pad) != nullptr;
+        }
+        else
+        {
+            const auto path = editor.proc.kit.getLayerPath (pad, i);
+            name = path.isNotEmpty() ? juce::File (path).getFileNameWithoutExtension() : String();
+            loaded = editor.proc.kit.getLayerSample (pad, i) != nullptr;
+        }
+        g.setFont (hudFont (12.0f));
+        g.setColour (name.isEmpty() ? colours::textDim : (loaded ? colours::text : colours::hot));
+        const auto nameArea = r.withRight (range[(size_t) i].getX() - 76);
+        g.drawText (name.isEmpty() ? juce::String::fromUTF8 ("\xe2\x80\x93") : name, nameArea, juce::Justification::centredLeft, true);
+
+        g.setColour (ink);
+        g.setFont (hudFont (11.0f, true));
+        g.drawText (String (p.layerVel[(size_t) i].lo) + juce::String::fromUTF8 ("\xe2\x80\x93") + String (p.layerVel[(size_t) i].hi),
+                    juce::Rectangle<int> (range[(size_t) i].getX() - 72, r.getY(), 68, r.getHeight()), juce::Justification::centredRight);
+    }
+}
+
+void LayerView::resized()
+{
+    for (int i = 0; i < maxLayers; ++i)
+    {
+        auto r = rowArea (i).reduced (8, 0);
+        auto clear = r.removeFromRight (30);
+        clearButtons[(size_t) i].setBounds (clear.withSizeKeepingCentre (28, 24));
+        openButtons[(size_t) i].setBounds (r.removeFromRight (52).withSizeKeepingCentre (48, 24));
+        r.removeFromRight (6);
+        range[(size_t) i].setBounds (r.removeFromRight (juce::jmin (170, r.getWidth() / 3)).withSizeKeepingCentre (juce::jmin (170, r.getWidth() / 3), 24));
+    }
+}
+
+bool LayerView::isInterestedInDragSource (const SourceDetails& d)
+{
+    return d.description.toString().startsWith ("file:");
+}
+
+void LayerView::itemDropped (const SourceDetails& d)
+{
+    juce::StringArray paths;
+    paths.addLines (d.description.toString().fromFirstOccurrenceOf ("file:", false, false));
+    int row = rowAt (d.localPosition.y);
+    for (const auto& path : paths)
+    {
+        if (row < 0 || row >= maxLayers)
+            break;
+        assign (row++, juce::File (path));
+    }
+}
+
+bool LayerView::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (auto& f : files)
+        if (isAudioFile (juce::File (f)))
+            return true;
+    return false;
+}
+
+void LayerView::filesDropped (const juce::StringArray& files, int, int y)
+{
+    int row = rowAt (y);
+    for (const auto& f : files)
+    {
+        if (row < 0 || row >= maxLayers)
+            break;
+        if (isAudioFile (juce::File (f)))
+            assign (row++, juce::File (f));
+    }
+}
+
+// ---- MacroStrip --------------------------------------------------------------------------------
+
+MacroStrip::MacroStrip (SamplerProcessor& p) : proc (p)
+{
+    for (int i = 0; i < numMacros; ++i)
+    {
+        auto& k = knobs[(size_t) i];
+        k.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+        k.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 50, 16);
+        k.setLookAndFeel (&knobLook);
+        k.setTooltip (juce::String::fromUTF8 ("Chu\xe1\xbb\x99t ph\xe1\xba\xa3i: h\xe1\xbb\x8d" "c MIDI"));
+        k.onMenu = [this, i] {
+            juce::PopupMenu menu;
+            const bool learning = proc.getLearning() == i;
+            menu.addItem (1, learning ? juce::String::fromUTF8 ("HU\xe1\xbb\xb6 H\xe1\xbb\x8c" "C") : juce::String::fromUTF8 ("H\xe1\xbb\x8c" "C MIDI"));
+            const int cc = proc.getMacroCC (i);
+            if (cc >= 0)
+                menu.addItem (2, juce::String::fromUTF8 ("B\xe1\xbb\x8e CC ") + String (cc));
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (knobs[(size_t) i]),
+                                [safe = juce::Component::SafePointer<MacroStrip> (this), i, learning] (int r) {
+                                    if (safe == nullptr)
+                                        return;
+                                    if (r == 1)
+                                        safe->proc.learnMacro (learning ? -1 : i);
+                                    if (r == 2)
+                                        safe->proc.clearMacroCC (i);
+                                    safe->updateCaptions();
+                                });
+        };
+        addAndMakeVisible (k);
+        attachments[(size_t) i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.state, ids::macro[i], k);
+        k.textFromValueFunction = [] (double v) { return String (juce::roundToInt (v * 100.0)) + " %"; };
+        k.updateText();
+        setupCaption (captions[(size_t) i], "M" + String (i + 1));
+        addAndMakeVisible (captions[(size_t) i]);
+    }
+    updateCaptions();
+    startTimerHz (8);
+}
+
+MacroStrip::~MacroStrip()
+{
+    stopTimer();
+    for (auto& k : knobs)
+        k.setLookAndFeel (nullptr);
+}
+
+void MacroStrip::timerCallback()
+{
+    bool changed = proc.getLearning() != shownLearn;
+    for (int i = 0; i < numMacros; ++i)
+        changed = changed || proc.getMacroCC (i) != shownCC[(size_t) i];
+    if (changed)
+        updateCaptions();
+}
+
+void MacroStrip::updateCaptions()
+{
+    shownLearn = proc.getLearning();
+    for (int i = 0; i < numMacros; ++i)
+    {
+        const int cc = proc.getMacroCC (i);
+        shownCC[(size_t) i] = cc;
+        auto& c = captions[(size_t) i];
+        if (shownLearn == i)
+        {
+            c.setText (juce::String::fromUTF8 ("H\xe1\xbb\x8c" "C\xe2\x80\xa6"), juce::dontSendNotification);
+            c.setColour (juce::Label::textColourId, colours::hot);
+        }
+        else
+        {
+            c.setText ("M" + String (i + 1) + (cc >= 0 ? " CC" + String (cc) : String()), juce::dontSendNotification);
+            c.setColour (juce::Label::textColourId, colours::text);
+        }
+    }
+}
+
+void MacroStrip::resized()
+{
+    const int w = getWidth() / numMacros;
+    for (int i = 0; i < numMacros; ++i)
+    {
+        auto cell = juce::Rectangle<int> (i * w, 0, w, getHeight());
+        captions[(size_t) i].setBounds (cell.removeFromTop (18));
+        const int size = juce::jmin (cell.getWidth(), cell.getHeight() - 16);
+        knobs[(size_t) i].setBounds (cell.withSizeKeepingCentre (cell.getWidth(), size + 16).withY (cell.getY()));
+    }
 }
 } // namespace ttmix::sampler

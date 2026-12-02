@@ -5,6 +5,7 @@
 
 #include "SampleData.h"
 #include "Stretch.h"
+#include "PadFx.h"
 
 #include <array>
 #include <cstdint>
@@ -17,6 +18,43 @@ constexpr int previewSlot = numPads; // extra slot used to audition samples from
 constexpr int numSlots = numPads + 1;
 constexpr int numOutputs = 16;       // stereo outputs: main + 15
 constexpr int numChokeGroups = 8;
+
+// Modulation of a pad. Values stored in kits: never renumber.
+enum class ModSource : int { None = 0, Lfo1, Lfo2, Env1, Env2, Velocity, ModWheel, Aftertouch, Random,
+                             Macro1, Macro2, Macro3, Macro4 };
+constexpr int numModSources = 13;
+enum class ModTarget : int { None = 0, Pitch, Cutoff, Volume, Pan, Resonance, Start };
+constexpr int numModTargets = 7;
+constexpr int numMacros = 4;
+constexpr int modRoutesPerPad = 4;
+constexpr int maxLayers = 4; // the pad's own sample + 3 more
+
+struct LfoSettings
+{
+    int shape = 0;            // 0 sine, 1 triangle, 2 saw down, 3 square, 4 random steps
+    float rateHz = 2.0f;      // 0.05..30 when free
+    bool sync = false;        // rate from the song tempo
+    int division = 4;         // sync: 0 = 4 bars, 1 = 2 bars, 2 = 1 bar, 3 = 1/2, 4 = 1/4, 5 = 1/8, 6 = 1/16, 7 = 1/32
+    bool retrigger = true;    // restarts with each note
+};
+
+struct ModEnvSettings
+{
+    float attackMs = 5.0f;    // 0..5000
+    float decayMs = 300.0f;   // 5..10000 (falls to 0)
+};
+
+struct ModRoute
+{
+    int source = 0;           // ModSource
+    int target = 0;           // ModTarget
+    float amount = 0.0f;      // -1..1 of the target's range
+};
+
+struct VelocityRange
+{
+    int lo = 0, hi = 127;
+};
 
 struct PadSettings
 {
@@ -43,7 +81,22 @@ struct PadSettings
     float sourceBpm = 0.0f;             // tempo of the sample, 0 = detected
     bool followKey = false;             // move to the song key (shortest way)
     GrainSettings grain;                // Hat
+
+    // Dieu che (modulation)
+    std::array<LfoSettings, 2> lfo {};
+    std::array<ModEnvSettings, 2> modEnv {};
+    std::array<ModRoute, modRoutesPerPad> mod {};
+
+    // Lop (layers): velocity range of the pad's sample (0) and of the extra layers (1..3).
+    // Layers whose range holds the velocity take turns (round robin).
+    std::array<VelocityRange, maxLayers> layerVel {};
 };
+
+// Range of each mod target at amount 1.
+constexpr float modPitchRange = 24.0f;    // semitones
+constexpr float modCutoffRange = 5.0f;    // octaves
+constexpr float modVolumeRange = 24.0f;   // dB
+
 
 // Keys mode: one pad's sample played across the keyboard.
 struct KeysSettings
@@ -56,6 +109,8 @@ struct KeysSettings
     int scale = 0;            // Scale (Scales.h)
     int scaleKey = 0;         // 0 = C
     int bendRange = 2;        // semitones, 0..24
+    bool multi = false;       // multi-sample: the pads of the source pad's bank share the keyboard,
+                              // each from its detected note (zones below)
 };
 
 // The song: tempo when the DAW gives none (standalone), and key the samples follow.
@@ -87,9 +142,24 @@ struct KitSnapshot
     std::array<SlotPlay, numSlots> play {};
     double songTempo = 120.0; // used when the host gives no tempo
 
+    // Extra layers of each slot (index 1..3 of PadSettings::layerVel), null = none.
+    std::array<std::array<SampleData*, maxLayers - 1>, numSlots> layers {};
+
+    // Multi-sample keys: for each played note, the pad and its root note (-1 = no zone).
+    std::array<int16_t, 128> zonePad {};
+    std::array<int8_t, 128> zoneRoot {};
+
+    // FX: settings and the running chain of each pad (null = no FX), and the 2 send buses.
+    std::array<PadFxSettings, numPads> fx {};
+    std::array<FxChain*, numPads> fxChain {};
+    std::array<std::array<FxSlotSettings, fxSlotsPerPad>, numSends> sendFx {};
+    std::array<FxChain*, numSends> sendChain {};
+
     KitSnapshot()
     {
         noteToPad.fill (-1);
+        zonePad.fill (-1);
+        zoneRoot.fill (0);
         for (int p = 0; p < numPads; ++p)
             noteToPad[(size_t) defaultNoteForPad (p)] = (int16_t) p;
         pads[previewSlot].oneShot = true;

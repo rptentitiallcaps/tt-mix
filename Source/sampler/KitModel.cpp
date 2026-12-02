@@ -3,6 +3,7 @@
 #include "Recipes.h"
 #include "dsp/Scales.h"
 
+#include <cstring>
 #include <set>
 
 namespace ttmix::sampler
@@ -38,6 +39,87 @@ namespace
         t.setProperty ("gspread", p.grain.spread, nullptr);
         t.setProperty ("grev", p.grain.reverse, nullptr);
         t.setProperty ("gfreeze", p.grain.freeze, nullptr);
+        for (int i = 0; i < 2; ++i)
+        {
+            const juce::String n (i + 1);
+            const auto& l = p.lfo[(size_t) i];
+            t.setProperty ("lfo" + n + "shape", l.shape, nullptr);
+            t.setProperty ("lfo" + n + "rate", l.rateHz, nullptr);
+            t.setProperty ("lfo" + n + "sync", l.sync, nullptr);
+            t.setProperty ("lfo" + n + "div", l.division, nullptr);
+            t.setProperty ("lfo" + n + "retrig", l.retrigger, nullptr);
+            t.setProperty ("env" + n + "a", p.modEnv[(size_t) i].attackMs, nullptr);
+            t.setProperty ("env" + n + "d", p.modEnv[(size_t) i].decayMs, nullptr);
+        }
+        for (int i = 0; i < modRoutesPerPad; ++i)
+        {
+            const juce::String n (i + 1);
+            const auto& r = p.mod[(size_t) i];
+            t.setProperty ("mod" + n + "src", r.source, nullptr);
+            t.setProperty ("mod" + n + "dst", r.target, nullptr);
+            t.setProperty ("mod" + n + "amt", r.amount, nullptr);
+        }
+        for (int i = 0; i < maxLayers; ++i)
+        {
+            const juce::String n (i);
+            t.setProperty ("vel" + n + "lo", p.layerVel[(size_t) i].lo, nullptr);
+            t.setProperty ("vel" + n + "hi", p.layerVel[(size_t) i].hi, nullptr);
+        }
+    }
+
+    // FX slots <-> ValueTree: values by parameter ID, so modules can gain parameters later.
+    void writeFxSlots (juce::ValueTree& parent, const std::array<FxSlotSettings, fxSlotsPerPad>& slots)
+    {
+        for (int i = 0; i < fxSlotsPerPad; ++i)
+        {
+            const auto& sl = slots[(size_t) i];
+            const int index = sl.key.empty() ? -1 : dsp::moduleIndexForKey (sl.key);
+            if (index < 0)
+                continue;
+            juce::ValueTree f ("Fx");
+            f.setProperty ("slot", i, nullptr);
+            f.setProperty ("key", juce::String (sl.key), nullptr);
+            f.setProperty ("on", sl.on, nullptr);
+            const auto& params = dsp::moduleRegistry()[(size_t) index].params;
+            for (size_t j = 0; j < params.size() && j < (size_t) maxFxParams; ++j)
+                f.setProperty (params[j].id, sl.values[j], nullptr);
+            parent.appendChild (f, nullptr);
+        }
+    }
+
+    void readFxSlots (const juce::ValueTree& parent, std::array<FxSlotSettings, fxSlotsPerPad>& slots)
+    {
+        for (const auto& f : parent)
+        {
+            if (! f.hasType ("Fx"))
+                continue;
+            const int i = (int) f.getProperty ("slot", -1);
+            const auto key = f.getProperty ("key").toString().toStdString();
+            if (! juce::isPositiveAndBelow (i, fxSlotsPerPad) || ! isPadFxKey (key))
+                continue;
+            auto sl = defaultFxSlot (key);
+            sl.on = (bool) f.getProperty ("on", true);
+            const auto& params = dsp::moduleRegistry()[(size_t) dsp::moduleIndexForKey (key)].params;
+            for (size_t j = 0; j < params.size() && j < (size_t) maxFxParams; ++j)
+            {
+                // Choices are stored as an index (min = max = 0 in the spec).
+                const float hi = params[j].unit == dsp::Unit::Choice ? (float) (dsp::countChoices (params[j].choices) - 1)
+                               : params[j].unit == dsp::Unit::Toggle ? 1.0f : params[j].max;
+                sl.values[j] = juce::jlimit (params[j].min, juce::jmax (params[j].min, hi), (float) f.getProperty (params[j].id, params[j].def));
+            }
+            slots[(size_t) i] = sl;
+        }
+    }
+
+    void setFxValue (FxSlotSettings& sl, const char* id, float v)
+    {
+        const int index = dsp::moduleIndexForKey (sl.key);
+        if (index < 0)
+            return;
+        const auto& params = dsp::moduleRegistry()[(size_t) index].params;
+        for (size_t j = 0; j < params.size() && j < (size_t) maxFxParams; ++j)
+            if (std::strcmp (params[j].id, id) == 0)
+                sl.values[j] = v;
     }
 
     PadSettings readPad (const juce::ValueTree& t)
@@ -72,12 +154,43 @@ namespace
         p.grain.spread = f ("gspread", d.grain.spread, 0.0f, 1.0f);
         p.grain.reverse = (bool) t.getProperty ("grev", d.grain.reverse);
         p.grain.freeze = (bool) t.getProperty ("gfreeze", d.grain.freeze);
+        for (int i = 0; i < 2; ++i)
+        {
+            const juce::String n (i + 1);
+            auto& l = p.lfo[(size_t) i];
+            l.shape = juce::jlimit (0, 4, (int) t.getProperty ("lfo" + n + "shape", 0));
+            l.rateHz = juce::jlimit (0.05f, 30.0f, (float) t.getProperty ("lfo" + n + "rate", 2.0f));
+            l.sync = (bool) t.getProperty ("lfo" + n + "sync", false);
+            l.division = juce::jlimit (0, 7, (int) t.getProperty ("lfo" + n + "div", 4));
+            l.retrigger = (bool) t.getProperty ("lfo" + n + "retrig", true);
+            p.modEnv[(size_t) i].attackMs = juce::jlimit (0.0f, 5000.0f, (float) t.getProperty ("env" + n + "a", 5.0f));
+            p.modEnv[(size_t) i].decayMs = juce::jlimit (5.0f, 10000.0f, (float) t.getProperty ("env" + n + "d", 300.0f));
+        }
+        for (int i = 0; i < modRoutesPerPad; ++i)
+        {
+            const juce::String n (i + 1);
+            auto& r = p.mod[(size_t) i];
+            r.source = juce::jlimit (0, numModSources - 1, (int) t.getProperty ("mod" + n + "src", 0));
+            r.target = juce::jlimit (0, numModTargets - 1, (int) t.getProperty ("mod" + n + "dst", 0));
+            r.amount = juce::jlimit (-1.0f, 1.0f, (float) t.getProperty ("mod" + n + "amt", 0.0f));
+        }
+        for (int i = 0; i < maxLayers; ++i)
+        {
+            const juce::String n (i);
+            p.layerVel[(size_t) i].lo = juce::jlimit (0, 127, (int) t.getProperty ("vel" + n + "lo", 0));
+            p.layerVel[(size_t) i].hi = juce::jlimit (0, 127, (int) t.getProperty ("vel" + n + "hi", 127));
+        }
         return p;
     }
 }
 
 KitModel::KitModel (SamplerEngine& e) : engine (e)
 {
+    // Send buses: A = reverb, B = delay, fully wet (the pads' send knobs set how much goes in).
+    sendFx[0][0] = defaultFxSlot ("reverb");
+    setFxValue (sendFx[0][0], "reverb_wet", 100.0f);
+    sendFx[1][0] = defaultFxSlot ("delay");
+    setFxValue (sendFx[1][0], "delay_wet", 100.0f);
     publish();
     startTimerHz (20);
 }
@@ -105,6 +218,148 @@ void KitModel::setKeys (const KeysSettings& k)
 {
     keys = k;
     publish();
+}
+
+void KitModel::setFx (int pad, const PadFxSettings& f)
+{
+    if (! juce::isPositiveAndBelow (pad, numPads))
+        return;
+    fx[(size_t) pad] = f;
+    for (auto& sl : fx[(size_t) pad].slots)
+        if (! sl.key.empty() && ! isPadFxKey (sl.key))
+            sl = FxSlotSettings {};
+    publish();
+}
+
+void KitModel::setSendFx (int k, const std::array<FxSlotSettings, fxSlotsPerPad>& newSlots)
+{
+    if (! juce::isPositiveAndBelow (k, numSends))
+        return;
+    sendFx[(size_t) k] = newSlots;
+    publish();
+}
+
+void KitModel::syncChains()
+{
+    const double sr = playbackRate.load();
+    const bool rateChanged = std::abs (sr - chainRate) > 0.5;
+    auto keysOf = [] (const std::array<FxSlotSettings, fxSlotsPerPad>& fxSlots) {
+        std::array<std::string, fxSlotsPerPad> k;
+        for (size_t i = 0; i < k.size(); ++i)
+            k[i] = fxSlots[i].key;
+        return k;
+    };
+    auto update = [&] (std::unique_ptr<FxChain>& chain, const std::array<FxSlotSettings, fxSlotsPerPad>& fxSlots, bool wanted) {
+        if (! wanted)
+        {
+            if (chain != nullptr)
+                retiredChains.push_back (std::move (chain));
+            return;
+        }
+        const auto k = keysOf (fxSlots);
+        if (chain != nullptr && ! rateChanged && chain->getKeys() == k)
+            return;
+        auto c = std::make_unique<FxChain> (k);
+        c->prepare (sr, SamplerEngine::chunkFrames);
+        if (chain != nullptr)
+            retiredChains.push_back (std::move (chain));
+        chain = std::move (c);
+    };
+    for (int p = 0; p < numPads; ++p)
+        update (chains[(size_t) p], fx[(size_t) p].slots, fx[(size_t) p].hasModules());
+    for (int k = 0; k < numSends; ++k)
+        update (sendChains[(size_t) k], sendFx[(size_t) k], true);
+    chainRate = sr;
+}
+
+void KitModel::buildZones (KitSnapshot& snap) const
+{
+    if (! keys.multi)
+        return;
+    // Roots of the pads in the source pad's bank: the source pad's root note, the others their
+    // detected note (or key).
+    std::vector<std::pair<int, int>> roots; // pad, root
+    const int bankStart = (keys.sourcePad / padsPerBank) * padsPerBank;
+    for (int p = bankStart; p < bankStart + padsPerBank; ++p)
+    {
+        const auto* smp = slots[(size_t) p].sample;
+        if (smp == nullptr)
+            continue;
+        int root = -1;
+        if (p == keys.sourcePad)
+            root = keys.rootNote;
+        else if (smp->info.note >= 0.0f)
+            root = juce::jlimit (0, 127, (int) std::lround (smp->info.note));
+        else if (smp->info.keyTonic >= 0)
+            root = 60 + smp->info.keyTonic - (smp->info.keyTonic > 6 ? 12 : 0);
+        if (root >= 0)
+            roots.push_back ({ p, root });
+    }
+    for (int n = 0; n < 128; ++n)
+    {
+        int best = -1, bestDist = 1000;
+        for (size_t i = 0; i < roots.size(); ++i)
+        {
+            const int d = std::abs (n - roots[i].second);
+            if (d < bestDist)
+            {
+                bestDist = d;
+                best = (int) i;
+            }
+        }
+        if (best >= 0)
+        {
+            snap.zonePad[(size_t) n] = (int16_t) roots[(size_t) best].first;
+            snap.zoneRoot[(size_t) n] = (int8_t) roots[(size_t) best].second;
+        }
+    }
+}
+
+void KitModel::assignLayer (int slot, int layer, const juce::File& file)
+{
+    if (! juce::isPositiveAndBelow (slot, numPads) || layer < 1 || layer >= maxLayers)
+        return;
+    auto& s = slots[(size_t) slot];
+    const auto i = (size_t) layer - 1;
+    s.layerPath[i] = file.getFullPathName();
+    const auto it = registry.find (s.layerPath[i]);
+    if (it != registry.end())
+    {
+        s.layerSample[i] = it->second.get();
+        s.layerLoading[i] = false;
+    }
+    else
+    {
+        s.layerSample[i] = nullptr;
+        s.layerLoading[i] = true;
+        startLoad (s.layerPath[i]);
+    }
+    publish();
+}
+
+void KitModel::clearLayer (int slot, int layer)
+{
+    if (! juce::isPositiveAndBelow (slot, numPads) || layer < 1 || layer >= maxLayers)
+        return;
+    auto& s = slots[(size_t) slot];
+    s.layerPath[(size_t) layer - 1] = {};
+    s.layerSample[(size_t) layer - 1] = nullptr;
+    s.layerLoading[(size_t) layer - 1] = false;
+    publish();
+}
+
+juce::String KitModel::getLayerPath (int slot, int layer) const
+{
+    if (! juce::isPositiveAndBelow (slot, numPads) || layer < 1 || layer >= maxLayers)
+        return {};
+    return slots[(size_t) slot].layerPath[(size_t) layer - 1];
+}
+
+const SampleData* KitModel::getLayerSample (int slot, int layer) const
+{
+    if (! juce::isPositiveAndBelow (slot, numPads) || layer < 1 || layer >= maxLayers)
+        return nullptr;
+    return slots[(size_t) slot].layerSample[(size_t) layer - 1];
 }
 
 void KitModel::setSong (const SongSettings& sg)
@@ -288,6 +543,8 @@ void KitModel::assign (int slot, const juce::File& file, Tag tag, bool applyTagS
 void KitModel::clearPad (int slot)
 {
     slots[(size_t) slot] = Slot {};
+    if (slot < numPads)
+        fx[(size_t) slot] = PadFxSettings {};
     publish();
 }
 
@@ -295,6 +552,7 @@ void KitModel::clearAll()
 {
     for (int i = 0; i < numPads; ++i)
         slots[(size_t) i] = Slot {};
+    fx.fill (PadFxSettings {});
     publish();
 }
 
@@ -353,6 +611,15 @@ void KitModel::timerCallback()
             continue;
         }
 
+        for (auto& sl : slots)
+            for (size_t l = 0; l < sl.layerPath.size(); ++l)
+                if (sl.layerLoading[l] && sl.layerPath[l] == d.path)
+                {
+                    sl.layerLoading[l] = false;
+                    sl.layerSample[l] = ptr; // null: file gone, the layer stays silent
+                    changed = true;
+                }
+
         for (int i = 0; i < numSlots; ++i)
         {
             auto& s = slots[(size_t) i];
@@ -379,7 +646,7 @@ void KitModel::timerCallback()
         }
     }
 
-    if (changed)
+    if (changed || std::abs (playbackRate.load() - chainRate) > 0.5)
         publish();
     updateRenders();
     collectGarbage();
@@ -387,14 +654,24 @@ void KitModel::timerCallback()
 
 void KitModel::publish()
 {
+    syncChains();
     auto snap = std::make_unique<KitSnapshot>();
     snap->keys = keys;
     snap->songTempo = song.tempo;
+    snap->fx = fx;
+    snap->sendFx = sendFx;
+    for (int p = 0; p < numPads; ++p)
+        snap->fxChain[(size_t) p] = chains[(size_t) p].get();
+    for (int k = 0; k < numSends; ++k)
+        snap->sendChain[(size_t) k] = sendChains[(size_t) k].get();
+    buildZones (*snap);
     for (int i = 0; i < numSlots; ++i)
     {
         const auto& s = slots[(size_t) i];
         snap->pads[(size_t) i] = s.settings;
         snap->samples[(size_t) i] = s.loading ? nullptr : s.sample;
+        for (size_t l = 0; l < s.layerSample.size(); ++l)
+            snap->layers[(size_t) i][l] = s.layerLoading[l] ? nullptr : s.layerSample[l];
         if (s.loading || s.sample == nullptr)
             continue;
         auto& play = snap->play[(size_t) i];
@@ -432,18 +709,43 @@ void KitModel::collectGarbage()
         snapshots.erase (snapshots.begin(), snapshots.begin() + (std::ptrdiff_t) keepFrom);
     }
 
+    // FX chains taken out of the kit: free once no snapshot holds them.
+    retiredChains.erase (std::remove_if (retiredChains.begin(), retiredChains.end(),
+                                         [this] (const std::unique_ptr<FxChain>& c) {
+                                             for (auto& snap : snapshots)
+                                             {
+                                                 for (auto* p : snap->fxChain)
+                                                     if (p == c.get())
+                                                         return false;
+                                                 for (auto* p : snap->sendChain)
+                                                     if (p == c.get())
+                                                         return false;
+                                             }
+                                             return true;
+                                         }),
+                         retiredChains.end());
+
     // Samples: free those no snapshot, pad, voice or disk read still needs.
     std::set<const SampleData*> used;
     for (auto& s : snapshots)
+    {
         for (auto* p : s->samples)
             if (p != nullptr)
                 used.insert (p);
+        for (auto& ls : s->layers)
+            for (auto* p : ls)
+                if (p != nullptr)
+                    used.insert (p);
+    }
     for (auto& s : slots)
     {
         if (s.sample != nullptr)
             used.insert (s.sample);
         if (s.rendered != nullptr)
             used.insert (s.rendered);
+        for (auto* l : s.layerSample)
+            if (l != nullptr)
+                used.insert (l);
     }
 
     for (auto it = registry.begin(); it != registry.end();)
@@ -472,6 +774,17 @@ juce::ValueTree KitModel::toTree() const
         if (s.whole)
             pad.setProperty ("whole", true, nullptr);
         writePad (pad, s.settings);
+        writeFxSlots (pad, fx[(size_t) i].slots);
+        pad.setProperty ("sendA", fx[(size_t) i].send[0], nullptr);
+        pad.setProperty ("sendB", fx[(size_t) i].send[1], nullptr);
+        for (int l = 1; l < maxLayers; ++l)
+            if (s.layerPath[(size_t) l - 1].isNotEmpty())
+            {
+                juce::ValueTree layer ("Layer");
+                layer.setProperty ("i", l, nullptr);
+                layer.setProperty ("path", s.layerPath[(size_t) l - 1], nullptr);
+                pad.appendChild (layer, nullptr);
+            }
         kit.appendChild (pad, nullptr);
     }
 
@@ -484,6 +797,7 @@ juce::ValueTree KitModel::toTree() const
     k.setProperty ("scale", keys.scale, nullptr);
     k.setProperty ("key", keys.scaleKey, nullptr);
     k.setProperty ("bend", keys.bendRange, nullptr);
+    k.setProperty ("multi", keys.multi, nullptr);
     kit.appendChild (k, nullptr);
 
     juce::ValueTree sg ("Song");
@@ -491,6 +805,14 @@ juce::ValueTree KitModel::toTree() const
     sg.setProperty ("key", song.key, nullptr);
     sg.setProperty ("minor", song.minor, nullptr);
     kit.appendChild (sg, nullptr);
+
+    for (int i = 0; i < numSends; ++i)
+    {
+        juce::ValueTree send ("Send");
+        send.setProperty ("i", i, nullptr);
+        writeFxSlots (send, sendFx[(size_t) i]);
+        kit.appendChild (send, nullptr);
+    }
     return kit;
 }
 
@@ -498,6 +820,7 @@ void KitModel::fromTree (const juce::ValueTree& kit)
 {
     for (int i = 0; i < numPads; ++i)
         slots[(size_t) i] = Slot {};
+    fx.fill (PadFxSettings {});
 
     for (const auto& pad : kit)
     {
@@ -510,6 +833,17 @@ void KitModel::fromTree (const juce::ValueTree& kit)
         const int tag = (int) pad.getProperty ("tag", 0);
         assign (i, juce::File (path), (Tag) juce::jlimit (0, numTags - 1, tag), false, (bool) pad.getProperty ("whole", false));
         slots[(size_t) i].settings = readPad (pad);
+        readFxSlots (pad, fx[(size_t) i].slots);
+        fx[(size_t) i].send[0] = juce::jlimit (0.0f, 1.0f, (float) pad.getProperty ("sendA", 0.0f));
+        fx[(size_t) i].send[1] = juce::jlimit (0.0f, 1.0f, (float) pad.getProperty ("sendB", 0.0f));
+        for (const auto& layer : pad)
+            if (layer.hasType ("Layer"))
+            {
+                const int l = (int) layer.getProperty ("i", 0);
+                const auto lp = layer.getProperty ("path").toString();
+                if (l >= 1 && l < maxLayers && juce::File::isAbsolutePath (lp))
+                    assignLayer (i, l, juce::File (lp));
+            }
     }
 
     const auto k = kit.getChildWithName ("Keys");
@@ -522,6 +856,19 @@ void KitModel::fromTree (const juce::ValueTree& kit)
     keys.scale = juce::jlimit (0, numScales - 1, (int) k.getProperty ("scale", d.scale));
     keys.scaleKey = juce::jlimit (0, 11, (int) k.getProperty ("key", d.scaleKey));
     keys.bendRange = juce::jlimit (0, 24, (int) k.getProperty ("bend", d.bendRange));
+    keys.multi = (bool) k.getProperty ("multi", d.multi);
+
+    for (const auto& send : kit)
+        if (send.hasType ("Send"))
+        {
+            const int i = (int) send.getProperty ("i", -1);
+            if (juce::isPositiveAndBelow (i, numSends) && send.getNumChildren() > 0)
+            {
+                std::array<FxSlotSettings, fxSlotsPerPad> slotsIn {};
+                readFxSlots (send, slotsIn);
+                sendFx[(size_t) i] = slotsIn;
+            }
+        }
 
     const auto sg = kit.getChildWithName ("Song");
     SongSettings sd;

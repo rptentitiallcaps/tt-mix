@@ -644,22 +644,31 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     shuffleButton.onClick = [this] { shufflePad (selectedPad); };
     lidButton.setButtonText (juce::String::fromUTF8 ("M\xe1\xbb\x9e N\xe1\xba\xaeP"));
     lidButton.onClick = [this] {
-        lidOpen = stretchOpen ? lidOpen : ! lidOpen;
-        stretchOpen = false;
-        lidButton.setToggleState (lidOpen, juce::dontSendNotification);
-        layoutPanel();
+        lidOpen = devicePage == 0 ? ! lidOpen : lidOpen;
+        setDevicePage (0);
     };
-    stretchButton.setButtonText (juce::String::fromUTF8 ("CO GI\xc3\x83N"));
-    stretchButton.setTooltip (juce::String::fromUTF8 ("Theo tempo v\xc3\xa0 t\xc3\xb4ng b\xc3\xa0i"));
-    stretchButton.onClick = [this] {
-        stretchOpen = ! stretchOpen;
-        layoutPanel();
-        refreshPanel();
-    };
+    {
+        const juce::String names[] = { juce::String::fromUTF8 ("N\xc3\x9aM"), juce::String::fromUTF8 ("CO GI\xc3\x83N"), "FX",
+                                       juce::String::fromUTF8 ("\xc4\x90I\xe1\xbb\x80U CH\xe1\xba\xbe"), juce::String::fromUTF8 ("L\xe1\xbb\x9aP") };
+        const juce::String tips[] = { {}, juce::String::fromUTF8 ("Theo tempo v\xc3\xa0 t\xc3\xb4ng b\xc3\xa0i"),
+                                      juce::String::fromUTF8 ("4 module v\xc3\xa0 2 bus g\xe1\xbb\xadi"),
+                                      juce::String::fromUTF8 ("LFO, \xc4\x91\xc6\xb0\xe1\xbb\x9dng bao ph\xe1\xbb\xa5, macro"),
+                                      juce::String::fromUTF8 ("Nhi\xe1\xbb\x81u sample theo l\xe1\xbb\xb1" "c nh\xe1\xba\xa5n, lu\xc3\xa2n phi\xc3\xaan") };
+        for (int i = 0; i < 5; ++i)
+        {
+            auto* b = pageButtons.add (new juce::TextButton (names[i]));
+            b->setTooltip (tips[i]);
+            b->onClick = [this, i] { setDevicePage (i); };
+            addAndMakeVisible (b);
+        }
+    }
     addAndMakeVisible (shuffleButton);
     addAndMakeVisible (lidButton);
-    addAndMakeVisible (stretchButton);
     addChildComponent (stretchView);
+    addChildComponent (fxView);
+    addChildComponent (modView);
+    addChildComponent (layerView);
+    addAndMakeVisible (macroStrip);
     addAndMakeVisible (songBar);
 
     auto addKnob = [this] (juce::OwnedArray<PadKnob>& to, PadKnob* k) {
@@ -768,7 +777,7 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
         addAndMakeVisible (pads.add (new PadButton (*this)));
 
     outKnob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-    outKnob.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 18);
+    outKnob.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 66, 18);
     outKnob.setTextValueSuffix (" dB");
     outKnob.setLookAndFeel (&knobLook);
     addAndMakeVisible (outKnob);
@@ -1027,6 +1036,12 @@ void SamplerEditor::refreshPanel()
     monoToggle.setColour (juce::ToggleButton::textColourId, style.ink);
     stretchView.setInk (style.ink);
     stretchView.refresh();
+    fxView.setInk (style.ink);
+    fxView.refresh();
+    modView.setInk (style.ink);
+    modView.refresh();
+    layerView.setInk (style.ink);
+    layerView.refresh();
     songBar.refresh();
     repaint (panelArea());
 }
@@ -1109,7 +1124,7 @@ void SamplerEditor::paint (juce::Graphics& g)
     const String name = proc.kit.getName (selectedPad);
     g.drawText ("PAD " + String::charToString ((juce::juce_wchar) ('A' + selectedPad / padsPerBank))
                     + String (selectedPad % padsPerBank + 1) + (name.isNotEmpty() ? juce::String::fromUTF8 ("  \xc2\xb7  ") + name : String()),
-                panel.reduced (24.0f, 12.0f).removeFromTop (22.0f).withTrimmedRight (330.0f), juce::Justification::centredLeft);
+                panel.reduced (24.0f, 12.0f).removeFromTop (22.0f).withTrimmedRight (230.0f), juce::Justification::centredLeft);
     }
 
     // Pads column.
@@ -1131,15 +1146,27 @@ void SamplerEditor::paint (juce::Graphics& g)
     g.fillRoundedRectangle (meter.withTop (meter.getBottom() - h), 3.0f);
 }
 
+void SamplerEditor::setDevicePage (int p)
+{
+    devicePage = juce::jlimit (0, 4, p);
+    layoutPanel();
+    refreshPanel();
+}
+
 void SamplerEditor::layoutPanel()
 {
     const auto panel = panelArea();
     const bool padTab = tab == 0;
-    for (juce::Component* c : { (juce::Component*) &wave, (juce::Component*) &shuffleButton, (juce::Component*) &lidButton,
-                                (juce::Component*) &stretchButton })
+    for (juce::Component* c : { (juce::Component*) &wave, (juce::Component*) &shuffleButton })
         c->setVisible (padTab);
-    stretchView.setVisible (padTab && stretchOpen);
-    if (! padTab || stretchOpen)
+    lidButton.setVisible (padTab && devicePage == 0);
+    for (auto* b : pageButtons)
+        b->setVisible (padTab);
+    stretchView.setVisible (padTab && devicePage == 1);
+    fxView.setVisible (padTab && devicePage == 2);
+    modView.setVisible (padTab && devicePage == 3);
+    layerView.setVisible (padTab && devicePage == 4);
+    if (! padTab || devicePage != 0)
     {
         for (auto* k : closedKnobs)
             k->setVisible (false);
@@ -1152,16 +1179,24 @@ void SamplerEditor::layoutPanel()
     }
     if (! padTab)
         return;
-    stretchButton.setBounds (panel.getRight() - 24 - 302, panel.getY() + 12, 100, 26);
-    shuffleButton.setBounds (panel.getRight() - 24 - 196, panel.getY() + 12, 90, 26);
+    shuffleButton.setBounds (panel.getRight() - 24 - (devicePage == 0 ? 196 : 90), panel.getY() + 12, 90, 26);
     lidButton.setBounds (panel.getRight() - 24 - 100, panel.getY() + 12, 100, 26);
-    lidButton.setToggleState (lidOpen && ! stretchOpen, juce::dontSendNotification);
-    stretchButton.setToggleState (stretchOpen, juce::dontSendNotification);
-
-    auto body = panel.reduced (24, 0).withTrimmedTop (52).withTrimmedBottom (16);
-    if (stretchOpen)
+    lidButton.setToggleState (lidOpen, juce::dontSendNotification);
     {
-        stretchView.setBounds (body);
+        auto row = juce::Rectangle<int> (panel.getX() + 24, panel.getY() + 44, panel.getWidth() - 48, 24);
+        const int bw = juce::jmin (104, row.getWidth() / pageButtons.size());
+        for (int i = 0; i < pageButtons.size(); ++i)
+        {
+            pageButtons[i]->setBounds (row.removeFromLeft (bw).reduced (2, 0));
+            pageButtons[i]->setToggleState (i == devicePage, juce::dontSendNotification);
+        }
+    }
+
+    auto body = panel.reduced (24, 0).withTrimmedTop (80).withTrimmedBottom (14);
+    if (devicePage != 0)
+    {
+        juce::Component* views[] = { nullptr, &stretchView, &fxView, &modView, &layerView };
+        views[devicePage]->setBounds (body);
         return;
     }
     for (auto* k : closedKnobs)
@@ -1260,8 +1295,10 @@ void SamplerEditor::resized()
         pads[i]->setBounds (gx + col * cell, gy + row * cell, cell, cell);
     }
     const int below = gy + 4 * cell + 10;
-    outKnobLabel.setBounds (px + 100, below, 120, 18);
-    outKnob.setBounds (px + 100, below + 18, 120, juce::jmin (130, getHeight() - below - 30));
+    const int knobH = juce::jmin (110, getHeight() - below - 30);
+    macroStrip.setBounds (px + 10, below, 248, knobH + 18);
+    outKnobLabel.setBounds (px + 254, below, 70, 18);
+    outKnob.setBounds (px + 254, below + 18, 70, knobH);
 
     if (cookOverlay.isVisible())
         cookOverlay.setBounds (getLocalBounds());

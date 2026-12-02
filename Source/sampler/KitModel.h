@@ -40,6 +40,20 @@ public:
     void clearPad (int slot);
     void clearAll();
 
+    // Extra layers (1..maxLayers-1) of a pad: more samples picked by velocity / round robin.
+    void assignLayer (int slot, int layer, const juce::File&);
+    void clearLayer (int slot, int layer);
+    juce::String getLayerPath (int slot, int layer) const;
+    const SampleData* getLayerSample (int slot, int layer) const;
+
+    // FX of a pad, and the 2 send buses (A reverb, B delay).
+    const PadFxSettings& getFx (int pad) const { return fx[(size_t) pad]; }
+    void setFx (int pad, const PadFxSettings&);
+    const std::array<FxSlotSettings, fxSlotsPerPad>& getSendFx (int k) const { return sendFx[(size_t) k]; }
+    void setSendFx (int k, const std::array<FxSlotSettings, fxSlotsPerPad>&);
+    // Sample rate of the engine (any thread; the chains are rebuilt on the message thread).
+    void setPlayback (double sampleRate) { playbackRate.store (sampleRate); }
+
     const KeysSettings& getKeys() const { return keys; }
     void setKeys (const KeysSettings&);
 
@@ -86,6 +100,9 @@ private:
         Tag tag = Tag::Other;
         SampleData* sample = nullptr;
         bool loading = false, missing = false, whole = false;
+        std::array<juce::String, maxLayers - 1> layerPath;
+        std::array<SampleData*, maxLayers - 1> layerSample {};
+        std::array<bool, maxLayers - 1> layerLoading {};
         SampleData* rendered = nullptr;   // co gian render playing now (null: the sample itself)
         juce::String renderKey, wantKey;  // render playing / render wanted (waits ~150 ms of no change)
         double wantSince = 0.0;
@@ -100,6 +117,8 @@ private:
     juce::String renderKeyFor (int slot, StretchJob&) const; // empty: no render needed
     void updateRenders();
     void startRender (const juce::String& key, const juce::String& path, const StretchJob&);
+    void syncChains();          // chains match the FX settings and the sample rate (message thread)
+    void buildZones (KitSnapshot&) const;
 
     static juce::String keyFor (const juce::String& path, bool whole) { return whole ? "whole|" + path : path; }
 
@@ -118,6 +137,13 @@ private:
     std::array<Slot, numSlots> slots {};
     KeysSettings keys;
     SongSettings song;
+    std::array<PadFxSettings, numPads> fx {};
+    std::array<std::array<FxSlotSettings, fxSlotsPerPad>, numSends> sendFx {};
+    std::array<std::unique_ptr<FxChain>, numPads> chains;
+    std::array<std::unique_ptr<FxChain>, numSends> sendChains;
+    std::vector<std::unique_ptr<FxChain>> retiredChains;   // freed once no snapshot uses them
+    std::atomic<double> playbackRate { 44100.0 };
+    double chainRate = 0.0;
     std::map<juce::String, std::unique_ptr<SampleData>> registry; // loaded files by key (path, or whole|path)
     std::vector<juce::String> pendingLoads;
     std::vector<std::unique_ptr<KitSnapshot>> snapshots;           // oldest first

@@ -16,6 +16,7 @@ namespace ttmix::sampler
 namespace ids
 {
     inline constexpr const char* outGain = "out_gain";
+    inline constexpr const char* macro[4] = { "macro1", "macro2", "macro3", "macro4" };
 }
 
 class SamplerProcessor : public juce::AudioProcessor
@@ -56,6 +57,12 @@ public:
 
     // A pad hit from the UI (always the pad, also in keys mode). Message thread.
     void triggerPad (int pad, bool down);
+    // MIDI learn for the macros: the next CC moved is bound to macro i (-1 cancels).
+    void learnMacro (int i) { learning.store (i); }
+    int getLearning() const noexcept { return learning.load(); }
+    int getMacroCC (int i) const noexcept { return macroCC[(size_t) i].load(); }
+    void clearMacroCC (int i) { macroCC[(size_t) i].store (-1); }
+
     // Host tempo seen by the last block (0 = none).
     double getHostBpm() const noexcept { return hostBpm.load(); }
 
@@ -81,11 +88,29 @@ private:
         SamplerEngine& engine;
     };
 
+    // Moves the macro parameters to the values set by learned CCs (message thread).
+    class CcTimer : public juce::Timer
+    {
+    public:
+        explicit CcTimer (SamplerProcessor& p) : owner (p) {}
+        void timerCallback() override { owner.applyCcValues(); }
+
+    private:
+        SamplerProcessor& owner;
+    };
+    void applyCcValues();
+
     static BusesProperties makeBuses();
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
     DiskThread disk { engine };
     std::atomic<float>* outGainDb = nullptr;
+    std::array<std::atomic<float>*, numMacros> macroValue {};
+    std::array<std::atomic<int>, numMacros> macroCC { -1, -1, -1, -1 };
+    std::array<std::atomic<float>, numMacros> ccPending { -1.0f, -1.0f, -1.0f, -1.0f }; // -1 = none
+    std::atomic<int> learning { -1 };
+    float aftertouchPoly = 0.0f, aftertouchChannel = 0.0f;
+    CcTimer ccTimer { *this };
     std::atomic<int> previewRequest { 0 }; // 1 = start, 2 = stop
     juce::AbstractFifo padFifo { 128 };     // UI pad hits: pad * 2 + (down ? 1 : 0)
     std::array<int, 128> padEvents {};
