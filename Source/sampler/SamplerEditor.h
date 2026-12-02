@@ -6,6 +6,7 @@
 // Text on screen: names and values only, no instructions.
 
 #include "Recipes.h"
+#include "SamplerPages.h"
 #include "SamplerProcessor.h"
 #include "ui/DeviceStyle.h"
 
@@ -138,6 +139,9 @@ public:
     std::vector<PackLibrary::Entry> entriesFor (Tag, const std::vector<bool>* folderMask) const;
     const std::vector<PackLibrary::Entry>& allEntries() const { return entries; }
     int getBank() const noexcept { return bank; }
+    void setBank (int);
+    int getTab() const noexcept { return tab; }
+    void setTab (int);
 
 private:
     // ListBoxModel (sample list)
@@ -151,7 +155,6 @@ private:
     void refilter();
     void refreshPanel();
     void layoutPanel();
-    void setBank (int);
     void saveKit();
     void loadKit();
     juce::Rectangle<int> panelArea() const;
@@ -160,7 +163,7 @@ private:
     ui::DefaultLookAndFeelScope lookAndFeelScope { lookAndFeel };
     ui::DeviceLookAndFeel knobLook;
 
-    int selectedPad = 0, bank = 0, lastKitChange = -1, lastLibraryVersion = -1;
+    int selectedPad = 0, bank = 0, lastKitChange = -1, lastLibraryVersion = -1, tab = 0;
     int tagFilter = -1; // -1 all, numTags = loops
     bool lidOpen = false;
 
@@ -192,6 +195,8 @@ private:
     juce::Label outKnobLabel;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> outAttachment;
 
+    ChopView chopView { *this };
+    KeysView keysView { *this };
     CookOverlay cookOverlay { *this };
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Random random;

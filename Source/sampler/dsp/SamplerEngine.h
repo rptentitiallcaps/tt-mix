@@ -34,6 +34,12 @@ public:
     void noteOff (int slot) noexcept;
     void allNotesOff() noexcept;                        // releases everything quickly
 
+    // Keys mode (snapshot->keys): the source pad played across the keyboard. Notes are moved
+    // into the scale here; note-off finds the same note even if the scale changed meanwhile.
+    void keyOn (int note, float velocity) noexcept;
+    void keyOff (int note) noexcept;
+    void setPitchBend (float amount) noexcept { bend = amount < -1.0f ? -1.0f : (amount > 1.0f ? 1.0f : amount); } // -1..1
+
     // Adds into outs[2 * o] (left) and outs[2 * o + 1] (right) for o < numPairs.
     // A pad routed to an output that is missing plays on output 0.
     void render (float* const* outs, int numPairs, int numSamples) noexcept;
@@ -64,6 +70,10 @@ private:
         uint32_t age = 0;
         int pendingSlot = -1;               // note waiting for this voice to finish its fade
         float pendingVelocity = 0.0f;
+        int pendingKey = -1;
+        float pendingFrom = 0.0f, pendingTo = 0.0f;
+        int keyNote = -1;                   // keys mode: the (scaled) note this voice plays
+        float semis = 0.0f, targetSemis = 0.0f, glideStep = 0.0f; // keys pitch above the root
         bool released = false;
         bool gainSet = false;               // gains jump to target on the first block (keeps the attack)
     };
@@ -80,7 +90,10 @@ private:
     static constexpr int stateShift = 40;
     static constexpr uint64_t filledMask = (uint64_t (1) << stateShift) - 1;
 
-    void startVoice (int index, int slot, float velocity) noexcept;
+    void startVoice (int index, int slot, float velocity, int keyNote = -1, float fromSemis = 0.0f, float toSemis = 0.0f) noexcept;
+    void startNote (int slot, float velocity, int keyNote, float fromSemis, float toSemis) noexcept;
+    int monoKeyVoice() const noexcept;
+    void glideTo (Voice&, float semis) const noexcept;
     void stopVoice (Voice&, int index) noexcept;
     void killVoice (Voice&) noexcept;
     int findVoice() noexcept;
@@ -96,6 +109,10 @@ private:
     std::atomic<int> underrunCount { 0 };
     std::vector<float> diskScratch[2];
     uint32_t ageCounter = 0;
+    float bend = 0.0f, bendSmoothed = 0.0f;
+    std::array<int8_t, 128> keyMap {};       // incoming note -> note played (-1 = not held)
+    std::array<int8_t, 32> heldKeys {};      // played notes held, oldest first (mono/slide)
+    int numHeld = 0;
     float killStep = 0.01f;
     float gainCoef = 0.01f;
 };

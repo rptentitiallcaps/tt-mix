@@ -35,9 +35,13 @@ public:
     bool isMissing (int slot) const { return slots[(size_t) slot].missing; }
 
     // Puts a file on a pad. With applyTagSettings the pad gets the settings for its kind of sound.
-    void assign (int slot, const juce::File&, Tag tag, bool applyTagSettings);
+    // whole: load the entire file to memory (chop slices).
+    void assign (int slot, const juce::File&, Tag tag, bool applyTagSettings, bool whole = false);
     void clearPad (int slot);
     void clearAll();
+
+    const KeysSettings& getKeys() const { return keys; }
+    void setKeys (const KeysSettings&);
 
     juce::ValueTree toTree() const;
     void fromTree (const juce::ValueTree&);
@@ -65,8 +69,11 @@ private:
         juce::String path;
         Tag tag = Tag::Other;
         SampleData* sample = nullptr;
-        bool loading = false, missing = false;
+        bool loading = false, missing = false, whole = false;
+        juce::String key() const { return keyFor (path, whole); }
     };
+
+    static juce::String keyFor (const juce::String& path, bool whole) { return whole ? "whole|" + path : path; }
 
     struct Done
     {
@@ -74,14 +81,15 @@ private:
         std::unique_ptr<SampleData> sample;
     };
 
-    void startLoad (const juce::String& path);
+    void startLoad (const juce::String& key);
     void publish();
     void collectGarbage();
     void timerCallback() override;
 
     SamplerEngine& engine;
     std::array<Slot, numSlots> slots {};
-    std::map<juce::String, std::unique_ptr<SampleData>> registry; // loaded files by path
+    KeysSettings keys;
+    std::map<juce::String, std::unique_ptr<SampleData>> registry; // loaded files by key (path, or whole|path)
     std::vector<juce::String> pendingLoads;
     std::vector<std::unique_ptr<KitSnapshot>> snapshots;           // oldest first
     std::atomic<KitSnapshot*> latest { nullptr };

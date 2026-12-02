@@ -1,4 +1,5 @@
 #include "SamplerEngine.h"
+#include "Scales.h"
 
 #include <algorithm>
 #include <cmath>
@@ -59,6 +60,9 @@ void SamplerEngine::reset() noexcept
     for (auto& l : levels)
         l.store (0.0f);
     voicesActive.store (0);
+    keyMap.fill (-1);
+    numHeld = 0;
+    bend = bendSmoothed = 0.0f;
 }
 
 int SamplerEngine::findVoice() noexcept
@@ -94,10 +98,15 @@ void SamplerEngine::noteOn (int slot, float velocity) noexcept
             killVoice (v);
     }
 
+    startNote (slot, velocity, -1, 0.0f, 0.0f);
+}
+
+void SamplerEngine::startNote (int slot, float velocity, int keyNote, float fromSemis, float toSemis) noexcept
+{
     const int free = findVoice();
     if (free >= 0)
     {
-        startVoice (free, slot, velocity);
+        startVoice (free, slot, velocity, keyNote, fromSemis, toSemis);
         return;
     }
 
@@ -126,11 +135,15 @@ void SamplerEngine::noteOn (int slot, float velocity) noexcept
     }
     auto& v = voices[(size_t) victim];
     killVoice (v);
+    v.keyNote = -1;
     v.pendingSlot = slot;
     v.pendingVelocity = velocity;
+    v.pendingKey = keyNote;
+    v.pendingFrom = fromSemis;
+    v.pendingTo = toSemis;
 }
 
-void SamplerEngine::startVoice (int index, int slot, float velocity) noexcept
+void SamplerEngine::startVoice (int index, int slot, float velocity, int keyNote, float fromSemis, float toSemis) noexcept
 {
     auto& v = voices[(size_t) index];
     auto* sample = snapshot->samples[(size_t) slot];
@@ -152,6 +165,9 @@ void SamplerEngine::startVoice (int index, int slot, float velocity) noexcept
     v.stage = Stage::Attack;
     v.cutoff = pad.cutoffHz;
     v.age = ++ageCounter;
+    v.keyNote = keyNote;
+    v.semis = fromSemis;
+    glideTo (v, toSemis);
 
     sample->voiceRefs.fetch_add (1);
 
@@ -187,7 +203,7 @@ void SamplerEngine::noteOff (int slot) noexcept
     if (snapshot->pads[(size_t) slot].oneShot)
         return;
     for (auto& v : voices)
-        if (v.slot == slot && v.stage != Stage::Off && v.stage != Stage::Kill && ! v.released)
+        if (v.slot == slot && v.keyNote < 0 && v.stage != Stage::Off && v.stage != Stage::Kill && ! v.released)
         {
             v.released = true;
             v.stage = Stage::Release;
@@ -201,6 +217,145 @@ void SamplerEngine::allNotesOff() noexcept
         v.pendingSlot = -1;
         killVoice (v);
     }
+    keyMap.fill (-1);
+    numHeld = 0;
+}
+
+void SamplerEngine::glideTo (Voice& v, float target) const noexcept
+{
+    v.targetSemis = target;
+    const float ms = snapshot != nullptr ? snapshot->keys.glideMs : 0.0f;
+    const double frames = (double) ms * 0.001 * sampleRate;
+    if (frames < 1.0 || v.keyNote < 0)
+    {
+        v.semis = target;
+        v.glideStep = 0.0f;
+        return;
+    }
+    v.glideStep = (float) (std::abs (target - v.semis) / frames);
+}
+
+int SamplerEngine::monoKeyVoice() const noexcept
+{
+    int best = -1;
+    uint32_t newest = 0;
+    for (int i = 0; i < maxVoices; ++i)
+    {
+        const auto& v = voices[(size_t) i];
+        if (v.keyNote >= 0 && v.stage != Stage::Off && v.stage != Stage::Kill && ! v.released && v.age >= newest)
+        {
+            newest = v.age;
+            best = i;
+        }
+    }
+    return best;
+}
+
+void SamplerEngine::keyOn (int note, float velocity) noexcept
+{
+    if (snapshot == nullptr || note < 0 || note > 127)
+        return;
+    const auto& k = snapshot->keys;
+    const int slot = k.sourcePad;
+    if (slot < 0 || slot >= numPads || snapshot->samples[(size_t) slot] == nullptr)
+        return;
+
+    const int played = quantizeToScale (note, k.scale, k.scaleKey);
+    keyMap[(size_t) note] = (int8_t) played;
+    const float semis = (float) (played - k.rootNote);
+
+    if (k.mode == 0)
+    {
+        // Poly: the same note again cuts the previous one (3 ms fade).
+        for (auto& v : voices)
+            if (v.keyNote == played && v.stage != Stage::Off)
+                killVoice (v);
+        startNote (slot, velocity, played, semis, semis);
+        return;
+    }
+
+    // Mono and slide keep a stack of held notes; releasing one goes back to the previous.
+    int w = 0;
+    for (int i = 0; i < numHeld; ++i)
+        if (heldKeys[(size_t) i] != played)
+            heldKeys[(size_t) w++] = heldKeys[(size_t) i];
+    numHeld = w;
+    if (numHeld == (int) heldKeys.size())
+    {
+        std::copy (heldKeys.begin() + 1, heldKeys.end(), heldKeys.begin());
+        --numHeld;
+    }
+    heldKeys[(size_t) numHeld++] = (int8_t) played;
+
+    const int mv = monoKeyVoice();
+    if (mv < 0)
+    {
+        startNote (slot, velocity, played, semis, semis);
+        return;
+    }
+
+    auto& v = voices[(size_t) mv];
+    if (k.mode == 2)
+    {
+        // Slide: same voice, same envelope, the pitch glides (808 slides).
+        v.keyNote = played;
+        glideTo (v, semis);
+        return;
+    }
+
+    // Mono: new attack, starting from the pitch that was sounding.
+    const float from = v.semis;
+    killVoice (v);
+    v.keyNote = -1;
+    for (auto& other : voices)
+        if (other.keyNote >= 0 && other.stage != Stage::Off)
+            killVoice (other);
+    startNote (slot, velocity, played, from, semis);
+}
+
+void SamplerEngine::keyOff (int note) noexcept
+{
+    if (snapshot == nullptr || note < 0 || note > 127)
+        return;
+    const int played = keyMap[(size_t) note];
+    keyMap[(size_t) note] = -1;
+    if (played < 0)
+        return;
+
+    auto release = [] (Voice& v) {
+        if (v.stage != Stage::Off && v.stage != Stage::Kill && ! v.released)
+        {
+            v.released = true;
+            v.stage = Stage::Release;
+        }
+    };
+
+    const auto& k = snapshot->keys;
+    if (k.mode == 0)
+    {
+        for (auto& v : voices)
+            if (v.keyNote == played)
+                release (v);
+        return;
+    }
+
+    int w = 0;
+    for (int i = 0; i < numHeld; ++i)
+        if (heldKeys[(size_t) i] != played)
+            heldKeys[(size_t) w++] = heldKeys[(size_t) i];
+    numHeld = w;
+
+    const int mv = monoKeyVoice();
+    if (mv < 0 || voices[(size_t) mv].keyNote != played)
+        return;
+    auto& v = voices[(size_t) mv];
+    if (numHeld > 0)
+    {
+        v.keyNote = heldKeys[(size_t) numHeld - 1];
+        glideTo (v, (float) (v.keyNote - k.rootNote));
+    }
+    else
+        release (v);
 }
 
 float SamplerEngine::frameAt (const Voice& v, int index, int64_t frame, int ch, int64_t filled) const noexcept
@@ -220,6 +375,9 @@ void SamplerEngine::render (float* const* outs, int numPairs, int numSamples) no
 {
     std::array<float, numSlots> peak {};
     int active = 0;
+    bendSmoothed += 0.5f * (bend - bendSmoothed);
+    if (std::abs (bend - bendSmoothed) < 1.0e-4f)
+        bendSmoothed = bend;
 
     for (int vi = 0; vi < maxVoices; ++vi)
     {
@@ -252,7 +410,11 @@ void SamplerEngine::render (float* const* outs, int numPairs, int numSamples) no
             v.gainR = targetR;
             v.gainSet = true;
         }
-        v.inc = std::pow (2.0, (pad.tune + pad.fine * 0.01) / 12.0) * s->sampleRate / sampleRate;
+        const double ratio = s->sampleRate / sampleRate;
+        const double padSemis = pad.tune + pad.fine * 0.01;
+        const float bendSemis = v.keyNote >= 0 ? bendSmoothed * (float) snapshot->keys.bendRange : 0.0f;
+        auto pitchInc = [&] { return std::pow (2.0, (padSemis + (v.keyNote >= 0 ? v.semis + bendSemis : 0.0f)) / 12.0) * ratio; };
+        v.inc = pitchInc();
 
         const float attackStep = (float) (1.0 / std::max (1.0, pad.attackMs * 0.001 * sampleRate));
         const float decayCoef = coefFor (sampleRate, std::max (5.0f, pad.decayMs));
@@ -298,11 +460,11 @@ void SamplerEngine::render (float* const* outs, int numPairs, int numSamples) no
                                                        || (v.stage == Stage::Sustain && sustain <= silence));
             if (finished || v.pos >= (double) v.endFrame)
             {
-                const int pendingSlot = v.pendingSlot;
-                const float pendingVelocity = v.pendingVelocity;
+                const int pendingSlot = v.pendingSlot, pendingKey = v.pendingKey;
+                const float pendingVelocity = v.pendingVelocity, from = v.pendingFrom, to = v.pendingTo;
                 stopVoice (v, vi);
                 if (pendingSlot >= 0)
-                    startVoice (vi, pendingSlot, pendingVelocity); // sounds from the next block
+                    startVoice (vi, pendingSlot, pendingVelocity, pendingKey, from, to); // sounds from the next block
                 break;
             }
 
@@ -343,6 +505,19 @@ void SamplerEngine::render (float* const* outs, int numPairs, int numSamples) no
             voicePeak = std::max (voicePeak, e * base);
 
             v.pos += v.inc;
+
+            // Glide (keys): constant-time move to the target pitch.
+            if (v.glideStep > 0.0f)
+            {
+                if (std::abs (v.targetSemis - v.semis) <= v.glideStep)
+                {
+                    v.semis = v.targetSemis;
+                    v.glideStep = 0.0f;
+                }
+                else
+                    v.semis += v.targetSemis > v.semis ? v.glideStep : -v.glideStep;
+                v.inc = pitchInc();
+            }
         }
 
         if (v.stage != Stage::Off)

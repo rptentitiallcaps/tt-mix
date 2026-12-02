@@ -39,7 +39,7 @@ bool isAudioFile (const juce::File& f)
     return f.hasFileExtension ("wav;aif;aiff;flac;mp3;ogg");
 }
 
-std::unique_ptr<SampleData> loadSample (const juce::File& file, juce::String& error)
+std::unique_ptr<SampleData> loadSample (const juce::File& file, juce::String& error, bool whole)
 {
     std::unique_ptr<juce::AudioFormatReader> reader (formats().createReaderFor (file));
     if (reader == nullptr)
@@ -57,7 +57,7 @@ std::unique_ptr<SampleData> loadSample (const juce::File& file, juce::String& er
     s->numChannels = (int) juce::jmin (2u, reader->numChannels);
     s->length = reader->lengthInSamples;
     s->sampleRate = reader->sampleRate;
-    s->preloadLength = juce::jmin (s->length, preloadFrames);
+    s->preloadLength = juce::jmin (s->length, whole ? wholeLimitFrames : preloadFrames);
     s->path = file.getFullPathName().toStdString();
 
     for (int c = 0; c < s->numChannels; ++c)

@@ -582,7 +582,8 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     {
         auto* b = tabs.add (new juce::TextButton (String::fromUTF8 (tabNames[i])));
         b->setToggleState (i == 0, juce::dontSendNotification);
-        b->setEnabled (i == 0); // later phases
+        b->setEnabled (i <= 2); // library tab: a later phase
+        b->onClick = [this, i] { setTab (i); };
         addAndMakeVisible (b);
     }
 
@@ -749,6 +750,8 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     outKnobLabel.setJustificationType (juce::Justification::centred);
     addAndMakeVisible (outKnobLabel);
 
+    addChildComponent (chopView);
+    addChildComponent (keysView);
     addChildComponent (cookOverlay);
 
     setBank (0);
@@ -792,9 +795,24 @@ std::vector<PackLibrary::Entry> SamplerEditor::entriesFor (Tag tag, const std::v
     return out;
 }
 
+void SamplerEditor::setTab (int t)
+{
+    tab = juce::jlimit (0, 2, t);
+    for (int i = 0; i < tabs.size(); ++i)
+        tabs[i]->setToggleState (i == tab, juce::dontSendNotification);
+    chopView.setVisible (tab == 2);
+    keysView.setVisible (tab == 1);
+    if (tab == 1)
+        keysView.refresh();
+    layoutPanel();
+    repaint();
+}
+
 void SamplerEditor::selectPad (int pad)
 {
     selectedPad = juce::jlimit (0, numPads - 1, pad);
+    if (tab == 1)
+        keysView.usePad (selectedPad);
     for (auto* b : pads)
         b->repaint();
     refreshPanel();
@@ -803,11 +821,7 @@ void SamplerEditor::selectPad (int pad)
 
 void SamplerEditor::playPad (int pad, bool down)
 {
-    const int note = defaultNoteForPad (pad);
-    if (down)
-        proc.keyboard.noteOn (1, note, 0.85f);
-    else
-        proc.keyboard.noteOff (1, note, 0.0f);
+    proc.triggerPad (pad, down);
 }
 
 void SamplerEditor::assignFiles (int firstPad, const juce::StringArray& paths)
@@ -946,7 +960,11 @@ void SamplerEditor::listBoxItemClicked (int row, const juce::MouseEvent&)
 
 void SamplerEditor::listBoxItemDoubleClicked (int row, const juce::MouseEvent&)
 {
-    if (juce::isPositiveAndBelow (row, (int) filtered.size()))
+    if (! juce::isPositiveAndBelow (row, (int) filtered.size()))
+        return;
+    if (tab == 2)
+        chopView.load (filtered[(size_t) row].file);
+    else
         assignFiles (selectedPad, { filtered[(size_t) row].file.getFullPathName() });
 }
 
@@ -999,6 +1017,8 @@ void SamplerEditor::timerCallback()
     {
         lastKitChange = proc.kit.getChangeCount();
         refreshPanel();
+        if (tab == 1)
+            keysView.refresh();
         wave.repaint();
         for (auto* b : pads)
             b->repaint();
@@ -1043,8 +1063,10 @@ void SamplerEditor::paint (juce::Graphics& g)
     g.drawText (juce::String::fromUTF8 ("// TH\xc6\xaf VI\xe1\xbb\x86N"), 20, 72, 200, 16, juce::Justification::centredLeft);
     g.drawText ("FOLDER PACK", 20, addFolderButton.getY(), 120, addFolderButton.getHeight(), juce::Justification::centredLeft);
 
-    // Pad device.
+    // Pad device (tab PAD only).
     const auto panel = panelArea().toFloat();
+    if (tab == 0)
+    {
     const auto tag = proc.kit.getTag (selectedPad);
     const auto style = styleOf (familyForTag (tag));
     drawFaceplate (g, panel, style);
@@ -1054,6 +1076,7 @@ void SamplerEditor::paint (juce::Graphics& g)
     g.drawText ("PAD " + String::charToString ((juce::juce_wchar) ('A' + selectedPad / padsPerBank))
                     + String (selectedPad % padsPerBank + 1) + (name.isNotEmpty() ? juce::String::fromUTF8 ("  \xc2\xb7  ") + name : String()),
                 panel.reduced (24.0f, 12.0f).removeFromTop (22.0f).withTrimmedRight (220.0f), juce::Justification::centredLeft);
+    }
 
     // Pads column.
     const auto padsPanel = juce::Rectangle<float> ((float) getWidth() - 372.0f, 64.0f, 364.0f, (float) getHeight() - 74.0f);
@@ -1077,6 +1100,21 @@ void SamplerEditor::paint (juce::Graphics& g)
 void SamplerEditor::layoutPanel()
 {
     const auto panel = panelArea();
+    const bool padTab = tab == 0;
+    for (juce::Component* c : { (juce::Component*) &wave, (juce::Component*) &shuffleButton, (juce::Component*) &lidButton })
+        c->setVisible (padTab);
+    if (! padTab)
+    {
+        for (auto* k : closedKnobs)
+            k->setVisible (false);
+        for (auto* k : openKnobs)
+            k->setVisible (false);
+        for (juce::Component* c : { (juce::Component*) &modeBox, (juce::Component*) &chokeBox, (juce::Component*) &outBox,
+                                    (juce::Component*) &modeLabel, (juce::Component*) &chokeLabel, (juce::Component*) &outLabel,
+                                    (juce::Component*) &monoToggle })
+            c->setVisible (false);
+        return;
+    }
     shuffleButton.setBounds (panel.getRight() - 24 - 196, panel.getY() + 12, 90, 26);
     lidButton.setBounds (panel.getRight() - 24 - 100, panel.getY() + 12, 100, 26);
     lidButton.setToggleState (lidOpen, juce::dontSendNotification);
@@ -1160,6 +1198,8 @@ void SamplerEditor::resized()
     const int left = 262, right = getWidth() - 380;
     const int waveH = juce::jmax (180, (getHeight() - 64) * 36 / 100);
     wave.setBounds (left, 64, right - left, waveH);
+    chopView.setBounds (left, 64, right - left, getHeight() - 74);
+    keysView.setBounds (left, 64, right - left, getHeight() - 74);
     layoutPanel();
 
     // Pads column
