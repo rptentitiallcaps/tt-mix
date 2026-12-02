@@ -32,6 +32,7 @@ SamplerProcessor::SamplerProcessor()
 {
     outGainDb = state.getRawParameterValue (ids::outGain);
     kit.findMissing = [this] (const juce::String& name) { return library.findByName (name); };
+    kit.hostTempo = [this] { return hostBpm.load(); };
     kit.onLoaded = [this] (int slot) {
         if (slot == previewSlot && kit.getSample (previewSlot) != nullptr
             && kit.getPath (previewSlot) == previewPath)
@@ -43,6 +44,7 @@ SamplerProcessor::~SamplerProcessor()
 {
     disk.stopThread (2000);
     kit.onLoaded = nullptr;
+    kit.hostTempo = nullptr;
 }
 
 void SamplerProcessor::prepareToPlay (double sampleRate, int)
@@ -125,10 +127,15 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     // Adds pad clicks from the UI to the host's MIDI, and lights the pads for host notes.
     keyboard.processNextMidiBuffer (midi, 0, numSamples, true);
 
+    // Tempo from the DAW each block (tape-synced pads follow it; renders follow it on the
+    // message thread). None (standalone): the kit's song tempo.
+    double bpmNow = 0.0;
     if (auto* ph = getPlayHead())
         if (auto pos = ph->getPosition())
             if (auto bpm = pos->getBpm())
-                hostBpm.store (*bpm);
+                bpmNow = *bpm;
+    hostBpm.store (bpmNow);
+    engine.setHostTempo (bpmNow);
 
     {
         const auto scope = padFifo.read (padFifo.getNumReady());

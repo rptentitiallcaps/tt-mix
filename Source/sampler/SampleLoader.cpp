@@ -39,7 +39,7 @@ bool isAudioFile (const juce::File& f)
     return f.hasFileExtension ("wav;aif;aiff;flac;mp3;ogg");
 }
 
-std::unique_ptr<SampleData> loadSample (const juce::File& file, juce::String& error, bool whole)
+std::unique_ptr<SampleData> loadSample (const juce::File& file, juce::String& error, bool whole, bool analyse)
 {
     std::unique_ptr<juce::AudioFormatReader> reader (formats().createReaderFor (file));
     if (reader == nullptr)
@@ -72,6 +72,9 @@ std::unique_ptr<SampleData> loadSample (const juce::File& file, juce::String& er
     const double framesPerPeak = (double) s->length / numPeakPairs;
     constexpr int chunk = 32768;
     std::vector<float> buf[2] { std::vector<float> ((size_t) chunk), std::vector<float> ((size_t) chunk) };
+    std::vector<float> mono;
+    const int64_t monoLength = analyse ? juce::jmin<int64_t> (s->length, (int64_t) (60.0 * s->sampleRate)) : 0;
+    mono.reserve ((size_t) monoLength);
     for (int64_t pos = 0; pos < s->length; pos += chunk)
     {
         const int n = (int) juce::jmin<int64_t> (chunk, s->length - pos);
@@ -92,10 +95,15 @@ std::unique_ptr<SampleData> loadSample (const juce::File& file, juce::String& er
         {
             const auto p = (size_t) juce::jlimit (0, numPeakPairs - 1, (int) ((double) (pos + i) / framesPerPeak));
             const float v = 0.5f * (src[0][i] + src[1][i]);
+            if (pos + i < monoLength)
+                mono.push_back (v);
             s->peaks[p * 2] = juce::jmin (s->peaks[p * 2], v);
             s->peaks[p * 2 + 1] = juce::jmax (s->peaks[p * 2 + 1], v);
         }
     }
+
+    if (analyse)
+        s->info = analyseSample (mono.data(), (int64_t) mono.size(), s->sampleRate);
 
     if (! s->fullyLoaded())
         s->stream = std::make_unique<ReaderStream> (std::move (reader));

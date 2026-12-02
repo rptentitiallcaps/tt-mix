@@ -49,6 +49,7 @@ private:
         juce::File file;
         std::vector<float> mono;
         double sampleRate = 44100.0;
+        double bpm = 0.0; // detected, 0 = unknown
     };
 
     void loaded (std::unique_ptr<Loaded>);
@@ -135,10 +136,54 @@ private:
     juce::Slider rootKnob, glideKnob, bendKnob;
     juce::Label rootLabel, glideLabel, bendLabel, scaleLabel, keyLabel, modeLabel;
     juce::ComboBox scaleBox, keyBox;
+    juce::TextButton detectButton;
     ScaleKeyboard keyboard;
     ui::DeviceLookAndFeel knobLook;
     bool updating = false;
 
     JUCE_DECLARE_NON_COPYABLE (KeysView)
+};
+// Co gian page of the pad device: how the selected pad follows the song tempo and key.
+class StretchView : public juce::Component
+{
+public:
+    explicit StretchView (SamplerEditor&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void refresh();              // after a kit change or a new selected pad
+    void setInk (juce::Colour);
+
+private:
+    void edit (const std::function<void (PadSettings&)>&);
+
+    SamplerEditor& editor;
+    juce::OwnedArray<juce::TextButton> modeButtons;
+    juce::TextButton syncToggle, keyToggle, reverseToggle, freezeToggle;
+    juce::Slider bpmKnob, sizeKnob, densityKnob, spreadKnob;
+    juce::Label modeLabel, bpmLabel, sizeLabel, densityLabel, spreadLabel;
+    juce::Colour ink { 0xffd8e2ea };
+    ui::DeviceLookAndFeel knobLook;
+    bool updating = false;
+
+    JUCE_DECLARE_NON_COPYABLE (StretchView)
+};
+
+// Song tempo (when the DAW gives none) and song key, in the top bar.
+class SongBar : public juce::Component
+{
+public:
+    explicit SongBar (SamplerEditor&);
+    void resized() override;
+    void refresh();              // kit change
+    void poll();                 // timer: follows the DAW tempo
+
+private:
+    SamplerEditor& editor;
+    juce::Slider tempo;
+    juce::ComboBox keyBox;
+    double shownHost = -1.0;
+    bool updating = false;
+
+    JUCE_DECLARE_NON_COPYABLE (SongBar)
 };
 } // namespace ttmix::sampler

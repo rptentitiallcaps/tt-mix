@@ -1,5 +1,6 @@
 #include "SamplerEditor.h"
 #include "SampleLoader.h"
+#include "dsp/Analysis.h"
 
 namespace ttmix::sampler
 {
@@ -267,7 +268,23 @@ void WaveView::paint (juce::Graphics& g)
     g.drawText (kit.getName (pad), head, juce::Justification::centredLeft);
     g.setFont (hudFont (10.5f));
     g.setColour (colours::textDim);
+    // What the analysis found: tempo and key of a loop, note of a one-shot.
+    String found;
+    const auto& info = sample->info;
+    if (info.bpm > 0.0)
+        found << String (info.bpm, 1) << " BPM";
+    if (info.keyTonic >= 0)
+        found << (found.isNotEmpty() ? juce::String::fromUTF8 ("  \xc2\xb7  ") : String()) << pitchClassName (info.keyTonic)
+              << (info.keyMinor ? "m" : "");
+    else if (info.note >= 0.0f)
+        found << (found.isNotEmpty() ? juce::String::fromUTF8 ("  \xc2\xb7  ") : String()) << noteName ((int) std::lround (info.note));
     g.drawText (String (sample->seconds(), 2) + " s", head, juce::Justification::centredRight);
+    if (found.isNotEmpty())
+    {
+        g.setFont (hudFont (11.5f, true));
+        g.setColour (colours::accent);
+        g.drawText (found, head.withTrimmedRight (64.0f), juce::Justification::centredRight);
+    }
 
     // Waveform from the min/max overview.
     const auto& pk = sample->peaks;
@@ -627,12 +644,23 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     shuffleButton.onClick = [this] { shufflePad (selectedPad); };
     lidButton.setButtonText (juce::String::fromUTF8 ("M\xe1\xbb\x9e N\xe1\xba\xaeP"));
     lidButton.onClick = [this] {
-        lidOpen = ! lidOpen;
+        lidOpen = stretchOpen ? lidOpen : ! lidOpen;
+        stretchOpen = false;
         lidButton.setToggleState (lidOpen, juce::dontSendNotification);
         layoutPanel();
     };
+    stretchButton.setButtonText (juce::String::fromUTF8 ("CO GI\xc3\x83N"));
+    stretchButton.setTooltip (juce::String::fromUTF8 ("Theo tempo v\xc3\xa0 t\xc3\xb4ng b\xc3\xa0i"));
+    stretchButton.onClick = [this] {
+        stretchOpen = ! stretchOpen;
+        layoutPanel();
+        refreshPanel();
+    };
     addAndMakeVisible (shuffleButton);
     addAndMakeVisible (lidButton);
+    addAndMakeVisible (stretchButton);
+    addChildComponent (stretchView);
+    addAndMakeVisible (songBar);
 
     auto addKnob = [this] (juce::OwnedArray<PadKnob>& to, PadKnob* k) {
         k->slider.setLookAndFeel (&knobLook);
@@ -997,6 +1025,9 @@ void SamplerEditor::refreshPanel()
     for (auto* l : { &modeLabel, &chokeLabel, &outLabel })
         l->setColour (juce::Label::textColourId, style.ink);
     monoToggle.setColour (juce::ToggleButton::textColourId, style.ink);
+    stretchView.setInk (style.ink);
+    stretchView.refresh();
+    songBar.refresh();
     repaint (panelArea());
 }
 
@@ -1026,6 +1057,9 @@ void SamplerEditor::timerCallback()
 
     for (auto* b : pads)
         b->setLevel (proc.engine.padLevel (b->getPad()));
+    songBar.poll();
+    if (stretchView.isVisible())
+        stretchView.repaint(); // render progress, DAW tempo
 }
 
 juce::Rectangle<int> SamplerEditor::panelArea() const
@@ -1075,7 +1109,7 @@ void SamplerEditor::paint (juce::Graphics& g)
     const String name = proc.kit.getName (selectedPad);
     g.drawText ("PAD " + String::charToString ((juce::juce_wchar) ('A' + selectedPad / padsPerBank))
                     + String (selectedPad % padsPerBank + 1) + (name.isNotEmpty() ? juce::String::fromUTF8 ("  \xc2\xb7  ") + name : String()),
-                panel.reduced (24.0f, 12.0f).removeFromTop (22.0f).withTrimmedRight (220.0f), juce::Justification::centredLeft);
+                panel.reduced (24.0f, 12.0f).removeFromTop (22.0f).withTrimmedRight (330.0f), juce::Justification::centredLeft);
     }
 
     // Pads column.
@@ -1101,9 +1135,11 @@ void SamplerEditor::layoutPanel()
 {
     const auto panel = panelArea();
     const bool padTab = tab == 0;
-    for (juce::Component* c : { (juce::Component*) &wave, (juce::Component*) &shuffleButton, (juce::Component*) &lidButton })
+    for (juce::Component* c : { (juce::Component*) &wave, (juce::Component*) &shuffleButton, (juce::Component*) &lidButton,
+                                (juce::Component*) &stretchButton })
         c->setVisible (padTab);
-    if (! padTab)
+    stretchView.setVisible (padTab && stretchOpen);
+    if (! padTab || stretchOpen)
     {
         for (auto* k : closedKnobs)
             k->setVisible (false);
@@ -1113,13 +1149,21 @@ void SamplerEditor::layoutPanel()
                                     (juce::Component*) &modeLabel, (juce::Component*) &chokeLabel, (juce::Component*) &outLabel,
                                     (juce::Component*) &monoToggle })
             c->setVisible (false);
-        return;
     }
+    if (! padTab)
+        return;
+    stretchButton.setBounds (panel.getRight() - 24 - 302, panel.getY() + 12, 100, 26);
     shuffleButton.setBounds (panel.getRight() - 24 - 196, panel.getY() + 12, 90, 26);
     lidButton.setBounds (panel.getRight() - 24 - 100, panel.getY() + 12, 100, 26);
-    lidButton.setToggleState (lidOpen, juce::dontSendNotification);
+    lidButton.setToggleState (lidOpen && ! stretchOpen, juce::dontSendNotification);
+    stretchButton.setToggleState (stretchOpen, juce::dontSendNotification);
 
     auto body = panel.reduced (24, 0).withTrimmedTop (52).withTrimmedBottom (16);
+    if (stretchOpen)
+    {
+        stretchView.setBounds (body);
+        return;
+    }
     for (auto* k : closedKnobs)
         k->setVisible (! lidOpen);
     for (auto* k : openKnobs)
@@ -1171,6 +1215,7 @@ void SamplerEditor::resized()
     }
     openButton.setBounds (getWidth() - 20 - 64, 13, 64, 30);
     saveButton.setBounds (getWidth() - 20 - 64 - 70, 13, 64, 30);
+    songBar.setBounds (saveButton.getX() - 16 - 160, 13, 160, 30);
 
     // Library
     search.setBounds (18, 94, 226, 28);

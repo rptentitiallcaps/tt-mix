@@ -43,6 +43,22 @@ public:
     const KeysSettings& getKeys() const { return keys; }
     void setKeys (const KeysSettings&);
 
+    // Song tempo and key. The DAW's tempo wins when there is one.
+    const SongSettings& getSong() const { return song; }
+    void setSong (const SongSettings&);
+    double currentTempo() const;
+    std::function<double()> hostTempo; // 0 = the host gives none
+
+    // Co gian of a pad as it plays now.
+    struct StretchState
+    {
+        double sourceBpm = 0.0;  // the pad's own value, else detected (0 = unknown)
+        double timeRatio = 1.0;  // new length / original
+        double semitones = 0.0;  // key shift + tune (rendered modes), key shift (tape)
+        bool rendering = false;  // a new version is being made (the old one plays meanwhile)
+    };
+    StretchState getStretchState (int slot) const;
+
     juce::ValueTree toTree() const;
     void fromTree (const juce::ValueTree&);
 
@@ -70,8 +86,20 @@ private:
         Tag tag = Tag::Other;
         SampleData* sample = nullptr;
         bool loading = false, missing = false, whole = false;
+        SampleData* rendered = nullptr;   // co gian render playing now (null: the sample itself)
+        juce::String renderKey, wantKey;  // render playing / render wanted (waits ~150 ms of no change)
+        double wantSince = 0.0;
         juce::String key() const { return keyFor (path, whole); }
     };
+
+    struct Plan
+    {
+        double sourceBpm = 0.0, timeRatio = 1.0, keyShift = 0.0;
+    };
+    Plan planFor (int slot) const;
+    juce::String renderKeyFor (int slot, StretchJob&) const; // empty: no render needed
+    void updateRenders();
+    void startRender (const juce::String& key, const juce::String& path, const StretchJob&);
 
     static juce::String keyFor (const juce::String& path, bool whole) { return whole ? "whole|" + path : path; }
 
@@ -89,6 +117,7 @@ private:
     SamplerEngine& engine;
     std::array<Slot, numSlots> slots {};
     KeysSettings keys;
+    SongSettings song;
     std::map<juce::String, std::unique_ptr<SampleData>> registry; // loaded files by key (path, or whole|path)
     std::vector<juce::String> pendingLoads;
     std::vector<std::unique_ptr<KitSnapshot>> snapshots;           // oldest first

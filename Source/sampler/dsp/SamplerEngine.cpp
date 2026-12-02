@@ -156,6 +156,7 @@ void SamplerEngine::startVoice (int index, int slot, float velocity, int keyNote
     v = Voice {};
     v.slot = slot;
     v.sample = sample;
+    v.play = snapshot->play[(size_t) slot];
     v.startFrame = (int64_t) (std::min (s, e) * (len - 1.0));
     v.endFrame = std::max (v.startFrame + 1, (int64_t) (std::max (s, e) * len));
     v.pos = (double) v.startFrame;
@@ -410,8 +411,10 @@ void SamplerEngine::render (float* const* outs, int numPairs, int numSamples) no
             v.gainR = targetR;
             v.gainSet = true;
         }
-        const double ratio = s->sampleRate / sampleRate;
-        const double padSemis = pad.tune + pad.fine * 0.01;
+        const double tempo = hostTempo > 0.0 ? hostTempo : snapshot->songTempo;
+        const double speed = v.play.tapeBpm > 0.0f && tempo > 0.0 ? std::clamp (tempo / v.play.tapeBpm, 0.25, 4.0) : 1.0;
+        const double ratio = s->sampleRate / sampleRate * speed;
+        const double padSemis = v.play.baked ? pad.fine * 0.01 : pad.tune + pad.fine * 0.01 + v.play.extraSemis;
         const float bendSemis = v.keyNote >= 0 ? bendSmoothed * (float) snapshot->keys.bendRange : 0.0f;
         auto pitchInc = [&] { return std::pow (2.0, (padSemis + (v.keyNote >= 0 ? v.semis + bendSemis : 0.0f)) / 12.0) * ratio; };
         v.inc = pitchInc();
