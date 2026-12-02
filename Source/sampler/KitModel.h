@@ -93,6 +93,8 @@ public:
     std::function<void (int slot)> onRendered; // a pad's co gian render is ready (or failed)
     bool needsRender (int slot) const;         // the slot plays a render (tempo / key / mode)
     int getChangeCount() const noexcept { return changeCount; } // bumps on every change or load
+    // Files (samples and renders) still being read or made; any thread. 0 = every pad is ready to play.
+    int outstandingLoads() const noexcept { return outstanding.load(); }
 
     // ---- audio thread ----
     const KitSnapshot* acquire() noexcept
@@ -163,6 +165,7 @@ private:
     double chainRate = 0.0;
     std::map<juce::String, std::unique_ptr<SampleData>> registry; // loaded files by key (path, or whole|path)
     std::vector<juce::String> pendingLoads;
+    std::atomic<int> outstanding { 0 };       // pendingLoads.size(), readable from the audio thread
     std::vector<std::unique_ptr<KitSnapshot>> snapshots;           // oldest first
     std::atomic<KitSnapshot*> latest { nullptr };
     std::atomic<KitSnapshot*> inUse { nullptr };

@@ -4,6 +4,7 @@
 // set up. Picks come from the user's own pack folders.
 
 #include "dsp/Kit.h"
+#include "dsp/Stretch.h"
 #include "dsp/SampleTags.h"
 
 #include <array>
@@ -63,5 +64,15 @@ inline PadSettings settingsForTag (Tag t)
     else if (t == Tag::Fx || t == Tag::Cymbal)
         p.gainDb = -4.0f;
     return p;
+}
+
+// A loop on a pad (Nau nhanh found no one-shot of that kind): held while the key is down, and
+// following the song's tempo, so it fits the kit instead of playing at its own tempo.
+inline void applyLoopSettings (PadSettings& p)
+{
+    p.oneShot = false;
+    p.releaseMs = 120.0f;
+    p.sync = true;
+    p.stretch = (int) StretchMode::Tonal;
 }
 } // namespace ttmix::sampler

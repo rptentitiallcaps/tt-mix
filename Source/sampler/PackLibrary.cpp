@@ -91,7 +91,7 @@ void PackLibrary::applyInfo (Entry& e, const CacheItem& c)
     e.note = c.note;
     e.seconds = c.seconds;
     // What the sound says, when the name said nothing (or little).
-    if (c.bpm > 0.0 && c.seconds >= 1.5f)
+    if (soundsLikeLoop (c.bpm, (double) c.seconds))
         e.loop = true;
     if (e.tag == Tag::Other && ! e.loop && c.note >= 0.0f)
         e.tag = c.note < 48.0f ? Tag::Bass : Tag::Keys;

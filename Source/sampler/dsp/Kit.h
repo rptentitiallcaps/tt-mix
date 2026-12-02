@@ -96,6 +96,12 @@ struct PadSettings
 constexpr float modPitchRange = 24.0f;    // semitones
 constexpr float modCutoffRange = 5.0f;    // octaves
 constexpr float modVolumeRange = 24.0f;   // dB
+constexpr float modVolumeBoostMax = 6.0f; // dB: modulation may cut by the full range but boost only this much
+inline float volumeModDb (float mod) noexcept
+{
+    const float db = mod * modVolumeRange;
+    return db < -modVolumeRange ? -modVolumeRange : (db > modVolumeBoostMax ? modVolumeBoostMax : db);
+}
 
 
 // Keys mode: one pad's sample played across the keyboard.

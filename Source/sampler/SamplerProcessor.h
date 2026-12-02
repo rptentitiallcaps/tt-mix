@@ -145,6 +145,7 @@ private:
     juce::AbstractFifo padFifo { 128 };     // UI pad hits: pad * 2 + (down ? 1 : 0)
     std::array<int, 128> padEvents {};
     std::atomic<double> hostBpm { 0.0 };
+    std::atomic<int> statesPending { 0 };   // setStateInformation calls waiting for the message thread
     juce::String previewPath;
     float outGainSmoothed = 1.0f, gainCoef = 0.01f;
 

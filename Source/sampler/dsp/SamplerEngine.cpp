@@ -590,7 +590,7 @@ void SamplerEngine::renderChunk (float* const* outs, int numPairs, int numSample
         v.resonanceMod = mods[(int) ModTarget::Resonance];
 
         // Per-block targets.
-        const float base = std::pow (10.0f, (clampf (pad.gainDb, -60.0f, 12.0f) + mods[(int) ModTarget::Volume] * modVolumeRange) * 0.05f)
+        const float base = std::pow (10.0f, (clampf (pad.gainDb, -60.0f, 12.0f) + volumeModDb (mods[(int) ModTarget::Volume])) * 0.05f)
                            * velocityGain (v.velocity, pad.velToVol);
         const float pan = clampf (pad.pan + mods[(int) ModTarget::Pan], -1.0f, 1.0f);
         const float angle = (pan + 1.0f) * 0.25f * 3.14159265f;
