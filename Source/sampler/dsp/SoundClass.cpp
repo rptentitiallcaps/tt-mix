@@ -137,6 +137,31 @@ SoundFeatures measureSound (const float* x, int64_t length, double sampleRate, f
         }
     }
 
+    // Level and spectrum of the first 300 ms: what a combo of sounds is balanced and checked with.
+    {
+        const int64_t n = end300 - onset;
+        const double total = n > 0 ? energy (std::vector<float> (x + onset, x + end300)) : 0.0;
+        if (total > 0.0)
+        {
+            f.levelDb = (float) (10.0 * std::log10 (total / (double) n));
+            const double cuts[numBands - 1] = { 120.0, 400.0, 1500.0, 5000.0, 10000.0 };
+            double below[numBands] {};
+            for (int k = 0; k < numBands - 1; ++k)
+                below[k] = std::min (total, energy (lowpass (x, onset, end300, std::min (cuts[k], sampleRate * 0.45), sampleRate)));
+            below[numBands - 1] = total;
+            double sum = 0.0;
+            for (int k = 0; k < numBands; ++k)
+            {
+                const double b = std::max (0.0, below[k] - (k > 0 ? below[k - 1] : 0.0));
+                f.bands[(size_t) k] = (float) b;
+                sum += b;
+            }
+            if (sum > 0.0)
+                for (auto& b : f.bands)
+                    b = (float) (b / sum);
+        }
+    }
+
     // Hits in the first 60 ms: 4 ms RMS every 1 ms (smooth enough to ignore the waves of a low
     // tone), a new hit when it rises well above the dip after the previous one.
     {

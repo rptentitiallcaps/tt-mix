@@ -292,7 +292,10 @@ SampleInfo analyseSample (const float* x, int64_t length, double sampleRate)
             info.keyTonic = tonic;
             info.keyMinor = minor;
         }
-        info.soundClass = (int) classifySound (measureSound (x, length, sampleRate, info.note), info.note);
+        const auto features = measureSound (x, length, sampleRate, info.note);
+        info.soundClass = (int) classifySound (features, info.note);
+        info.levelDb = features.levelDb;
+        info.bands = features.bands;
         return info;
     }
 
