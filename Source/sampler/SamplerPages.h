@@ -102,10 +102,12 @@ private:
 };
 
 // Keyboard that dims the notes outside the scale and marks the root note.
-class ScaleKeyboard : public juce::MidiKeyboardComponent
+class ScaleKeyboard : public juce::MidiKeyboardComponent,
+                      public juce::TooltipClient
 {
 public:
     ScaleKeyboard (juce::MidiKeyboardState&, const KitModel&);
+    juce::String getTooltip() override;   // the letter key that plays the note under the mouse
     std::function<int()> lettersFrom; // first note the letter keys play (-1: none)
 
 protected:
@@ -117,6 +119,43 @@ protected:
 
 private:
     const KitModel& kit;
+};
+
+// Octave knob beside the keyboard: a stepped rotary knob with one detent per octave (the note
+// the A key plays), the octaves printed round it, the current one large below. Drag or scroll
+// the knob, click a printed octave to jump, the chevrons step; Z / X do the same from the keys.
+class OctaveSelector : public juce::Component,
+                       public juce::SettableTooltipClient
+{
+public:
+    OctaveSelector();
+    ~OctaveSelector() override;
+
+    std::function<int()> getOctave;
+    std::function<void (int)> setOctave;
+    void setRange (int lowestOctave, int highestOctave);
+    void setTip (const juce::String&);
+    void update();   // the octave changed elsewhere (Z / X, state)
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+
+private:
+    enum Part { none = -100, down = -1, up = -2 };   // >= 0: a printed octave
+    int partAt (juce::Point<float>) const;
+    juce::Point<float> labelCentre (int index) const;
+    juce::Rectangle<float> downArea() const, upArea() const;
+    void step (int delta);
+
+    ui::DeviceLookAndFeel knobLook;
+    juce::Slider knob;
+    juce::Rectangle<float> knobArea, valueArea;
+    int lowest = 1, highest = 7;
+    int hover = none, pressed = none;
 };
 
 class KeysView : public juce::Component,
@@ -164,8 +203,8 @@ private:
     juce::Slider rootKnob, glideKnob, bendKnob;
     juce::Label rootLabel, glideLabel, bendLabel, scaleLabel, keyLabel, modeLabel;
     juce::ComboBox scaleBox, keyBox;
-    juce::TextButton detectButton, octaveDown, octaveUp, followSong;
-    juce::Label octaveLabel;
+    juce::TextButton detectButton, followSong;
+    OctaveSelector octave;
     ScaleKeyboard keyboard;
     ui::DeviceLookAndFeel knobLook;
     bool updating = false;

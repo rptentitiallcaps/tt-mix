@@ -711,9 +711,203 @@ void ScaleKeyboard::drawBlackNote (int note, juce::Graphics& g, juce::Rectangle<
     }
 }
 
+juce::String ScaleKeyboard::getTooltip()
+{
+    const int from = lettersFrom ? lettersFrom() : -1;
+    if (from < 0)
+        return {};
+    const int note = getNoteAndVelocityAtPosition (getMouseXYRelative().toFloat()).note;
+    for (const auto& k : keylayout::pianoKeys)
+        if (from + k.semitone == note)
+            return juce::String::fromUTF8 ("Ph\xc3\xadm t\xe1\xba\xaft: ") + juce::String::charToString ((juce::juce_wchar) k.key).toUpperCase();
+    return {};
+}
+
 String ScaleKeyboard::getWhiteNoteText (int note)
 {
     return note % 12 == 0 ? noteName (note) : String();
+}
+
+// ---- OctaveSelector ----------------------------------------------------------------------------
+
+OctaveSelector::OctaveSelector()
+{
+    knob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    knob.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    knob.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
+    knob.setMouseDragSensitivity (180);
+    knob.setLookAndFeel (&knobLook);
+    knob.setRange (lowest, highest, 1.0);
+    knob.onValueChange = [this] {
+        if (setOctave && getOctave && (int) knob.getValue() != getOctave())
+            setOctave ((int) knob.getValue());
+        repaint();
+    };
+    addAndMakeVisible (knob);
+}
+
+OctaveSelector::~OctaveSelector()
+{
+    knob.setLookAndFeel (nullptr);
+}
+
+void OctaveSelector::setTip (const juce::String& tip)
+{
+    setTooltip (tip);
+    knob.setTooltip (tip);
+}
+
+void OctaveSelector::setRange (int lowestOctave, int highestOctave)
+{
+    lowest = lowestOctave;
+    highest = juce::jmax (lowestOctave + 1, highestOctave);
+    knob.setRange (lowest, highest, 1.0);
+    knob.setDoubleClickReturnValue (true, juce::jlimit (lowest, highest, keylayout::defaultOctave));
+    update();
+}
+
+void OctaveSelector::update()
+{
+    if (getOctave)
+        knob.setValue (getOctave(), juce::dontSendNotification);
+    repaint();
+}
+
+void OctaveSelector::resized()
+{
+    auto r = getLocalBounds().toFloat().reduced (6.0f);
+    r.removeFromTop (16.0f);                       // caption
+    auto bottom = r.removeFromBottom (26.0f);      // chevrons and value
+    valueArea = bottom;
+    const float side = juce::jmin (r.getWidth() - 34.0f, r.getHeight() - 22.0f);
+    knobArea = juce::Rectangle<float> (side, side).withCentre (r.getCentre().translated (0.0f, 4.0f));
+    knob.setBounds (knobArea.toNearestInt());
+}
+
+juce::Point<float> OctaveSelector::labelCentre (int index) const
+{
+    const auto p = knob.getRotaryParameters();
+    const float t = (float) index / (float) juce::jmax (1, highest - lowest);
+    const float angle = p.startAngleRadians + t * (p.endAngleRadians - p.startAngleRadians);
+    const float radius = knobArea.getWidth() * 0.5f + 13.0f;
+    const auto c = knobArea.getCentre();
+    return { c.x + radius * std::sin (angle), c.y - radius * std::cos (angle) };
+}
+
+juce::Rectangle<float> OctaveSelector::downArea() const
+{
+    return valueArea.withWidth (26.0f);
+}
+
+juce::Rectangle<float> OctaveSelector::upArea() const
+{
+    return valueArea.withTrimmedLeft (valueArea.getWidth() - 26.0f);
+}
+
+int OctaveSelector::partAt (juce::Point<float> p) const
+{
+    if (downArea().contains (p))
+        return down;
+    if (upArea().contains (p))
+        return up;
+    for (int i = 0; i <= highest - lowest; ++i)
+        if (p.getDistanceFrom (labelCentre (i)) < 10.0f)
+            return i;
+    return none;
+}
+
+void OctaveSelector::step (int delta)
+{
+    if (getOctave && setOctave)
+        setOctave (juce::jlimit (lowest, highest, getOctave() + delta));
+    update();
+}
+
+void OctaveSelector::mouseDown (const juce::MouseEvent& e)
+{
+    pressed = partAt (e.position);
+    if (pressed == down)
+        step (-1);
+    else if (pressed == up)
+        step (1);
+    else if (pressed >= 0 && setOctave)
+    {
+        setOctave (lowest + pressed);
+        update();
+    }
+    repaint();
+}
+
+void OctaveSelector::mouseUp (const juce::MouseEvent&)
+{
+    pressed = none;
+    repaint();
+}
+
+void OctaveSelector::mouseMove (const juce::MouseEvent& e)
+{
+    const int p = partAt (e.position);
+    if (p != hover)
+    {
+        hover = p;
+        repaint();
+    }
+}
+
+void OctaveSelector::mouseExit (const juce::MouseEvent&)
+{
+    hover = none;
+    repaint();
+}
+
+void OctaveSelector::paint (juce::Graphics& g)
+{
+    using namespace juce;
+    const int current = getOctave ? getOctave() : lowest;
+    const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
+    drawHudPanel (g, bounds, false, 8.0f);
+
+    g.setColour (colours::textDim);
+    g.setFont (hudFont (10.0f, true));
+    g.drawText (juce::String::fromUTF8 ("QU\xc3\x83NG"), bounds.reduced (6.0f).removeFromTop (16.0f), Justification::centred);
+
+    // Detent ticks and the octaves printed round the knob.
+    const auto c = knobArea.getCentre();
+    const float rIn = knobArea.getWidth() * 0.5f + 1.0f, rOut = rIn + 4.0f;
+    for (int i = 0; i <= highest - lowest; ++i)
+    {
+        const bool on = lowest + i == current;
+        const auto at = labelCentre (i);
+        const auto dir = (at - c) / at.getDistanceFrom (c);
+        g.setColour (on ? colours::accent : colours::outline.brighter (0.3f));
+        g.drawLine (c.x + dir.x * rIn, c.y + dir.y * rIn, c.x + dir.x * rOut, c.y + dir.y * rOut, on ? 2.0f : 1.2f);
+        g.setColour (on ? colours::accent : (hover == i ? colours::text : colours::textDim));
+        g.setFont (hudFont (on ? 10.5f : 9.5f, on));
+        g.drawText (noteName (keylayout::noteFor (0, lowest + i)), Rectangle<float> (30.0f, 14.0f).withCentre (at), Justification::centred);
+    }
+
+    // Value between the chevrons.
+    g.setColour (colours::accent);
+    g.setFont (hudFont (17.0f, true));
+    g.drawText (noteName (keylayout::noteFor (0, current)), valueArea, Justification::centred);
+
+    auto chevron = [&] (Rectangle<float> r, bool left, int part) {
+        const bool atEnd = left ? current <= lowest : current >= highest;
+        const bool lit = ! atEnd && (hover == part || pressed == part);
+        const auto ctr = r.getCentre();
+        Path p;
+        const float s = 5.0f;
+        if (left)
+            p.addTriangle (ctr.x + s * 0.6f, ctr.y - s, ctr.x + s * 0.6f, ctr.y + s, ctr.x - s * 0.8f, ctr.y);
+        else
+            p.addTriangle (ctr.x - s * 0.6f, ctr.y - s, ctr.x - s * 0.6f, ctr.y + s, ctr.x + s * 0.8f, ctr.y);
+        g.setColour (atEnd ? colours::outline : (lit ? colours::accent : colours::text));
+        g.fillPath (p);
+        if (lit)
+            strokeGlow (g, p, colours::accent, 1.0f, 0.35f);
+    };
+    chevron (downArea(), true, down);
+    chevron (upArea(), false, up);
 }
 
 // ---- KeysView ---------------------------------------------------------------------------------
@@ -802,17 +996,11 @@ KeysView::KeysView (SamplerEditor& e) : editor (e), keyboard (keyState, e.proc.k
     };
     addAndMakeVisible (detectButton);
 
-    octaveDown.setButtonText (juce::String::charToString (0x2212));
-    octaveUp.setButtonText ("+");
-    octaveDown.setTooltip (juce::String::fromUTF8 ("Ph\xc3\xadm ch\xe1\xbb\xaf xu\xe1\xbb\x91ng m\xe1\xbb\x99t qu\xc3\xa3ng (Z)"));
-    octaveUp.setTooltip (juce::String::fromUTF8 ("Ph\xc3\xadm ch\xe1\xbb\xaf l\xc3\xaan m\xe1\xbb\x99t qu\xc3\xa3ng (X)"));
-    octaveDown.onClick = [this] { editor.setKeyOctave (editor.getKeyOctave() - 1); };
-    octaveUp.onClick = [this] { editor.setKeyOctave (editor.getKeyOctave() + 1); };
-    octaveLabel.setJustificationType (juce::Justification::centred);
-    octaveLabel.setFont (hudFont (11.0f, true));
-    octaveLabel.setColour (juce::Label::textColourId, colours::text);
-    for (auto* c : std::initializer_list<juce::Component*> { &octaveDown, &octaveUp, &octaveLabel })
-        addAndMakeVisible (c);
+    octave.getOctave = [this] { return editor.getKeyOctave(); };
+    octave.setOctave = [this] (int o) { editor.setKeyOctave (o); };
+    octave.setRange (keylayout::minOctave, keylayout::maxOctave);
+    octave.setTip (juce::String::fromUTF8 ("Qu\xc3\xa3ng c\xe1\xbb\xa7" "a ph\xc3\xadm ch\xe1\xbb\xaf: xoay knob ho\xe1\xba\xb7" "c l\xc4\x83n chu\xe1\xbb\x99t, b\xe1\xba\xa5m t\xc3\xaan qu\xc3\xa3ng \xc4\x91\xe1\xbb\x83 nh\xe1\xba\xa3y, Z / X xu\xe1\xbb\x91ng / l\xc3\xaan"));
+    addAndMakeVisible (octave);
     followSong.setButtonText (juce::String::fromUTF8 ("THEO T\xc3\x94NG B\xc3\x80I"));
     followSong.setClickingTogglesState (true);
     followSong.setTooltip (juce::String::fromUTF8 ("Kh\xc3\xb3" "a ph\xc3\xadm theo t\xc3\xb4ng c\xe1\xbb\xa7" "a b\xc3\xa0i (\xc3\xb4 t\xc3\xb4ng tr\xc3\xaan c\xc3\xb9ng); thang T\xe1\xba\xaeT th\xc3\xac theo tr\xc6\xb0\xe1\xbb\x9fng / th\xe1\xbb\xa9 c\xe1\xbb\xa7" "a b\xc3\xa0i"));
@@ -828,7 +1016,7 @@ KeysView::KeysView (SamplerEditor& e) : editor (e), keyboard (keyState, e.proc.k
 void KeysView::octaveChanged()
 {
     const int from = keylayout::noteFor (0, editor.getKeyOctave());
-    octaveLabel.setText (juce::String::fromUTF8 ("QU\xc3\x83NG ") + noteName (from), juce::dontSendNotification);
+    octave.update();
     // Keep the letter keys' notes on screen.
     const int span = juce::jmax (12, (int) (keyboard.getWidth() / juce::jmax (1.0f, keyboard.getKeyWidth()) * 12.0f / 7.0f) - 2);
     const int lowest = keyboard.getLowestVisibleKey();
@@ -1070,11 +1258,8 @@ void KeysView::resized()
 
     auto kb = juce::Rectangle<int> (0, (int) faceArea().getBottom() + 12, getWidth(), getHeight() - (int) faceArea().getBottom() - 12)
                   .reduced (12, 10);
-    auto octRow = kb.removeFromTop (26);
-    octaveDown.setBounds (octRow.removeFromLeft (30));
-    octaveLabel.setBounds (octRow.removeFromLeft (110));
-    octaveUp.setBounds (octRow.removeFromLeft (30));
-    kb.removeFromTop (6);
+    octave.setBounds (kb.removeFromLeft (136));
+    kb.removeFromLeft (8);
     keyboard.setBounds (kb);
     keyboard.setKeyWidth (juce::jmax (14.0f, (float) kb.getWidth() / 29.0f));
     octaveChanged();
@@ -2496,9 +2681,9 @@ ResampleBar::ResampleBar (SamplerEditor& e) : editor (e), keepBox (e.proc)
     padRec.setTooltip (juce::String::fromUTF8 ("Thu pad \xc4\x91" "ang ch\xe1\xbb\x8dn (c\xe1\xba\xa3 FX) th\xc3\xa0nh sample m\xe1\xbb\x9bi"));
     padRec.onClick = [this] { toggle (editor.getSelectedPad()); };
     kitRec.setButtonText ("THU KIT");
-    kitRec.setTooltip (juce::String::fromUTF8 ("Thu c\xe1\xba\xa3 kit th\xc3\xa0nh sample m\xe1\xbb\x9bi"));
+    kitRec.setTooltip (juce::String::fromUTF8 ("Thu c\xe1\xba\xa3 kit th\xc3\xa0nh sample m\xe1\xbb\x9bi (ph\xc3\xadm 1)"));
     kitRec.onClick = [this] { toggle (-1); };
-    keepBox.setTooltip (juce::String::fromUTF8 ("K\xc3\xa9o ra DAW: MIDI 60 gi\xc3\xa2y v\xe1\xbb\xab" "a ch\xc6\xa1i"));
+    keepBox.setTooltip (juce::String::fromUTF8 ("K\xc3\xa9o ra DAW: MIDI 60 gi\xc3\xa2y v\xe1\xbb\xab" "a ch\xc6\xa1i; ph\xc3\xadm 3: gi\xe1\xbb\xaf l\xe1\xba\xa1i"));
     for (juce::Component* c : { (juce::Component*) &padRec, (juce::Component*) &kitRec, (juce::Component*) &keepBox })
         addAndMakeVisible (c);
 }

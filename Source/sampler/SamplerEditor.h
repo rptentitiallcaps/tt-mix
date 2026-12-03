@@ -82,10 +82,12 @@ private:
     bool hover = false;
 };
 
-class PadButton : public juce::Component, public juce::DragAndDropTarget, public juce::FileDragAndDropTarget
+class PadButton : public juce::Component, public juce::DragAndDropTarget, public juce::FileDragAndDropTarget,
+                  public juce::TooltipClient
 {
 public:
     explicit PadButton (SamplerEditor&);
+    juce::String getTooltip() override;   // its computer key, when there is one
 
     void setPad (int index) { pad = index; repaint(); }
     int getPad() const noexcept { return pad; }
@@ -306,6 +308,7 @@ private:
     bool previewHeld = false;
 
     ui::TTLookAndFeel lookAndFeel;
+    juce::TooltipWindow tooltips { this, 600 };   // one-line tips (names, computer keys)
     ui::DefaultLookAndFeelScope lookAndFeelScope { lookAndFeel };
     ui::DeviceLookAndFeel knobLook;
 
