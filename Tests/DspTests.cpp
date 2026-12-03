@@ -20,6 +20,7 @@
 #include "sampler/dsp/Guide.h"
 #include "sampler/dsp/SampleTags.h"
 #include "sampler/Recipes.h"
+#include "sampler/dsp/KeyLayout.h"
 
 #include <algorithm>
 #include <cstring>
@@ -1590,6 +1591,98 @@ void testSamplerTempo()
     check (std::abs (hz - 600.0) < 10.0, "Sampler tempo: tape key shift", hz);
 }
 
+void testSamplerKeyboard()
+{
+    using namespace ttmix::sampler;
+    namespace kl = ttmix::sampler::keylayout;
+    const double sr = 48000.0;
+
+    // Pad layout: the key under a pad on screen plays that pad, in both layouts.
+    {
+        bool ok = true;
+        for (int l = 0; l < 2; ++l)
+            for (int i = 0; i < 16; ++i)
+            {
+                const auto layout = (kl::PadLayout) l;
+                ok = ok && kl::padAt (kl::rowOfPad (i, layout), i % 4, layout) == i;
+            }
+        check (ok, "Keyboard: key under each pad plays it (both layouts)", 0.0);
+        check (kl::padAt (3, 0, kl::PadLayout::Hardware) == 0, "Keyboard: Z plays pad 1 (pad layout)", 0.0);
+        check (kl::padAt (0, 0, kl::PadLayout::Computer) == 0, "Keyboard: 1 plays pad 1 (computer layout)", 0.0);
+    }
+
+    // Piano keys: one octave, every semitone once; H = C4 by default.
+    {
+        std::array<int, 12> seen {};
+        for (const auto& k : kl::pianoKeys)
+            ++seen[(size_t) k.semitone];
+        bool once = true;
+        for (int n : seen)
+            once = once && n == 1;
+        check (once, "Keyboard: piano keys cover the octave once", 0.0);
+        check (kl::noteFor (0, kl::defaultOctave) == 60, "Keyboard: H is C4", kl::noteFor (0, kl::defaultOctave));
+        // No key is both a pad key and a piano key.
+        bool clash = false;
+        for (const auto& k : kl::pianoKeys)
+            for (const auto& row : kl::padKeys)
+                for (char c : row)
+                    clash = clash || c == k.key;
+        check (! clash, "Keyboard: pad keys and piano keys apart", 0.0);
+        check (std::abs (kl::repeatSeconds (120.0) - 0.125) < 1e-9, "Keyboard: repeat is a sixteenth", kl::repeatSeconds (120.0));
+    }
+
+    // MIDI routing: keys off = pads; split = pads below E2, keys above; no split = keys.
+    {
+        KeysSettings k;
+        k.enabled = false;
+        check (routeNote (60, k) == NoteRoute::Pad, "Route: keys off, notes play pads", 0.0);
+        k.enabled = true;
+        k.split = true;
+        check (routeNote (36, k) == NoteRoute::Pad && routeNote (51, k) == NoteRoute::Pad, "Route: split keeps C1..D#2 on the pads", 0.0);
+        check (routeNote (52, k) == NoteRoute::Keys && routeNote (72, k) == NoteRoute::Keys, "Route: split plays the keys from E2", 0.0);
+        k.split = false;
+        check (routeNote (36, k) == NoteRoute::Keys, "Route: no split, every note plays the keys", 0.0);
+    }
+
+    // Root note from the analysis, kept in C2..C6.
+    {
+        SampleInfo info;
+        info.note = 45.2f; // A2
+        check (rootNoteFor (info) == 45, "Keys: root from detected note", rootNoteFor (info));
+        info.note = 20.0f;
+        check (rootNoteFor (info) == 44, "Keys: low root moved up by octaves", rootNoteFor (info));
+        info.note = -1.0f;
+        info.keyTonic = 9;
+        check (rootNoteFor (info) == 57, "Keys: root from key (A)", rootNoteFor (info));
+        info.keyTonic = -1;
+        check (rootNoteFor (info) == -1, "Keys: unknown root", rootNoteFor (info));
+    }
+
+    // The keys' own sound plays (not the source pad), at the played pitch, and stops on key-off.
+    {
+        EngineRig rig (sr, 1);
+        auto padSound = makeSample (sineData (sr, 1000.0, 1.0), sr);
+        auto keysSound = makeSample (sineData (sr, 220.0, 1.0), sr);
+        rig.kit.samples[0] = padSound.get();
+        rig.kit.samples[(size_t) keysSlot] = keysSound.get();
+        rig.kit.pads[(size_t) keysSlot].oneShot = false;
+        rig.kit.pads[(size_t) keysSlot].releaseMs = 10.0f;
+        rig.kit.keys.enabled = true;
+        rig.kit.keys.sourcePad = 0;
+        rig.kit.keys.rootNote = 57; // A3 = 220 Hz in the sample
+        rig.engine.keyOn (69, 1.0f); // A4: one octave up
+        rig.run (9600);
+        const double hz = zeroCrossHz (rig.out[0], 2400, sr);
+        check (std::abs (hz - 440.0) < 12.0, "Keys: own sound plays at the key's pitch", hz);
+        rig.engine.keyOff (69);
+        rig.run (4800);
+        float tail = 0.0f;
+        for (size_t i = 2400; i < rig.out[0].size(); ++i)
+            tail = std::max (tail, std::abs (rig.out[0][i]));
+        check (tail < 1e-3f, "Keys: key-off stops the sound", tail);
+    }
+}
+
 void testSamplerPhase6()
 {
     using namespace ttmix::sampler;
@@ -2246,6 +2339,7 @@ int main (int argc, char** argv)
     testSamplerPhase4();
     testLibraryQuery();
     testSamplerPhase6();
+    testSamplerKeyboard();
     testSampleAnalysis();
     testStretch();
 

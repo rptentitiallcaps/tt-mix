@@ -703,11 +703,26 @@ String ScaleKeyboard::getWhiteNoteText (int note)
 
 // ---- KeysView ---------------------------------------------------------------------------------
 
-KeysView::KeysView (SamplerEditor& e) : editor (e), keyboard (e.proc.keyboard, e.proc.kit)
+KeysView::KeysView (SamplerEditor& e) : editor (e), keyboard (keyState, e.proc.kit)
 {
+    keyState.addListener (this);
+    keyboard.clearKeyMappings();          // the editor maps the computer keyboard itself
+    keyboard.setWantsKeyboardFocus (false);
     playToggle.setButtonText (juce::String::fromUTF8 ("CH\xc6\xa0I PH\xc3\x8dM"));
     playToggle.setClickingTogglesState (true);
-    playToggle.setTooltip (juce::String::fromUTF8 ("B\xe1\xba\xadt: m\xe1\xbb\x8di n\xe1\xbb\x91t MIDI ch\xc6\xa1i pad ngu\xe1\xbb\x93n tr\xc3\xaan ph\xc3\xadm"));
+    playToggle.setTooltip (juce::String::fromUTF8 ("B\xe1\xba\xadt: n\xe1\xbb\x91t MIDI ch\xc6\xa1i ph\xc3\xadm (khi T\xc3\x81" "CH, n\xe1\xbb\x91t d\xc6\xb0\xe1\xbb\x9bi E2 v\xe1\xba\xabn ch\xc6\xa1i pad)"));
+    splitToggle.setButtonText (juce::String::fromUTF8 ("T\xc3\x81" "CH"));
+    splitToggle.setClickingTogglesState (true);
+    splitToggle.setTooltip (juce::String::fromUTF8 ("N\xe1\xbb\x91t d\xc6\xb0\xe1\xbb\x9bi E2 ch\xc6\xa1i pad, t\xe1\xbb\xab E2 tr\xe1\xbb\x9f l\xc3\xaan ch\xc6\xa1i ph\xc3\xadm"));
+    splitToggle.onClick = [this] { edit ([this] (KeysSettings& k) { k.split = splitToggle.getToggleState(); }); };
+    addAndMakeVisible (splitToggle);
+    clearSound.setButtonText (juce::String::fromUTF8 ("B\xe1\xbb\x8e \xc3\x82M"));
+    clearSound.setTooltip (juce::String::fromUTF8 ("B\xe1\xbb\x8f \xc3\xa2m ri\xc3\xaang c\xe1\xbb\xa7" "a ph\xc3\xadm, ph\xc3\xadm m\xc6\xb0\xe1\xbb\xa3n \xc3\xa2m pad ngu\xe1\xbb\x93n"));
+    clearSound.onClick = [this] {
+        editor.proc.kit.clearPad (keysSlot);
+        refresh();
+    };
+    addAndMakeVisible (clearSound);
     playToggle.onClick = [this] { edit ([this] (KeysSettings& k) { k.enabled = playToggle.getToggleState(); }); };
     addAndMakeVisible (playToggle);
     multiToggle.setButtonText (juce::String::fromUTF8 ("\xc4\x90" "A M\xe1\xba\xaaU"));
@@ -762,19 +777,10 @@ KeysView::KeysView (SamplerEditor& e) : editor (e), keyboard (e.proc.keyboard, e
     detectButton.setButtonText (juce::String::fromUTF8 ("D\xc3\x92 N\xe1\xbb\x90T G\xe1\xbb\x90" "C"));
     detectButton.setTooltip (juce::String::fromUTF8 ("N\xe1\xbb\x91t g\xe1\xbb\x91" "c theo cao \xc4\x91\xe1\xbb\x99 d\xc3\xb2 \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c c\xe1\xbb\xa7" "a sample"));
     detectButton.onClick = [this] {
-        const auto* smp = editor.proc.kit.getSample (editor.proc.kit.getKeys().sourcePad);
+        const auto* smp = editor.proc.kit.getSample (soundSlot());
         if (smp == nullptr)
             return;
-        int root = -1;
-        if (smp->info.note >= 0.0f)
-            root = juce::jlimit (0, 127, (int) std::lround (smp->info.note));
-        else if (smp->info.keyTonic >= 0)
-            root = 60 + smp->info.keyTonic - (smp->info.keyTonic > 6 ? 12 : 0);
-        // Same pitch class, kept within the keys people play (C2..C6).
-        while (root >= 0 && root < 36)
-            root += 12;
-        while (root > 84)
-            root -= 12;
+        const int root = rootNoteFor (smp->info);
         if (root >= 0)
             edit ([root] (KeysSettings& k) { k.rootNote = root; });
     };
@@ -782,6 +788,99 @@ KeysView::KeysView (SamplerEditor& e) : editor (e), keyboard (e.proc.keyboard, e
 
     addAndMakeVisible (keyboard);
     refresh();
+}
+
+KeysView::~KeysView()
+{
+    keyState.removeListener (this);
+}
+
+int KeysView::soundSlot() const
+{
+    auto& kit = editor.proc.kit;
+    return kit.getPath (keysSlot).isNotEmpty() ? keysSlot : kit.getKeys().sourcePad;
+}
+
+void KeysView::pressNote (int note, float velocity)
+{
+    keyState.noteOn (1, note, velocity);
+}
+
+void KeysView::releaseNote (int note)
+{
+    keyState.noteOff (1, note, 0.0f);
+}
+
+void KeysView::handleNoteOn (juce::MidiKeyboardState*, int, int note, float velocity)
+{
+    editor.proc.playKey (note, velocity);
+}
+
+void KeysView::handleNoteOff (juce::MidiKeyboardState*, int, int note, float)
+{
+    editor.proc.playKey (note, 0.0f);
+}
+
+void KeysView::setHover (bool on)
+{
+    hover = on;
+    repaint();
+}
+
+void KeysView::useFile (const juce::File& file)
+{
+    setHover (false);
+    if (! file.existsAsFile())
+        return;
+    const auto name = file.getFileNameWithoutExtension().toLowerCase();
+    const auto folder = file.getParentDirectory().getFileName().toLowerCase();
+    const Tag tag = guessTag (name.toStdString(), folder.toStdString());
+    editor.proc.assignKeysSound (file, tag == Tag::Other ? Tag::Keys : tag);
+    refresh();
+}
+
+bool KeysView::isInterestedInDragSource (const SourceDetails& d)
+{
+    return d.description.toString().startsWith ("file:");
+}
+
+void KeysView::itemDropped (const SourceDetails& d)
+{
+    juce::StringArray paths;
+    paths.addLines (d.description.toString().fromFirstOccurrenceOf ("file:", false, false));
+    paths.removeEmptyStrings();
+    if (! paths.isEmpty())
+        useFile (juce::File (paths[0]));
+}
+
+bool KeysView::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (auto& f : files)
+        if (isAudioFile (juce::File (f)))
+            return true;
+    return false;
+}
+
+void KeysView::filesDropped (const juce::StringArray& files, int, int)
+{
+    for (auto& f : files)
+        if (isAudioFile (juce::File (f)))
+        {
+            useFile (juce::File (f));
+            return;
+        }
+}
+
+void KeysView::paintOverChildren (juce::Graphics& g)
+{
+    if (! hover)
+        return;
+    g.setColour (colours::accent.withAlpha (0.12f));
+    g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2.0f), 8.0f);
+    g.setColour (colours::accent);
+    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (2.0f), 8.0f, 2.0f);
+    g.setFont (hudFont (16.0f, true));
+    g.drawText (juce::String::fromUTF8 ("\xc3\x82M CHO PH\xc3\x8dM"), getLocalBounds(), juce::Justification::centred);
 }
 
 void KeysView::edit (const std::function<void (KeysSettings&)>& change)
@@ -805,6 +904,11 @@ void KeysView::refresh()
     const auto& k = editor.proc.kit.getKeys();
     playToggle.setToggleState (k.enabled, juce::dontSendNotification);
     multiToggle.setToggleState (k.multi, juce::dontSendNotification);
+    splitToggle.setToggleState (k.split, juce::dontSendNotification);
+    splitToggle.setEnabled (k.enabled);
+    const bool ownSound = editor.proc.kit.getPath (keysSlot).isNotEmpty();
+    clearSound.setEnabled (ownSound);
+    multiToggle.setEnabled (! ownSound);
     for (int i = 0; i < modeButtons.size(); ++i)
         modeButtons[i]->setToggleState (i == k.mode, juce::dontSendNotification);
     if (! rootKnob.isMouseButtonDown())
@@ -817,7 +921,7 @@ void KeysView::refresh()
     scaleBox.setSelectedId (k.scale + 1, juce::dontSendNotification);
     keyBox.setSelectedId (k.scaleKey + 1, juce::dontSendNotification);
     keyBox.setEnabled (k.scale != 0);
-    const auto* smp = editor.proc.kit.getSample (k.sourcePad);
+    const auto* smp = editor.proc.kit.getSample (soundSlot());
     detectButton.setEnabled (smp != nullptr && (smp->info.note >= 0.0f || smp->info.keyTonic >= 0));
     keyboard.repaint();
     repaint();
@@ -834,14 +938,13 @@ void KeysView::paint (juce::Graphics& g)
     const auto style = styleOf (Family::Pitch);
     drawFaceplate (g, face, style);
 
-    const auto& k = editor.proc.kit.getKeys();
-    const int pad = k.sourcePad;
+    const int pad = soundSlot();
     const String name = editor.proc.kit.getName (pad);
     g.setColour (style.ink);
     g.setFont (hudFont (13.0f, true));
-    g.drawText (juce::String::fromUTF8 ("PH\xc3\x8dM  \xc2\xb7  PAD ") + bankName (pad / padsPerBank) + String (pad % padsPerBank + 1)
-                    + (name.isNotEmpty() ? juce::String::fromUTF8 ("  \xc2\xb7  ") + name : String()),
-                face.reduced (24.0f, 12.0f).removeFromTop (22.0f).withTrimmedRight (170.0f), juce::Justification::centredLeft);
+    const String source = pad == keysSlot ? String() : juce::String::fromUTF8 ("PAD ") + bankName (pad / padsPerBank) + String (pad % padsPerBank + 1) + juce::String::fromUTF8 ("  \xc2\xb7  ");
+    const String label = name.isNotEmpty() ? source + name : String();
+    g.drawText (juce::String::fromUTF8 ("PH\xc3\x8dM"), face.reduced (24.0f, 12.0f).removeFromTop (22.0f), juce::Justification::centredLeft);
 
     // Source sample on a glass screen, in the space under the controls.
     const auto screen = juce::Rectangle<float> (24.0f, 250.0f, face.getWidth() - 48.0f, face.getBottom() - 250.0f - 22.0f);
@@ -874,6 +977,13 @@ void KeysView::paint (juce::Graphics& g)
         }
     }
 
+    if (label.isNotEmpty() && screen.getHeight() > 50.0f)
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.85f));
+        g.setFont (hudFont (12.0f, true));
+        g.drawText (label, screen.reduced (12.0f, 8.0f).removeFromTop (18.0f), juce::Justification::centredLeft);
+    }
+
     const auto kb = juce::Rectangle<float> (0.0f, face.getBottom() + 12.0f, (float) getWidth(), (float) getHeight() - face.getBottom() - 12.0f);
     drawHudPanel (g, kb, false, 8.0f);
 }
@@ -882,7 +992,9 @@ void KeysView::resized()
 {
     const auto face = faceArea().toNearestInt().reduced (24, 12);
     playToggle.setBounds (face.getRight() - 150, face.getY(), 150, 28);
-    multiToggle.setBounds (face.getRight() - 150 - 8 - 110, face.getY(), 110, 28);
+    splitToggle.setBounds (playToggle.getX() - 8 - 70, face.getY(), 70, 28);
+    multiToggle.setBounds (splitToggle.getX() - 8 - 100, face.getY(), 100, 28);
+    clearSound.setBounds (multiToggle.getX() - 8 - 80, face.getY(), 80, 28);
 
     auto body = face.withTrimmedTop (44);
     auto modeRow = body.removeFromTop (30);
@@ -2091,8 +2203,6 @@ void LibraryTable::cellClicked (int row, int column, const juce::MouseEvent&)
         return;
     if (column == Star)
         editor.toggleFavourite (list[(size_t) row]);
-    else
-        editor.auditionEntry (list[(size_t) row]);
 }
 
 void LibraryTable::cellDoubleClicked (int row, int column, const juce::MouseEvent&)
@@ -2117,6 +2227,30 @@ void LibraryTable::mouseMove (const juce::MouseEvent& e)
 {
     const auto p = e.getEventRelativeTo (&table).getPosition();
     editor.hoverEntry (table.getRowContainingPosition (p.x, p.y));
+}
+
+void LibraryTable::mouseDown (const juce::MouseEvent& e)
+{
+    // A sample plays while the mouse is held on its row (not the star column).
+    if (e.mods.isPopupMenu() || (e.eventComponent != &table && ! table.isParentOf (e.eventComponent)))
+        return;
+    const auto p = e.getEventRelativeTo (&table).getPosition();
+    const int row = table.getRowContainingPosition (p.x, p.y);
+    const auto& list = editor.getFiltered();
+    if (! juce::isPositiveAndBelow (row, (int) list.size()) || p.y < table.getHeaderHeight()
+        || table.getHeader().getColumnIdAtX (p.x) == Star)
+        return;
+    editor.auditionEntry (list[(size_t) row]);
+    held = true;
+}
+
+void LibraryTable::mouseUp (const juce::MouseEvent&)
+{
+    if (held)
+    {
+        held = false;
+        editor.proc.stopPreview();
+    }
 }
 
 void LibraryTable::mouseExit (const juce::MouseEvent& e)

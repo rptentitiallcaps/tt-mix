@@ -15,7 +15,8 @@ namespace ttmix::sampler
 constexpr int numPads = 128;         // 16 pads x 8 banks
 constexpr int padsPerBank = 16;
 constexpr int previewSlot = numPads; // extra slot used to audition samples from the library
-constexpr int numSlots = numPads + 1;
+constexpr int keysSlot = numPads + 1; // the keys' own sound (piano...), apart from the pads
+constexpr int numSlots = numPads + 2;
 constexpr int numOutputs = 16;       // stereo outputs: main + 15
 constexpr int numChokeGroups = 8;
 
@@ -117,7 +118,38 @@ struct KeysSettings
     int bendRange = 2;        // semitones, 0..24
     bool multi = false;       // multi-sample: the pads of the source pad's bank share the keyboard,
                               // each from its detected note (zones below)
+    bool split = true;        // on: notes below keysSplitNote still play the pads (one MIDI track
+                              // plays drums and keys); off: every note plays the keys
 };
+
+// With split keys, the pads keep C1..D#2 (bank A) and everything below; the keys start at E2.
+constexpr int keysSplitNote = 52;
+
+// Root note for the keys from a sample's analysis (-1 = unknown), kept within C2..C6.
+inline int rootNoteFor (const SampleInfo& info) noexcept
+{
+    int root = -1;
+    if (info.note >= 0.0f)
+        root = (int) (info.note + 0.5f);
+    else if (info.keyTonic >= 0)
+        root = 60 + info.keyTonic - (info.keyTonic > 6 ? 12 : 0);
+    if (root < 0)
+        return -1;
+    while (root < 36)
+        root += 12;
+    while (root > 84)
+        root -= 12;
+    return root;
+}
+
+// Where a MIDI note goes.
+enum class NoteRoute { Pad, Keys };
+inline NoteRoute routeNote (int note, const KeysSettings& k) noexcept
+{
+    if (! k.enabled)
+        return NoteRoute::Pad;
+    return k.split && note < keysSplitNote ? NoteRoute::Pad : NoteRoute::Keys;
+}
 
 // The song: tempo when the DAW gives none (standalone), and key the samples follow.
 struct SongSettings

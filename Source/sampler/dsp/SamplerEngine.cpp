@@ -377,14 +377,17 @@ void SamplerEngine::keyOn (int note, float velocity) noexcept
     const auto& k = snapshot->keys;
     const int played = quantizeToScale (note, k.scale, k.scaleKey);
 
-    // Multi-sample: the zone's pad and root note; else the source pad.
+    // The keys' own sound when it has one; else multi-sample (the zone's pad and root note),
+    // else the source pad.
     int slot = k.sourcePad, root = k.rootNote;
-    if (k.multi && snapshot->zonePad[(size_t) played] >= 0)
+    if (snapshot->samples[(size_t) keysSlot] != nullptr)
+        slot = keysSlot;
+    else if (k.multi && snapshot->zonePad[(size_t) played] >= 0)
     {
         slot = snapshot->zonePad[(size_t) played];
         root = snapshot->zoneRoot[(size_t) played];
     }
-    if (slot < 0 || slot >= numPads || snapshot->samples[(size_t) slot] == nullptr)
+    if (slot < 0 || slot >= numSlots || slot == previewSlot || snapshot->samples[(size_t) slot] == nullptr)
         return;
 
     keyMap[(size_t) note] = (int8_t) played;

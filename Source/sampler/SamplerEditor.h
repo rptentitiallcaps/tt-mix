@@ -126,6 +126,7 @@ public:
     ~SamplerEditor() override;
 
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
 
     SamplerProcessor& proc;
@@ -150,6 +151,13 @@ public:
     void toggleFavourite (const PackLibrary::Entry&);
     void setSort (int column, bool forwards);        // LibraryTable column ids, 0 = by name
     juce::var dragDescription (const juce::SparseSet<int>& rows) const;
+    void holdPreview (bool held);                    // a held preview stops when the mouse goes up
+
+    // Computer keyboard: pads (left hand), keys (right hand), functions (number row).
+    bool keyPressed (const juce::KeyPress&) override;
+    bool keyStateChanged (bool isKeyDown) override;
+    juce::String keyLabelForPad (int pad) const;     // the key that plays the pad (empty: keyboard off)
+    int screenRowOfPad (int indexInBank) const;
 
 private:
     // ListBoxModel (sample list)
@@ -160,6 +168,8 @@ private:
     juce::var getDragSourceDescription (const juce::SparseSet<int>& rows) override;
 
     void timerCallback() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
     void packKit();
@@ -171,6 +181,31 @@ private:
     void saveKit();
     void loadKit();
     juce::Rectangle<int> panelArea() const;
+
+    // Computer keyboard state.
+    enum class KeyAction { Pad, Piano, OctaveDown, OctaveUp, Softer, Harder, Record, Loop, Keep, BankDown, BankUp, Toggle };
+    struct KeyBinding
+    {
+        int code = 0;          // for KeyPress::isKeyCurrentlyDown
+        char ch = 0;           // the character on the key
+        KeyAction action = KeyAction::Pad;
+        int arg = 0;           // pad (row * 4 + col on screen) or semitone
+        bool down = false;
+        int playing = -1;      // pad or note started by this key (released with it)
+    };
+    std::vector<KeyBinding> bindings;
+    int keyOctave = 4, velocityStep = 2;
+    void buildBindings();
+    void keyDown (KeyBinding&);
+    void keyUp (KeyBinding&);
+    void releaseAllKeys();
+    bool typingInText() const;
+    void keepIdea();
+    void showToast (const juce::String&);
+    void updateKeyButtons();
+    juce::String toastText;
+    double toastUntil = 0.0;
+    bool previewHeld = false;
 
     ui::TTLookAndFeel lookAndFeel;
     ui::DefaultLookAndFeelScope lookAndFeelScope { lookAndFeel };
@@ -208,6 +243,7 @@ private:
     // Pads
     juce::OwnedArray<juce::TextButton> bankButtons;
     juce::TextButton shuffleKitButton;
+    juce::TextButton keysButton, loopButton, layoutButton;
     juce::OwnedArray<PadButton> pads;
     juce::Slider outKnob;
     juce::Label outKnobLabel;

@@ -2,6 +2,7 @@
 #include "dsp/Analysis.h"
 #include "dsp/LibraryQuery.h"
 #include "SampleLoader.h"
+#include "dsp/KeyLayout.h"
 #include "dsp/Analysis.h"
 
 namespace ttmix::sampler
@@ -176,6 +177,17 @@ void PadButton::paint (juce::Graphics& g)
     g.setFont (hudFont (10.0f));
     g.setColour (colours::textDim);
     g.drawText (noteName (defaultNoteForPad (pad)), text.removeFromBottom (14.0f), juce::Justification::bottomLeft);
+    const auto keyLabel = editor.keyLabelForPad (pad);
+    if (keyLabel.isNotEmpty())
+    {
+        const auto keyBox = juce::Rectangle<float> (r.getRight() - 24.0f, r.getY() + 6.0f, 17.0f, 17.0f);
+        g.setColour (juce::Colour (0xff0b1218));
+        g.fillRoundedRectangle (keyBox, 3.0f);
+        g.setColour (colours::textDim);
+        g.drawRoundedRectangle (keyBox, 3.0f, 1.0f);
+        g.setFont (hudFont (10.5f, true));
+        g.drawText (keyLabel, keyBox, juce::Justification::centred);
+    }
     if (kit.isLoading (pad))
     {
         g.setColour (colours::accent);
@@ -684,7 +696,10 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     addAndMakeVisible (folderList);
 
     sampleList.setModel (this);
-    sampleList.addMouseListener (this, true); // Nem: hover a row to hear it
+    // Every click inside the editor comes here too: hold-to-hear in the list, keyboard focus back
+    // to the editor (computer keyboard), and Nem (hover a row to hear it).
+    addMouseListener (this, true);
+    setWantsKeyboardFocus (true);
     tasteButton.setButtonText (juce::String::fromUTF8 ("N\xe1\xba\xbeM"));
     tasteButton.setClickingTogglesState (true);
     tasteButton.setToggleState (true, juce::dontSendNotification);
@@ -845,6 +860,33 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     addAndMakeVisible (shuffleKitButton);
     for (int i = 0; i < padsPerBank; ++i)
         addAndMakeVisible (pads.add (new PadButton (*this)));
+
+    keysButton.setButtonText (juce::String::fromUTF8 ("B\xc3\x80N PH\xc3\x8dM"));
+    keysButton.setClickingTogglesState (true);
+    keysButton.setTooltip (juce::String::fromUTF8 ("Ch\xc6\xa1i b\xe1\xba\xb1ng b\xc3\xa0n ph\xc3\xadm m\xc3\xa1y t\xc3\xadnh: pad b\xc3\xaan tr\xc3\xa1i, ph\xc3\xadm \xc4\x91\xc3\xa0n b\xc3\xaan ph\xe1\xba\xa3i ( ` b\xe1\xba\xadt/t\xe1\xba\xaft )"));
+    keysButton.onClick = [this] {
+        proc.computerKeys.store (keysButton.getToggleState());
+        releaseAllKeys();
+        updateKeyButtons();
+        if (keysButton.getToggleState())
+            grabKeyboardFocus();
+    };
+    addAndMakeVisible (keysButton);
+    loopButton.setButtonText (juce::String::fromUTF8 ("L\xe1\xba\xb6P"));
+    loopButton.setClickingTogglesState (true);
+    loopButton.setTooltip (juce::String::fromUTF8 ("Gi\xe1\xbb\xaf pad l\xc3\xa0 \xc4\x91\xc3\xa1nh l\xe1\xba\xb7p theo n\xe1\xbb\x91t m\xc3\xb3" "c k\xc3\xa9p ( ph\xc3\xadm 7 )"));
+    loopButton.onClick = [this] { proc.setRepeat (loopButton.getToggleState()); };
+    addAndMakeVisible (loopButton);
+    layoutButton.setTooltip (juce::String::fromUTF8 ("B\xe1\xbb\x91 c\xe1\xbb\xa5" "c pad: PAD TH\xe1\xba\xacT (pad 1 d\xc6\xb0\xe1\xbb\x9bi tr\xc3\xa1i) ho\xe1\xba\xb7" "c M\xc3\x81Y T\xc3\x8dNH (pad 1 tr\xc3\xaan tr\xc3\xa1i)"));
+    layoutButton.onClick = [this] {
+        proc.padLayout.store (proc.padLayout.load() == 0 ? 1 : 0);
+        releaseAllKeys();
+        updateKeyButtons();
+        resized();
+    };
+    addAndMakeVisible (layoutButton);
+    buildBindings();
+    updateKeyButtons();
 
     outKnob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     outKnob.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 66, 18);
@@ -1240,8 +1282,6 @@ void SamplerEditor::listBoxItemClicked (int row, const juce::MouseEvent& e)
         return;
     if (e.getEventRelativeTo (&sampleList).x >= sampleList.getVisibleRowWidth() - 22)
         toggleFavourite (filtered[(size_t) row]);
-    else
-        auditionEntry (filtered[(size_t) row]);
 }
 
 void SamplerEditor::listBoxItemDoubleClicked (int row, const juce::MouseEvent&)
@@ -1329,6 +1369,20 @@ void SamplerEditor::timerCallback()
 
     for (auto* b : pads)
         b->setLevel (proc.engine.padLevel (b->getPad()));
+    // A key let go while the window had no focus (no key-up came): stop what it played.
+    for (auto& b : bindings)
+        if (b.down && ! juce::KeyPress::isKeyCurrentlyDown (b.code))
+        {
+            b.down = false;
+            keyUp (b);
+        }
+    if (toastUntil > 0.0 && juce::Time::getMillisecondCounterHiRes() > toastUntil)
+    {
+        toastUntil = 0.0;
+        repaint();
+    }
+    if (loopButton.getToggleState() != proc.getRepeat())
+        updateKeyButtons();
     songBar.poll();
     resampleBar.poll();
 
@@ -1575,17 +1629,276 @@ void SamplerEditor::resized()
     const int cell = 84, gx = px + 14, gy = 100;
     for (int i = 0; i < padsPerBank; ++i)
     {
-        const int row = 3 - i / 4, col = i % 4;
+        const int row = screenRowOfPad (i), col = i % 4;
         pads[i]->setBounds (gx + col * cell, gy + row * cell, cell, cell);
     }
     const int below = gy + 4 * cell + 10;
     const int knobH = juce::jmin (110, getHeight() - below - 30);
     macroStrip.setBounds (px + 10, below, 248, knobH + 18);
     resampleBar.setBounds (px + 12, macroStrip.getBottom() + 12, 340, 30);
+    {
+        const int ky = resampleBar.getBottom() + 8;
+        keysButton.setBounds (px + 14, ky, 96, 26);
+        loopButton.setBounds (px + 116, ky, 60, 26);
+        layoutButton.setBounds (px + 182, ky, 96, 26);
+    }
     outKnobLabel.setBounds (px + 254, below, 70, 18);
     outKnob.setBounds (px + 254, below + 18, 70, knobH);
 
     if (cookOverlay.isVisible())
         cookOverlay.setBounds (getLocalBounds());
 }
+// ---- Computer keyboard -------------------------------------------------------------------------
+
+namespace
+{
+    // Key code for KeyPress::isKeyCurrentlyDown. Windows: ' and ` have no translation in JUCE,
+    // so their virtual key codes are used.
+    int keyCodeFor (char c)
+    {
+        if (c == keylayout::enterKey)
+            return juce::KeyPress::returnKey;
+       #if JUCE_WINDOWS
+        if (c == '\'')
+            return 0xde; // VK_OEM_7
+        if (c == '`')
+            return 0xc0; // VK_OEM_3
+       #endif
+        return (int) c;
+    }
+}
+
+void SamplerEditor::buildBindings()
+{
+    bindings.clear();
+    auto add = [this] (char c, KeyAction a, int arg) {
+        KeyBinding b;
+        b.ch = c;
+        b.code = keyCodeFor (c);
+        b.action = a;
+        b.arg = arg;
+        bindings.push_back (b);
+    };
+    for (int row = 0; row < 4; ++row)
+        for (int col = 0; col < 4; ++col)
+            add (keylayout::padKeys[row][col], KeyAction::Pad, row * 4 + col);
+    for (const auto& k : keylayout::pianoKeys)
+        add (k.key, KeyAction::Piano, k.semitone);
+    add (keylayout::octaveDown, KeyAction::OctaveDown, 0);
+    add (keylayout::octaveUp, KeyAction::OctaveUp, 0);
+    add (keylayout::softer, KeyAction::Softer, 0);
+    add (keylayout::harder, KeyAction::Harder, 0);
+    add (keylayout::recordKey, KeyAction::Record, 0);
+    add (keylayout::loopKey, KeyAction::Loop, 0);
+    add (keylayout::keepKey, KeyAction::Keep, 0);
+    add (keylayout::bankDown, KeyAction::BankDown, 0);
+    add (keylayout::bankUp, KeyAction::BankUp, 0);
+    add (keylayout::toggleKey, KeyAction::Toggle, 0);
+}
+
+int SamplerEditor::screenRowOfPad (int indexInBank) const
+{
+    return keylayout::rowOfPad (indexInBank, (keylayout::PadLayout) proc.padLayout.load());
+}
+
+juce::String SamplerEditor::keyLabelForPad (int pad) const
+{
+    if (! proc.computerKeys.load() || pad / padsPerBank != bank)
+        return {};
+    const int i = pad % padsPerBank;
+    return juce::String::charToString ((juce::juce_wchar) keylayout::padKeys[screenRowOfPad (i)][i % 4]).toUpperCase();
+}
+
+void SamplerEditor::updateKeyButtons()
+{
+    keysButton.setToggleState (proc.computerKeys.load(), juce::dontSendNotification);
+    loopButton.setToggleState (proc.getRepeat(), juce::dontSendNotification);
+    layoutButton.setButtonText (proc.padLayout.load() == (int) keylayout::PadLayout::Computer ? juce::String::fromUTF8 ("M\xc3\x81Y T\xc3\x8dNH") : juce::String::fromUTF8 ("PAD TH\xe1\xba\xacT"));
+    for (auto* b : pads)
+        b->repaint();
+}
+
+bool SamplerEditor::typingInText() const
+{
+    auto* f = juce::Component::getCurrentlyFocusedComponent();
+    return dynamic_cast<juce::TextEditor*> (f) != nullptr;
+}
+
+bool SamplerEditor::keyPressed (const juce::KeyPress& key)
+{
+    if (key.isKeyCode (juce::KeyPress::escapeKey))
+    {
+        proc.stopPreview();
+        return true;
+    }
+    if (typingInText() || key.getModifiers().isCommandDown() || key.getModifiers().isAltDown()
+        || key.getModifiers().isCtrlDown())
+        return false;
+    // Our keys are handled on up / down (keyStateChanged); here they are only swallowed so the
+    // host does not get them as shortcuts while the keyboard plays.
+    const auto lower = juce::CharacterFunctions::toLowerCase ((juce::juce_wchar) key.getKeyCode());
+    const auto text = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
+    for (const auto& b : bindings)
+        if (lower == (juce::juce_wchar) b.code || text == (juce::juce_wchar) b.ch
+            || (b.ch == keylayout::enterKey && key.isKeyCode (juce::KeyPress::returnKey)))
+            return proc.computerKeys.load() || b.action == KeyAction::Toggle;
+    return false;
+}
+
+bool SamplerEditor::keyStateChanged (bool)
+{
+    const bool blocked = typingInText();
+    const auto mods = juce::ModifierKeys::currentModifiers;
+    const bool shortcut = mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown();
+    bool used = false;
+    for (auto& b : bindings)
+    {
+        const bool down = juce::KeyPress::isKeyCurrentlyDown (b.code);
+        if (down == b.down)
+            continue;
+        if (down && (blocked || shortcut || (! proc.computerKeys.load() && b.action != KeyAction::Toggle)))
+            continue;
+        b.down = down;
+        if (down)
+            keyDown (b);
+        else
+            keyUp (b);
+        used = true;
+    }
+    return used;
+}
+
+void SamplerEditor::keyDown (KeyBinding& b)
+{
+    const float velocity = (float) keylayout::velocitySteps[(size_t) velocityStep] / 127.0f;
+    switch (b.action)
+    {
+        case KeyAction::Pad:
+        {
+            const int pad = bank * padsPerBank + keylayout::padAt (b.arg / 4, b.arg % 4, (keylayout::PadLayout) proc.padLayout.load());
+            b.playing = pad;
+            proc.triggerPad (pad, true, velocity);
+            break;
+        }
+        case KeyAction::Piano:
+        {
+            const int note = keylayout::noteFor (b.arg, keyOctave);
+            b.playing = note;
+            keysView.pressNote (note, velocity);
+            break;
+        }
+        case KeyAction::OctaveDown: keyOctave = juce::jmax (keylayout::minOctave, keyOctave - 1); showToast (juce::String::fromUTF8 ("QU\xc3\x83NG ") + String (keyOctave)); break;
+        case KeyAction::OctaveUp: keyOctave = juce::jmin (keylayout::maxOctave, keyOctave + 1); showToast (juce::String::fromUTF8 ("QU\xc3\x83NG ") + String (keyOctave)); break;
+        case KeyAction::Softer: velocityStep = juce::jmax (0, velocityStep - 1); showToast (juce::String::fromUTF8 ("L\xe1\xbb\xb0" "C ") + String (keylayout::velocitySteps[(size_t) velocityStep])); break;
+        case KeyAction::Harder: velocityStep = juce::jmin ((int) keylayout::velocitySteps.size() - 1, velocityStep + 1); showToast (juce::String::fromUTF8 ("L\xe1\xbb\xb0" "C ") + String (keylayout::velocitySteps[(size_t) velocityStep])); break;
+        case KeyAction::Record: resampleBar.toggle (-1); break;
+        case KeyAction::Loop:
+            proc.setRepeat (! proc.getRepeat());
+            updateKeyButtons();
+            break;
+        case KeyAction::Keep: keepIdea(); break;
+        case KeyAction::BankDown: setBank (bank - 1); break;
+        case KeyAction::BankUp: setBank (bank + 1); break;
+        case KeyAction::Toggle:
+            proc.computerKeys.store (! proc.computerKeys.load());
+            releaseAllKeys();
+            updateKeyButtons();
+            break;
+    }
+}
+
+void SamplerEditor::keyUp (KeyBinding& b)
+{
+    if (b.playing < 0)
+        return;
+    if (b.action == KeyAction::Pad)
+        proc.triggerPad (b.playing, false);
+    else if (b.action == KeyAction::Piano)
+        keysView.releaseNote (b.playing);
+    b.playing = -1;
+}
+
+void SamplerEditor::releaseAllKeys()
+{
+    for (auto& b : bindings)
+    {
+        keyUp (b);
+        b.down = false;
+    }
+}
+
+void SamplerEditor::keepIdea()
+{
+    const auto temp = proc.keepLastMinute();
+    if (! temp.existsAsFile())
+    {
+        showToast (juce::String::fromUTF8 ("CH\xc6\xaf" "A C\xc3\x93 N\xe1\xbb\x90T N\xc3\x80O"));
+        return;
+    }
+    const auto folder = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+                            .getChildFile ("Bep Anh Trung 2")
+                            .getChildFile ("Y tuong");
+    folder.createDirectory();
+    const auto dest = folder.getNonexistentChildFile ("Y tuong " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M%S"), ".mid");
+    if (temp.copyFileTo (dest))
+        showToast (juce::String::fromUTF8 ("\xc4\x90\xc3\x83 GI\xe1\xbb\xae  \xc2\xb7  ") + dest.getFileName());
+}
+
+void SamplerEditor::paintOverChildren (juce::Graphics& g)
+{
+    if (toastUntil <= 0.0 || toastText.isEmpty())
+        return;
+    const auto f = hudFont (13.0f, true);
+    const int w = (int) juce::GlyphArrangement::getStringWidth (f, toastText) + 40;
+    const auto box = juce::Rectangle<int> (w, 34).withCentre ({ getWidth() / 2, getHeight() - 40 }).toFloat();
+    g.setColour (juce::Colour (0xee08121a));
+    g.fillRoundedRectangle (box, 6.0f);
+    g.setColour (colours::accent);
+    g.drawRoundedRectangle (box, 6.0f, 1.5f);
+    g.setFont (f);
+    g.drawText (toastText, box, juce::Justification::centred);
+}
+
+void SamplerEditor::showToast (const juce::String& text)
+{
+    toastText = text;
+    toastUntil = juce::Time::getMillisecondCounterHiRes() + 1800.0;
+    repaint();
+}
+
+void SamplerEditor::holdPreview (bool held)
+{
+    previewHeld = held;
+}
+
+void SamplerEditor::mouseDown (const juce::MouseEvent& e)
+{
+    // The keyboard plays again after a click anywhere but a text field.
+    if (proc.computerKeys.load() && dynamic_cast<juce::TextEditor*> (e.eventComponent) == nullptr
+        && dynamic_cast<juce::ComboBox*> (e.eventComponent) == nullptr && ! e.eventComponent->isCurrentlyBlockedByAnotherModalComponent())
+        grabKeyboardFocus();
+
+    // Library list: a sample plays while the mouse is held on it.
+    if (e.eventComponent != &sampleList && ! sampleList.isParentOf (e.eventComponent))
+        return;
+    if (e.mods.isPopupMenu())
+        return;
+    const auto p = e.getEventRelativeTo (&sampleList).getPosition();
+    const int row = sampleList.getRowContainingPosition (p.x, p.y);
+    if (! juce::isPositiveAndBelow (row, (int) filtered.size()) || p.x >= sampleList.getVisibleRowWidth() - 22)
+        return;
+    auditionEntry (filtered[(size_t) row]);
+    tastedRow = row;
+    previewHeld = true;
+}
+
+void SamplerEditor::mouseUp (const juce::MouseEvent&)
+{
+    if (previewHeld)
+    {
+        previewHeld = false;
+        proc.stopPreview();
+    }
+}
+
 } // namespace ttmix::sampler

@@ -54,12 +54,23 @@ public:
     // Plays a file from the library once (the preview slot), at the song's tempo (loops) and key
     // (loops and pitched sounds). Message thread.
     void preview (const juce::File&, bool loop = false, bool pitched = false);
-    void stopPreview() { previewRequest.store (2); }
+    void stopPreview()
+    {
+        previewPath = {}; // a sample still loading must not start after the stop
+        previewRequest.store (2);
+    }
     // Plays part of a file (a chop slice); the file is loaded whole. Message thread.
     void previewSlice (const juce::File&, float start, float end);
 
     // A pad hit from the UI (always the pad, also in keys mode). Message thread.
-    void triggerPad (int pad, bool down);
+    void triggerPad (int pad, bool down, float velocity = 0.85f);
+    // A note of the keys from the UI (on-screen or computer keyboard), never a pad. velocity 0 = off.
+    void playKey (int note, float velocity);
+    // Note repeat: pads held in the UI play again every sixteenth note.
+    void setRepeat (bool on) { repeat.store (on); }
+    bool getRepeat() const noexcept { return repeat.load(); }
+    // The keys' own sound: the root note follows the sample once it is analysed. Message thread.
+    void assignKeysSound (const juce::File&, Tag);
     // MIDI learn for the macros: the next CC moved is bound to macro i (-1 cancels).
     void learnMacro (int i) { learning.store (i); }
     int getLearning() const noexcept { return learning.load(); }
@@ -73,6 +84,10 @@ public:
     // Lay mau lai: writes the engine's recording as a WAV (silence trimmed) in
     // Documents/Bep Anh Trung 2/Resample and returns it (none: nothing heard).
     juce::File saveRecording (const juce::String& name);
+
+    // UI choices kept with the project: pad layout (keylayout::PadLayout), computer keyboard on.
+    std::atomic<int> padLayout { 0 };
+    std::atomic<bool> computerKeys { true };
 
     // Host tempo seen by the last block (0 = none).
     double getHostBpm() const noexcept { return hostBpm.load(); }
@@ -142,8 +157,15 @@ private:
     double currentRate = 44100.0;
     void pushNote (double time, int note, float velocity) noexcept;
     std::atomic<int> previewRequest { 0 }; // 1 = start, 2 = stop
-    juce::AbstractFifo padFifo { 128 };     // UI pad hits: pad * 2 + (down ? 1 : 0)
+    juce::AbstractFifo padFifo { 128 };     // UI pad hits: velocity (0..127) << 16 | pad * 2 + (down ? 1 : 0)
     std::array<int, 128> padEvents {};
+    juce::AbstractFifo keyFifo { 128 };     // UI keys: note << 8 | velocity (0..127, 0 = off)
+    std::array<int, 128> keyEvents {};
+    std::atomic<bool> repeat { false };
+    std::array<float, numPads> uiHeld {};   // audio thread: velocity of pads held in the UI (0 = up)
+    int numUiHeld = 0;
+    double repeatCountdown = 0.0;           // samples to the next repeat
+    bool keysAutoRoot = false;              // message thread
     std::atomic<double> hostBpm { 0.0 };
     std::atomic<int> statesPending { 0 };   // setStateInformation calls waiting for the message thread
     juce::String previewPath;
