@@ -1,4 +1,5 @@
 #include "KitModel.h"
+#include "dsp/KeyZones.h"
 #include "SampleLoader.h"
 #include "Recipes.h"
 #include "dsp/Scales.h"
@@ -274,6 +275,35 @@ void KitModel::syncChains()
 
 void KitModel::buildZones (KitSnapshot& snap) const
 {
+    snap.songKey = song.key;
+    snap.songMinor = song.minor;
+
+    // The keys' own zones (a folder): each sound from its root, the notes between from the
+    // nearest sound (pitched up or down).
+    {
+        std::vector<int> zoneSlots, roots;
+        for (int z = 0; z < numKeyZones; ++z)
+        {
+            const auto& s = slots[(size_t) (keyZoneBase + z)];
+            if (s.loading || s.sample == nullptr || s.root < 0)
+                continue;
+            zoneSlots.push_back (keyZoneBase + z);
+            roots.push_back (s.root);
+        }
+        if (! roots.empty())
+        {
+            const auto map = mapKeyZones (roots);
+            for (int n = 0; n < 128; ++n)
+                if (map[(size_t) n] >= 0)
+                {
+                    snap.zonePad[(size_t) n] = (int16_t) zoneSlots[(size_t) map[(size_t) n]];
+                    snap.zoneRoot[(size_t) n] = (int8_t) roots[(size_t) map[(size_t) n]];
+                }
+            snap.keyZones = true;
+            return;
+        }
+    }
+
     if (! keys.multi)
         return;
     // Roots of the pads in the source pad's bank: the source pad's root note, the others their
@@ -656,6 +686,77 @@ void KitModel::clearPad (int slot)
     publish();
 }
 
+void KitModel::assignKeyZones (const std::vector<KeyZone>& zones)
+{
+    for (int z = 0; z < numKeyZones; ++z)
+        slots[(size_t) (keyZoneBase + z)] = Slot {};
+    slots[(size_t) keysSlot] = Slot {};
+    PadSettings p;
+    p.oneShot = false;   // the note sounds while the key is held
+    p.releaseMs = 250.0f;
+    for (int z = 0; z < numKeyZones && z < (int) zones.size(); ++z)
+    {
+        const int slot = keyZoneBase + z;
+        slots[(size_t) slot].root = zones[(size_t) z].root;
+        slots[(size_t) slot].settings = p;
+        assign (slot, zones[(size_t) z].file, Tag::Keys, false);
+    }
+    publish();
+}
+
+void KitModel::clearKeyZones()
+{
+    for (int z = 0; z < numKeyZones; ++z)
+        slots[(size_t) (keyZoneBase + z)] = Slot {};
+    publish();
+}
+
+int KitModel::keyZoneCount() const
+{
+    int n = 0;
+    for (int z = 0; z < numKeyZones; ++z)
+        n += slots[(size_t) (keyZoneBase + z)].path.isNotEmpty() ? 1 : 0;
+    return n;
+}
+
+void KitModel::setZoneRoot (int slot, int root)
+{
+    if (slot < keyZoneBase || slot >= numSlots)
+        return;
+    slots[(size_t) slot].root = juce::jlimit (-1, 127, root);
+    publish();
+}
+
+void KitModel::shiftZoneRoots (int semitones)
+{
+    for (int z = 0; z < numKeyZones; ++z)
+    {
+        auto& s = slots[(size_t) (keyZoneBase + z)];
+        if (s.root >= 0)
+            s.root = juce::jlimit (0, 127, s.root + semitones);
+    }
+    publish();
+}
+
+bool KitModel::zonesLoading() const
+{
+    for (int z = 0; z < numKeyZones; ++z)
+        if (slots[(size_t) (keyZoneBase + z)].loading)
+            return true;
+    return false;
+}
+
+bool KitModel::isZoneRoot (int note) const
+{
+    for (int z = 0; z < numKeyZones; ++z)
+    {
+        const auto& s = slots[(size_t) (keyZoneBase + z)];
+        if (s.path.isNotEmpty() && s.root == note)
+            return true;
+    }
+    return false;
+}
+
 void KitModel::clearAll()
 {
     for (int i = 0; i < numPads; ++i)
@@ -934,6 +1035,20 @@ juce::ValueTree KitModel::toTree() const
     k.setProperty ("bend", keys.bendRange, nullptr);
     k.setProperty ("multi", keys.multi, nullptr);
     k.setProperty ("split", keys.split, nullptr);
+    k.setProperty ("followSong", keys.followSong, nullptr);
+    for (int z = 0; z < numKeyZones; ++z)
+    {
+        const auto& zs = slots[(size_t) (keyZoneBase + z)];
+        if (zs.path.isEmpty())
+            continue;
+        juce::ValueTree zone ("Zone");
+        zone.setProperty ("path", zs.path, nullptr);
+        zone.setProperty ("root", zs.root, nullptr);
+        if (zs.size >= 0)
+            zone.setProperty ("size", juce::String (zs.size), nullptr);
+        writePad (zone, zs.settings);
+        k.appendChild (zone, nullptr);
+    }
     {
         const auto& ks = slots[(size_t) keysSlot];
         if (ks.path.isNotEmpty())
@@ -970,6 +1085,8 @@ void KitModel::fromTree (const juce::ValueTree& kit)
     for (int i = 0; i < numPads; ++i)
         slots[(size_t) i] = Slot {};
     slots[(size_t) keysSlot] = Slot {};
+    for (int z = 0; z < numKeyZones; ++z)
+        slots[(size_t) (keyZoneBase + z)] = Slot {};
     fx.fill (PadFxSettings {});
 
     for (const auto& pad : kit)
@@ -1029,6 +1146,24 @@ void KitModel::fromTree (const juce::ValueTree& kit)
         if (slots[(size_t) keysSlot].size < 0)
             slots[(size_t) keysSlot].size = savedSize;
         slots[(size_t) keysSlot].settings = readPad (sound);
+    }
+    keys.followSong = (bool) k.getProperty ("followSong", false);
+    int z = 0;
+    for (const auto& zone : k)
+    {
+        if (! zone.hasType ("Zone") || z >= numKeyZones)
+            continue;
+        const juce::String zp = zone.getProperty ("path").toString();
+        if (! juce::File::isAbsolutePath (zp))
+            continue;
+        const int slot = keyZoneBase + z++;
+        const auto savedSize = zone.getProperty ("size", "-1").toString().getLargeIntValue();
+        slots[(size_t) slot].size = savedSize;
+        slots[(size_t) slot].root = juce::jlimit (-1, 127, (int) zone.getProperty ("root", -1));
+        slots[(size_t) slot].settings = readPad (zone);
+        assign (slot, juce::File (zp), Tag::Keys, false);
+        if (slots[(size_t) slot].size < 0)
+            slots[(size_t) slot].size = savedSize;
     }
 
     for (const auto& send : kit)

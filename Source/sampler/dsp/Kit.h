@@ -16,7 +16,9 @@ constexpr int numPads = 128;         // 16 pads x 8 banks
 constexpr int padsPerBank = 16;
 constexpr int previewSlot = numPads; // extra slot used to audition samples from the library
 constexpr int keysSlot = numPads + 1; // the keys' own sound (piano...), apart from the pads
-constexpr int numSlots = numPads + 2;
+constexpr int keyZoneBase = numPads + 2; // a folder dropped on the keys: one sound per zone
+constexpr int numKeyZones = 64;
+constexpr int numSlots = keyZoneBase + numKeyZones;
 constexpr int numOutputs = 16;       // stereo outputs: main + 15
 constexpr int numChokeGroups = 8;
 
@@ -120,7 +122,20 @@ struct KeysSettings
                               // each from its detected note (zones below)
     bool split = true;        // on: notes below keysSplitNote still play the pads (one MIDI track
                               // plays drums and keys); off: every note plays the keys
+    bool followSong = false;  // the scale lock takes the song's key (and major / minor when off)
 };
+
+// Scale lock the keys play with: their own, or the song's key when they follow it.
+inline void keysScaleFor (const KeysSettings& k, int songKey, bool songMinor, int& scale, int& key) noexcept
+{
+    scale = k.scale;
+    key = k.scaleKey;
+    if (! k.followSong || songKey < 0)
+        return;
+    key = songKey;
+    if (scale == 0)
+        scale = songMinor ? 5 : 4; // Scale::Minor / Scale::Major
+}
 
 // With split keys, the pads keep C1..D#2 (bank A) and everything below; the keys start at E2.
 constexpr int keysSplitNote = 52;
@@ -186,6 +201,9 @@ struct KitSnapshot
     // Multi-sample keys: for each played note, the pad and its root note (-1 = no zone).
     std::array<int16_t, 128> zonePad {};
     std::array<int8_t, 128> zoneRoot {};
+    bool keyZones = false;    // the zones are the keys' own sounds (a folder), not the pads
+    int songKey = -1;         // the song's key, for keys that follow it (keysScaleFor)
+    bool songMinor = true;
 
     // FX: settings and the running chain of each pad (null = no FX), and the 2 send buses.
     std::array<PadFxSettings, numPads> fx {};

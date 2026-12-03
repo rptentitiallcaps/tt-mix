@@ -22,6 +22,7 @@
 #include "sampler/Recipes.h"
 #include "sampler/dsp/KeyLayout.h"
 #include "sampler/dsp/FolderTree.h"
+#include "sampler/dsp/KeyZones.h"
 #include "sampler/dsp/SoundClass.h"
 
 #include <algorithm>
@@ -1857,6 +1858,101 @@ void testSamplerKeyboard()
     }
 }
 
+void testKeyZones()
+{
+    using namespace ttmix::sampler;
+    // Notes in file names, middle C = C4 = 60.
+    check (noteFromFileName ("Cello_Sus_C4_vl1") == 60 && noteFromFileName ("Piano-F#3") == 54 && noteFromFileName ("harp Db5") == 73
+               && noteFromFileName ("Glock_Cs6_rr2") == 85 && noteFromFileName ("bass a1") == 33 && noteFromFileName ("Kick-C-1") == 0,
+           "Key zones: notes from file names", noteFromFileName ("Piano-F#3"));
+    check (noteFromFileName ("Cello long") == -1 && noteFromFileName ("Bell 12") == -1 && noteFromFileName ("Choir A12") == -1
+               && noteFromFileName ("Strings") == -1,
+           "Key zones: no note in words or numbers", 0.0);
+    // First sound of each note (sorted names: velocity layer 1), notes in order, unnamed last.
+    {
+        const std::vector<int> roots { 60, 60, 48, -1, 72, 48 };
+        const auto pick = pickKeyZones (roots, 64);
+        check (pick == std::vector<int> ({ 2, 0, 4 }), "Key zones: one sound per note, unnamed left out", (double) pick.size());
+        check (pickKeyZones ({ -1, -1 }, 64).size() == 2, "Key zones: no names, every sound (note found on load)", 2.0);
+        // Real names (VCSL): the sustain at a middle velocity, never the release tail.
+        const std::vector<std::string> files { "Kawai/Releases/GPiano_rel_C4_v3_rr1_Player.wav", "Kawai/Sustains/GPiano_sus_C4_v1_rr1_Player.wav",
+                                               "Kawai/Sustains/GPiano_sus_C4_v3_rr1_Player.wav", "Kawai/Sustains/GPiano_sus_C4_v3_rr2_Player.wav",
+                                               "Kawai/Releases/GPiano_rel_A#-1_v3_rr1_Player.wav" };
+        std::vector<int> r, pen;
+        for (const auto& f : files)
+        {
+            const auto name = f.substr (f.rfind ('/') + 1);
+            r.push_back (noteFromFileName (name.substr (0, name.rfind ('.'))));
+            pen.push_back (zonePenalty (f));
+        }
+        const auto best = pickKeyZones (r, 64, pen);
+        check (r[4] == 10 && best == std::vector<int> ({ 2 }), "Key zones: sustain v3 rr1 wins, releases left out", best.empty() ? -1.0 : best[0]);
+        std::vector<int> many;
+        for (int n = 0; n < 100; ++n)
+            many.push_back (n + 10);
+        check (pickKeyZones (many, 64).size() == 64, "Key zones: at most 64", 64.0);
+    }
+    // Octave naming: names a octave low (middle C = C3) are moved up by the notes heard.
+    {
+        std::vector<std::pair<int, float>> low { { 48, 60.1f }, { 55, 66.9f }, { 60, 72.0f }, { 64, 76.2f }, { 67, 55.0f } };
+        check (zoneOctaveFix (low) == 12, "Key zones: names an octave low are fixed", zoneOctaveFix (low));
+        std::vector<std::pair<int, float>> right { { 48, 48.1f }, { 55, 55.0f }, { 60, 72.0f }, { 64, 64.2f } };
+        check (zoneOctaveFix (right) == 0, "Key zones: names right, one octave error ignored", zoneOctaveFix (right));
+        check (zoneOctaveFix ({ { 60, 72.0f }, { 62, 74.0f } }) == 0, "Key zones: too few to decide", 0.0);
+    }
+    // Every note plays the nearest sound (the lower one on a tie).
+    {
+        const auto map = mapKeyZones ({ 48, 60, 72 });
+        check (map[48] == 0 && map[53] == 0 && map[54] == 0 && map[55] == 1 && map[66] == 1 && map[67] == 2 && map[0] == 0 && map[127] == 2,
+               "Key zones: nearest sound for each note", map[54]);
+    }
+    // Scale lock from the song's key.
+    {
+        KeysSettings k;
+        int scale = -1, key = -1;
+        keysScaleFor (k, 2, true, scale, key);
+        check (scale == 0 && key == 0, "Keys: own scale when not following the song", scale);
+        k.followSong = true;
+        keysScaleFor (k, 2, true, scale, key);
+        check (scale == (int) Scale::Minor && key == 2, "Keys: follow the song's key (D minor)", key);
+        k.scale = (int) Scale::PentaMajor;
+        keysScaleFor (k, 7, false, scale, key);
+        check (scale == (int) Scale::PentaMajor && key == 7, "Keys: song key with the chosen scale", key);
+    }
+    // Engine: a folder on the keys plays each zone from its root, and beats the single keys sound.
+    {
+        const double sr = 48000.0;
+        EngineRig rig (sr, 2);
+        auto low = makeSample (sineData (sr, 220.0, 1.0), sr);   // A3 = 57
+        auto high = makeSample (sineData (sr, 880.0, 1.0), sr);  // A5 = 81
+        auto single = makeSample (sineData (sr, 1000.0, 1.0), sr);
+        rig.kit.samples[(size_t) keysSlot] = single.get();
+        rig.kit.samples[(size_t) keyZoneBase] = low.get();
+        rig.kit.samples[(size_t) keyZoneBase + 1] = high.get();
+        for (int n = 0; n < 128; ++n)
+        {
+            rig.kit.zonePad[(size_t) n] = (int16_t) (n < 70 ? keyZoneBase : keyZoneBase + 1);
+            rig.kit.zoneRoot[(size_t) n] = (int8_t) (n < 70 ? 57 : 81);
+        }
+        rig.kit.keyZones = true;
+        rig.kit.keys.enabled = true;
+        for (int z = 0; z < 2; ++z)
+        {
+            rig.kit.pads[(size_t) (keyZoneBase + z)].oneShot = false;
+            rig.kit.pads[(size_t) (keyZoneBase + z)].releaseMs = 10.0f;
+        }
+        rig.engine.keyOn (69, 1.0f); // A4: zone A3 an octave up = 440
+        rig.run (9600);
+        const double a4 = zeroCrossHz (rig.out[0], 2400, sr);
+        rig.engine.keyOff (69);
+        rig.run (9600);
+        rig.engine.keyOn (81, 1.0f); // A5: zone A5 at its own pitch
+        rig.run (9600);
+        const double a5 = zeroCrossHz (rig.out[0], 2400, sr);
+        check (std::abs (a4 - 440.0) < 12.0 && std::abs (a5 - 880.0) < 20.0, "Keys: folder zones play at the right pitch", a4);
+    }
+}
+
 void testSamplerPhase6()
 {
     using namespace ttmix::sampler;
@@ -2515,6 +2611,7 @@ int main (int argc, char** argv)
     testSamplerPhase6();
     testSamplerKeyboard();
     testFolderTree();
+    testKeyZones();
     testSoundClass();
     testSampleAnalysis();
     testStretch();

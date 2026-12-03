@@ -39,6 +39,49 @@ private:
     bool updating = false;
 };
 
+// A button that also takes a sound dropped on it (from the list or from Explorer).
+class DropButton : public juce::TextButton, public juce::DragAndDropTarget, public juce::FileDragAndDropTarget
+{
+public:
+    using juce::TextButton::TextButton;
+    std::function<void (const juce::StringArray&)> onDrop; // sounds and folders
+    bool isInterestedInDragSource (const SourceDetails&) override;
+    void itemDragEnter (const SourceDetails&) override { setHover (true); }
+    void itemDragExit (const SourceDetails&) override { setHover (false); }
+    void itemDropped (const SourceDetails&) override;
+    bool isInterestedInFileDrag (const juce::StringArray&) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override { setHover (true); }
+    void fileDragExit (const juce::StringArray&) override { setHover (false); }
+    void filesDropped (const juce::StringArray&, int, int) override;
+    void paintOverChildren (juce::Graphics&) override;
+
+private:
+    void setHover (bool on) { hover = on; repaint(); }
+    bool hover = false;
+};
+
+// The keys' own sound, shown under the pads: drop a sound here for the keys (MIDI, letter keys).
+class KeysSoundBox : public juce::Component, public juce::DragAndDropTarget, public juce::FileDragAndDropTarget,
+                     public juce::SettableTooltipClient
+{
+public:
+    explicit KeysSoundBox (SamplerEditor&);
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    bool isInterestedInDragSource (const SourceDetails&) override;
+    void itemDragEnter (const SourceDetails&) override { hover = true; repaint(); }
+    void itemDragExit (const SourceDetails&) override { hover = false; repaint(); }
+    void itemDropped (const SourceDetails&) override;
+    bool isInterestedInFileDrag (const juce::StringArray&) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override { hover = true; repaint(); }
+    void fileDragExit (const juce::StringArray&) override { hover = false; repaint(); }
+    void filesDropped (const juce::StringArray&, int, int) override;
+
+private:
+    SamplerEditor& editor;
+    bool hover = false;
+};
+
 class PadButton : public juce::Component, public juce::DragAndDropTarget, public juce::FileDragAndDropTarget
 {
 public:
@@ -94,6 +137,7 @@ public:
     int contentHeight() const { return juce::jmax (1, (int) rows.size()) * rowHeight; }
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override; // a folder dragged out (onto the keys)
 
     bool isInterestedInDragSource (const SourceDetails&) override;
     void itemDragMove (const SourceDetails&) override;
@@ -175,6 +219,11 @@ public:
     void assignFiles (int firstPad, const juce::StringArray& paths);
     void shufflePad (int pad);
     void addPackFolder();
+    // The keys' own sound (MIDI notes, letter keys): one file, or a folder / several files
+    // spread over the keys by the notes in their names.
+    void assignKeysPaths (const juce::StringArray&);
+    int getKeyOctave() const noexcept { return keyOctave; }
+    void setKeyOctave (int);                  // octave of the letter keys (A = C of it)
     // fromFiles: only these files (collections chosen in Nau nhanh), else the folders in folderMask.
     std::vector<PackLibrary::Entry> entriesFor (Tag, const std::vector<bool>* folderMask,
                                                 const std::set<juce::String>* fromFiles = nullptr) const;
@@ -267,7 +316,7 @@ private:
 
     // Top bar
     juce::TextButton cookButton, saveButton, openButton, packButton;
-    juce::OwnedArray<juce::TextButton> tabs;
+    juce::OwnedArray<DropButton> tabs;
 
     // Library
     juce::TextEditor search;
@@ -297,6 +346,7 @@ private:
     juce::OwnedArray<juce::TextButton> bankButtons;
     juce::TextButton shuffleKitButton;
     juce::TextButton keysButton, loopButton, layoutButton;
+    KeysSoundBox keysSound { *this };
     juce::OwnedArray<PadButton> pads;
     juce::Slider outKnob;
     juce::Label outKnobLabel;

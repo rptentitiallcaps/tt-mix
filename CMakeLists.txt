@@ -68,6 +68,7 @@ set(TTSAMPLER_DSP_SOURCES
     Source/sampler/dsp/SoundClass.cpp
     Source/sampler/dsp/KeyLayout.h
     Source/sampler/dsp/FolderTree.h
+    Source/sampler/dsp/KeyZones.h
     Source/sampler/dsp/Stretch.h
     Source/sampler/dsp/Stretch.cpp
     Source/sampler/dsp/PadFx.h
