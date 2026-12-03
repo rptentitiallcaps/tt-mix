@@ -119,6 +119,34 @@ private:
     const KitModel& kit;
 };
 
+// Octave switch above the keyboard: chevrons either side, one lit cell per octave (the note the
+// A key plays). Click a cell to jump, scroll to step; Z / X do the same from the computer keys.
+class OctaveSelector : public juce::Component,
+                       public juce::SettableTooltipClient
+{
+public:
+    OctaveSelector();
+
+    std::function<int()> getOctave;
+    std::function<void (int)> setOctave;
+    int lowest = 1, highest = 7;
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+
+private:
+    enum Part { none = -100, down = -1, up = -2 };   // >= 0: an octave cell
+    int partAt (juce::Point<float>) const;
+    juce::Rectangle<float> downArea() const, upArea() const, cellArea (int index) const;
+    void step (int delta);
+    int hover = none, pressed = none;
+    float wheel = 0.0f;
+};
+
 class KeysView : public juce::Component,
                  public juce::DragAndDropTarget,
                  public juce::FileDragAndDropTarget,
@@ -164,8 +192,8 @@ private:
     juce::Slider rootKnob, glideKnob, bendKnob;
     juce::Label rootLabel, glideLabel, bendLabel, scaleLabel, keyLabel, modeLabel;
     juce::ComboBox scaleBox, keyBox;
-    juce::TextButton detectButton, octaveDown, octaveUp, followSong;
-    juce::Label octaveLabel;
+    juce::TextButton detectButton, followSong;
+    OctaveSelector octave;
     ScaleKeyboard keyboard;
     ui::DeviceLookAndFeel knobLook;
     bool updating = false;
