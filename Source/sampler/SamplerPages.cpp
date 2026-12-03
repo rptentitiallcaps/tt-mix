@@ -2,6 +2,7 @@
 #include "SamplerEditor.h"
 #include "SampleLoader.h"
 #include "dsp/Scales.h"
+#include "dsp/KeyLayout.h"
 #include "dsp/Slicer.h"
 #include "dsp/Analysis.h"
 
@@ -645,7 +646,9 @@ void ScaleKeyboard::drawWhiteNote (int note, juce::Graphics& g, juce::Rectangle<
                                    juce::Colour, juce::Colour)
 {
     const auto& k = kit.getKeys();
-    const bool in = inScale (note, k.scale, k.scaleKey);
+    int scale = 0, key = 0;
+    keysScaleFor (k, kit.getSong().key, kit.getSong().minor, scale, key);
+    const bool in = inScale (note, scale, key);
     g.setColour (in ? juce::Colour (0xffdbe6eb) : juce::Colour (0xff6b7880));
     g.fillRect (area);
     if (isOver)
@@ -655,10 +658,20 @@ void ScaleKeyboard::drawWhiteNote (int note, juce::Graphics& g, juce::Rectangle<
         g.setColour (colours::accent);
         g.fillRect (area);
     }
-    if (note == k.rootNote)
+    if (kit.keyZoneCount() > 0 ? kit.isZoneRoot (note) : note == k.rootNote)
     {
         g.setColour (juce::Colour (0xffffd75a));
         g.fillEllipse (area.getCentreX() - 4.0f, area.getBottom() - 28.0f, 8.0f, 8.0f);
+    }
+    // The keys the letter keys play.
+    if (lettersFrom != nullptr)
+    {
+        const int from = lettersFrom();
+        if (from >= 0 && note >= from && note < from + (int) keylayout::pianoKeys.back().semitone + 1)
+        {
+            g.setColour (colours::accent.withAlpha (0.8f));
+            g.fillRect (area.getX() + 1.0f, area.getBottom() - 3.0f, area.getWidth() - 2.0f, 3.0f);
+        }
     }
     g.setColour (juce::Colour (0xff1a252c));
     g.drawLine (area.getRight(), area.getY(), area.getRight(), area.getBottom(), 1.0f);
@@ -676,7 +689,9 @@ void ScaleKeyboard::drawBlackNote (int note, juce::Graphics& g, juce::Rectangle<
                                    juce::Colour)
 {
     const auto& k = kit.getKeys();
-    const bool in = inScale (note, k.scale, k.scaleKey);
+    int scale = 0, key = 0;
+    keysScaleFor (k, kit.getSong().key, kit.getSong().minor, scale, key);
+    const bool in = inScale (note, scale, key);
     g.setColour (in ? juce::Colour (0xff05090c) : juce::Colour (0xff2a3238));
     g.fillRect (area);
     if (isOver)
@@ -689,7 +704,7 @@ void ScaleKeyboard::drawBlackNote (int note, juce::Graphics& g, juce::Rectangle<
         g.setColour (colours::accent);
         g.fillRect (area);
     }
-    if (note == k.rootNote)
+    if (kit.keyZoneCount() > 0 ? kit.isZoneRoot (note) : note == k.rootNote)
     {
         g.setColour (juce::Colour (0xffffd75a));
         g.fillEllipse (area.getCentreX() - 3.5f, area.getBottom() - 14.0f, 7.0f, 7.0f);
@@ -720,6 +735,7 @@ KeysView::KeysView (SamplerEditor& e) : editor (e), keyboard (keyState, e.proc.k
     clearSound.setTooltip (juce::String::fromUTF8 ("B\xe1\xbb\x8f \xc3\xa2m ri\xc3\xaang c\xe1\xbb\xa7" "a ph\xc3\xadm, ph\xc3\xadm m\xc6\xb0\xe1\xbb\xa3n \xc3\xa2m pad ngu\xe1\xbb\x93n"));
     clearSound.onClick = [this] {
         editor.proc.kit.clearPad (keysSlot);
+        editor.proc.kit.clearKeyZones();
         refresh();
     };
     addAndMakeVisible (clearSound);
@@ -786,8 +802,39 @@ KeysView::KeysView (SamplerEditor& e) : editor (e), keyboard (keyState, e.proc.k
     };
     addAndMakeVisible (detectButton);
 
+    octaveDown.setButtonText (juce::String::charToString (0x2212));
+    octaveUp.setButtonText ("+");
+    octaveDown.setTooltip (juce::String::fromUTF8 ("Ph\xc3\xadm ch\xe1\xbb\xaf xu\xe1\xbb\x91ng m\xe1\xbb\x99t qu\xc3\xa3ng (Z)"));
+    octaveUp.setTooltip (juce::String::fromUTF8 ("Ph\xc3\xadm ch\xe1\xbb\xaf l\xc3\xaan m\xe1\xbb\x99t qu\xc3\xa3ng (X)"));
+    octaveDown.onClick = [this] { editor.setKeyOctave (editor.getKeyOctave() - 1); };
+    octaveUp.onClick = [this] { editor.setKeyOctave (editor.getKeyOctave() + 1); };
+    octaveLabel.setJustificationType (juce::Justification::centred);
+    octaveLabel.setFont (hudFont (11.0f, true));
+    octaveLabel.setColour (juce::Label::textColourId, colours::text);
+    for (auto* c : std::initializer_list<juce::Component*> { &octaveDown, &octaveUp, &octaveLabel })
+        addAndMakeVisible (c);
+    followSong.setButtonText (juce::String::fromUTF8 ("THEO T\xc3\x94NG B\xc3\x80I"));
+    followSong.setClickingTogglesState (true);
+    followSong.setTooltip (juce::String::fromUTF8 ("Kh\xc3\xb3" "a ph\xc3\xadm theo t\xc3\xb4ng c\xe1\xbb\xa7" "a b\xc3\xa0i (\xc3\xb4 t\xc3\xb4ng tr\xc3\xaan c\xc3\xb9ng); thang T\xe1\xba\xaeT th\xc3\xac theo tr\xc6\xb0\xe1\xbb\x9fng / th\xe1\xbb\xa9 c\xe1\xbb\xa7" "a b\xc3\xa0i"));
+    followSong.onClick = [this] { edit ([this] (KeysSettings& k) { k.followSong = followSong.getToggleState(); }); };
+    addAndMakeVisible (followSong);
+    keyboard.lettersFrom = [this] { return editor.getKeyOctave() >= 0 ? keylayout::noteFor (0, editor.getKeyOctave()) : -1; };
+
     addAndMakeVisible (keyboard);
     refresh();
+    octaveChanged();
+}
+
+void KeysView::octaveChanged()
+{
+    const int from = keylayout::noteFor (0, editor.getKeyOctave());
+    octaveLabel.setText (juce::String::fromUTF8 ("QU\xc3\x83NG ") + noteName (from), juce::dontSendNotification);
+    // Keep the letter keys' notes on screen.
+    const int span = juce::jmax (12, (int) (keyboard.getWidth() / juce::jmax (1.0f, keyboard.getKeyWidth()) * 12.0f / 7.0f) - 2);
+    const int lowest = keyboard.getLowestVisibleKey();
+    if (from < lowest || from + 18 > lowest + span)
+        keyboard.setLowestVisibleKey (juce::jmax (21, from - 12));
+    keyboard.repaint();
 }
 
 KeysView::~KeysView()
@@ -798,6 +845,8 @@ KeysView::~KeysView()
 int KeysView::soundSlot() const
 {
     auto& kit = editor.proc.kit;
+    if (kit.keyZoneCount() > 0)
+        return keyZoneBase;
     return kit.getPath (keysSlot).isNotEmpty() ? keysSlot : kit.getKeys().sourcePad;
 }
 
@@ -827,15 +876,10 @@ void KeysView::setHover (bool on)
     repaint();
 }
 
-void KeysView::useFile (const juce::File& file)
+void KeysView::usePaths (const juce::StringArray& paths)
 {
     setHover (false);
-    if (! file.existsAsFile())
-        return;
-    const auto name = file.getFileNameWithoutExtension().toLowerCase();
-    const auto folder = file.getParentDirectory().getFileName().toLowerCase();
-    const Tag tag = guessTag (name.toStdString(), folder.toStdString());
-    editor.proc.assignKeysSound (file, tag == Tag::Other ? Tag::Keys : tag);
+    editor.assignKeysPaths (paths);
     refresh();
 }
 
@@ -850,25 +894,20 @@ void KeysView::itemDropped (const SourceDetails& d)
     paths.addLines (d.description.toString().fromFirstOccurrenceOf ("file:", false, false));
     paths.removeEmptyStrings();
     if (! paths.isEmpty())
-        useFile (juce::File (paths[0]));
+        usePaths (paths);
 }
 
 bool KeysView::isInterestedInFileDrag (const juce::StringArray& files)
 {
     for (auto& f : files)
-        if (isAudioFile (juce::File (f)))
+        if (isAudioFile (juce::File (f)) || juce::File (f).isDirectory())
             return true;
     return false;
 }
 
 void KeysView::filesDropped (const juce::StringArray& files, int, int)
 {
-    for (auto& f : files)
-        if (isAudioFile (juce::File (f)))
-        {
-            useFile (juce::File (f));
-            return;
-        }
+    usePaths (files);
 }
 
 void KeysView::paintOverChildren (juce::Graphics& g)
@@ -906,7 +945,8 @@ void KeysView::refresh()
     multiToggle.setToggleState (k.multi, juce::dontSendNotification);
     splitToggle.setToggleState (k.split, juce::dontSendNotification);
     splitToggle.setEnabled (k.enabled);
-    const bool ownSound = editor.proc.kit.getPath (keysSlot).isNotEmpty();
+    const bool ownSound = editor.proc.kit.getPath (keysSlot).isNotEmpty() || editor.proc.kit.keyZoneCount() > 0;
+    followSong.setToggleState (k.followSong, juce::dontSendNotification);
     clearSound.setEnabled (ownSound);
     multiToggle.setEnabled (! ownSound);
     for (int i = 0; i < modeButtons.size(); ++i)
@@ -920,7 +960,7 @@ void KeysView::refresh()
     glideKnob.setEnabled (k.mode != 0);
     scaleBox.setSelectedId (k.scale + 1, juce::dontSendNotification);
     keyBox.setSelectedId (k.scaleKey + 1, juce::dontSendNotification);
-    keyBox.setEnabled (k.scale != 0);
+    keyBox.setEnabled (k.scale != 0 && ! k.followSong);
     const auto* smp = editor.proc.kit.getSample (soundSlot());
     detectButton.setEnabled (smp != nullptr && (smp->info.note >= 0.0f || smp->info.keyTonic >= 0));
     keyboard.repaint();
@@ -939,10 +979,10 @@ void KeysView::paint (juce::Graphics& g)
     drawFaceplate (g, face, style);
 
     const int pad = soundSlot();
-    const String name = editor.proc.kit.getName (pad);
+    const String name = pad >= keysSlot ? editor.proc.keysSoundName() : editor.proc.kit.getName (pad);
     g.setColour (style.ink);
     g.setFont (hudFont (13.0f, true));
-    const String source = pad == keysSlot ? String() : juce::String::fromUTF8 ("PAD ") + bankName (pad / padsPerBank) + String (pad % padsPerBank + 1) + juce::String::fromUTF8 ("  \xc2\xb7  ");
+    const String source = pad >= keysSlot ? String() : juce::String::fromUTF8 ("PAD ") + bankName (pad / padsPerBank) + String (pad % padsPerBank + 1) + juce::String::fromUTF8 ("  \xc2\xb7  ");
     const String label = name.isNotEmpty() ? source + name : String();
     g.drawText (juce::String::fromUTF8 ("PH\xc3\x8dM"), face.reduced (24.0f, 12.0f).removeFromTop (22.0f), juce::Justification::centredLeft);
 
@@ -1019,17 +1059,25 @@ void KeysView::resized()
     place (bendLabel, bendKnob, 2);
 
     right.removeFromTop (6);
-    right.setHeight (juce::jmin (right.getHeight(), 140));
+    right.setHeight (juce::jmin (right.getHeight(), 180));
     scaleLabel.setBounds (right.removeFromTop (18));
     scaleBox.setBounds (right.removeFromTop (30).reduced (8, 1));
     right.removeFromTop (14);
     keyLabel.setBounds (right.removeFromTop (18));
     keyBox.setBounds (right.removeFromTop (30).reduced (8, 1));
+    right.removeFromTop (8);
+    followSong.setBounds (right.removeFromTop (28).reduced (8, 0));
 
-    const auto kb = juce::Rectangle<int> (0, (int) faceArea().getBottom() + 12, getWidth(), getHeight() - (int) faceArea().getBottom() - 12)
-                        .reduced (12, 14);
+    auto kb = juce::Rectangle<int> (0, (int) faceArea().getBottom() + 12, getWidth(), getHeight() - (int) faceArea().getBottom() - 12)
+                  .reduced (12, 10);
+    auto octRow = kb.removeFromTop (26);
+    octaveDown.setBounds (octRow.removeFromLeft (30));
+    octaveLabel.setBounds (octRow.removeFromLeft (110));
+    octaveUp.setBounds (octRow.removeFromLeft (30));
+    kb.removeFromTop (6);
     keyboard.setBounds (kb);
     keyboard.setKeyWidth (juce::jmax (14.0f, (float) kb.getWidth() / 29.0f));
+    octaveChanged();
 
     applyInk (*this, styleOf (Family::Pitch).ink);
 }

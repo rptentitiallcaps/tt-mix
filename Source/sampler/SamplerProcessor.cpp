@@ -1,6 +1,8 @@
 #include "SamplerProcessor.h"
 #include "SamplerEditor.h"
 #include "dsp/KeyLayout.h"
+#include "dsp/KeyZones.h"
+#include "SampleLoader.h"
 
 namespace ttmix::sampler
 {
@@ -54,6 +56,17 @@ SamplerProcessor::SamplerProcessor()
                 kit.setKeys (k);
             }
         }
+        // A key zone without a note in its file name: the note the sound plays.
+        if (slot >= keyZoneBase && slot < numSlots && kit.getZoneRoot (slot) < 0)
+            if (const auto* smp = kit.getSample (slot))
+            {
+                if (smp->info.note >= 0.0f)
+                    kit.setZoneRoot (slot, juce::jlimit (0, 127, (int) std::lround (smp->info.note)));
+                else if (smp->info.keyTonic >= 0)
+                    kit.setZoneRoot (slot, rootNoteFor (smp->info));
+            }
+        if (slot >= keyZoneBase && slot < numSlots)
+            checkZoneOctave();
         if (slot == previewSlot && kit.getSample (previewSlot) != nullptr
             && kit.getPath (previewSlot) == previewPath && ! kit.needsRender (previewSlot))
             previewRequest.store (1);
@@ -171,11 +184,94 @@ void SamplerProcessor::assignKeysSound (const juce::File& file, Tag tag)
     p.oneShot = false;   // the note sounds while the key is held
     p.releaseMs = 250.0f;
     keysAutoRoot = true;
+    if (kit.keyZoneCount() > 0)
+        kit.clearKeyZones();
     kit.assign (keysSlot, file, tag, false);
     kit.setPad (keysSlot, p);
     auto k = kit.getKeys();
     k.enabled = true;     // a sound for the keys: the keys play it (drums stay on the pads)
     kit.setKeys (k);
+}
+
+juce::Array<juce::File> SamplerProcessor::soundsIn (const juce::File& folder)
+{
+    // The folder's own sounds; when it holds none, those of its subfolders.
+    juce::Array<juce::File> out;
+    for (bool deep : { false, true })
+    {
+        for (const auto& it : juce::RangedDirectoryIterator (folder, deep, "*", juce::File::findFiles))
+        {
+            if (isAudioFile (it.getFile()))
+                out.add (it.getFile());
+            if (out.size() >= 4000)
+                break;
+        }
+        if (! out.isEmpty())
+            break;
+    }
+    std::sort (out.begin(), out.end(), [] (const juce::File& a, const juce::File& b) {
+        return a.getFullPathName().compareNatural (b.getFullPathName()) < 0;
+    });
+    return out;
+}
+
+SamplerProcessor::KeysLoad SamplerProcessor::assignKeysFiles (const juce::Array<juce::File>& files)
+{
+    std::vector<int> roots, penalties;
+    for (const auto& f : files)
+    {
+        roots.push_back (noteFromFileName (f.getFileNameWithoutExtension().toStdString()));
+        penalties.push_back (zonePenalty (f.getFullPathName().toStdString()));
+    }
+    std::vector<KitModel::KeyZone> zones;
+    KeysLoad r;
+    for (int i : pickKeyZones (roots, numKeyZones, penalties))
+    {
+        zones.push_back ({ files[i], roots[(size_t) i] });
+        const int root = roots[(size_t) i];
+        if (root >= 0)
+        {
+            r.lowest = r.lowest < 0 ? root : juce::jmin (r.lowest, root);
+            r.highest = juce::jmax (r.highest, root);
+        }
+    }
+    r.sounds = (int) zones.size();
+    if (zones.empty())
+        return r;
+    zoneOctaveCheck = false; // not while the zones are being put in
+    kit.assignKeyZones (zones);
+    zoneOctaveCheck = true;
+    checkZoneOctave();
+    auto k = kit.getKeys();
+    k.enabled = true;  // the keys play the folder (drums stay on the pads)
+    k.multi = false;
+    kit.setKeys (k);
+    return r;
+}
+
+void SamplerProcessor::checkZoneOctave()
+{
+    // Once every zone has loaded: the octave the names use, checked against the notes heard.
+    if (! zoneOctaveCheck || kit.zonesLoading())
+        return;
+    zoneOctaveCheck = false;
+    std::vector<std::pair<int, float>> pairs;
+    for (int z = 0; z < numKeyZones; ++z)
+        if (const auto* smp = kit.getSample (keyZoneBase + z))
+            pairs.push_back ({ kit.getZoneRoot (keyZoneBase + z), smp->info.note });
+    if (const int shift = zoneOctaveFix (pairs))
+        kit.shiftZoneRoots (shift);
+}
+
+juce::String SamplerProcessor::keysSoundName() const
+{
+    const int zones = kit.keyZoneCount();
+    if (zones > 0)
+    {
+        const juce::File first (kit.getPath (keyZoneBase));
+        return first.getParentDirectory().getFileName() + juce::String::fromUTF8 ("  \xc2\xb7  ") + juce::String (zones) + juce::String::fromUTF8 (" \xc3\xa2m");
+    }
+    return kit.getName (keysSlot);
 }
 
 void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)

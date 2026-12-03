@@ -71,6 +71,15 @@ public:
     bool getRepeat() const noexcept { return repeat.load(); }
     // The keys' own sound: the root note follows the sample once it is analysed. Message thread.
     void assignKeysSound (const juce::File&, Tag);
+    // Several sounds on the keys (a folder dropped on them): each on the note in its name
+    // ("Cello_C3"), or the note it plays; notes between take the nearest sound. Message thread.
+    struct KeysLoad
+    {
+        int sounds = 0, lowest = -1, highest = -1;
+    };
+    KeysLoad assignKeysFiles (const juce::Array<juce::File>&);
+    static juce::Array<juce::File> soundsIn (const juce::File& folder); // sorted by name
+    juce::String keysSoundName() const;    // the keys' sound or folder, empty: none
     // MIDI learn for the macros: the next CC moved is bound to macro i (-1 cancels).
     void learnMacro (int i) { learning.store (i); }
     int getLearning() const noexcept { return learning.load(); }
@@ -166,6 +175,8 @@ private:
     int numUiHeld = 0;
     double repeatCountdown = 0.0;           // samples to the next repeat
     bool keysAutoRoot = false;              // message thread
+    bool zoneOctaveCheck = false;           // message thread: fix the zones' octave once they load
+    void checkZoneOctave();
     std::atomic<double> hostBpm { 0.0 };
     std::atomic<int> statesPending { 0 };   // setStateInformation calls waiting for the message thread
     juce::String previewPath;

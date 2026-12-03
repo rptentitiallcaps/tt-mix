@@ -66,6 +66,22 @@ public:
     // Sample rate of the engine (any thread; the chains are rebuilt on the message thread).
     void setPlayback (double sampleRate) { playbackRate.store (sampleRate); }
 
+    // A folder (or several sounds) on the keys: each sound on its note. root -1: the note the
+    // sound plays (found when it loads, see setZoneRoot). Clears the keys' single sound.
+    struct KeyZone
+    {
+        juce::File file;
+        int root = -1;
+    };
+    void assignKeyZones (const std::vector<KeyZone>&);
+    void clearKeyZones();
+    int keyZoneCount() const;                       // zones with a file
+    int getZoneRoot (int slot) const { return slots[(size_t) slot].root; }
+    void setZoneRoot (int slot, int root);
+    bool isZoneRoot (int note) const;               // a zone plays this note at its own pitch
+    void shiftZoneRoots (int semitones);
+    bool zonesLoading() const;                      // a zone's sound is still being read
+
     const KeysSettings& getKeys() const { return keys; }
     void setKeys (const KeysSettings&);
 
@@ -117,6 +133,7 @@ private:
         SampleData* sample = nullptr;
         bool loading = false, missing = false, whole = false, locked = false;
         juce::int64 size = -1;            // of the file when it was put on the pad (-1 unknown)
+        int root = -1;                    // key zones: the note the sound plays at its own pitch
         std::array<juce::String, maxLayers - 1> layerPath;
         std::array<juce::int64, maxLayers - 1> layerSize { -1, -1, -1 };
         std::array<bool, maxLayers - 1> layerMissing {};

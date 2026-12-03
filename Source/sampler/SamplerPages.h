@@ -106,6 +106,7 @@ class ScaleKeyboard : public juce::MidiKeyboardComponent
 {
 public:
     ScaleKeyboard (juce::MidiKeyboardState&, const KitModel&);
+    std::function<int()> lettersFrom; // first note the letter keys play (-1: none)
 
 protected:
     void drawWhiteNote (int note, juce::Graphics&, juce::Rectangle<float>, bool isDown, bool isOver,
@@ -134,6 +135,7 @@ public:
     // Keys played from the computer keyboard (shown on the on-screen keyboard too).
     void pressNote (int note, float velocity);
     void releaseNote (int note);
+    void octaveChanged();        // the letter keys moved: label, and the keyboard shows them
 
     // A sound dropped here becomes the keys' own sound (the pads keep theirs).
     bool isInterestedInDragSource (const SourceDetails&) override;
@@ -150,7 +152,7 @@ private:
     juce::Rectangle<float> faceArea() const;
     void handleNoteOn (juce::MidiKeyboardState*, int, int note, float velocity) override;
     void handleNoteOff (juce::MidiKeyboardState*, int, int note, float) override;
-    void useFile (const juce::File&);
+    void usePaths (const juce::StringArray&); // a sound, several, or a folder
     void setHover (bool);
     int soundSlot() const;       // the keys' own sound, or the source pad
 
@@ -162,7 +164,8 @@ private:
     juce::Slider rootKnob, glideKnob, bendKnob;
     juce::Label rootLabel, glideLabel, bendLabel, scaleLabel, keyLabel, modeLabel;
     juce::ComboBox scaleBox, keyBox;
-    juce::TextButton detectButton;
+    juce::TextButton detectButton, octaveDown, octaveUp, followSong;
+    juce::Label octaveLabel;
     ScaleKeyboard keyboard;
     ui::DeviceLookAndFeel knobLook;
     bool updating = false;

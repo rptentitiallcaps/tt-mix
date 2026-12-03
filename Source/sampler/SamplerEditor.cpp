@@ -380,6 +380,138 @@ void WaveView::mouseDrag (const juce::MouseEvent& e)
     repaint();
 }
 
+// ---- DropButton / KeysSoundBox ---------------------------------------------------------
+
+namespace
+{
+    // Sounds and folders among dropped paths.
+    juce::StringArray droppable (const juce::StringArray& paths)
+    {
+        juce::StringArray out;
+        for (const auto& p : paths)
+            if (isAudioFile (juce::File (p)) || juce::File (p).isDirectory())
+                out.add (p);
+        return out;
+    }
+    juce::StringArray dragged (const juce::DragAndDropTarget::SourceDetails& d)
+    {
+        juce::StringArray paths;
+        paths.addLines (d.description.toString().fromFirstOccurrenceOf ("file:", false, false));
+        paths.removeEmptyStrings();
+        return droppable (paths);
+    }
+}
+
+bool DropButton::isInterestedInDragSource (const SourceDetails& d)
+{
+    return onDrop != nullptr && d.description.toString().startsWith ("file:");
+}
+
+void DropButton::itemDropped (const SourceDetails& d)
+{
+    setHover (false);
+    const auto paths = dragged (d);
+    if (! paths.isEmpty() && onDrop)
+        onDrop (paths);
+}
+
+bool DropButton::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    return onDrop != nullptr && ! droppable (files).isEmpty();
+}
+
+void DropButton::filesDropped (const juce::StringArray& files, int, int)
+{
+    setHover (false);
+    const auto paths = droppable (files);
+    if (! paths.isEmpty() && onDrop)
+        onDrop (paths);
+}
+
+void DropButton::paintOverChildren (juce::Graphics& g)
+{
+    if (! hover)
+        return;
+    g.setColour (colours::accent);
+    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (1.0f), 4.0f, 2.0f);
+}
+
+KeysSoundBox::KeysSoundBox (SamplerEditor& e) : editor (e)
+{
+    setTooltip (juce::String::fromUTF8 ("\xc3\x82m cho ph\xc3\xadm: ph\xc3\xadm ch\xe1\xbb\xaf v\xc3\xa0 n\xe1\xbb\x91t MIDI t\xe1\xbb\xab E2 tr\xe1\xbb\x9f l\xc3\xaan ch\xc6\xa1i \xc3\xa2m n\xc3\xa0y, pad gi\xe1\xbb\xaf \xc3\xa2m c\xe1\xbb\xa7" "a pad. K\xc3\xa9o \xc3\xa2m v\xc3\xa0o \xc4\x91\xc3\xa2y"));
+}
+
+void KeysSoundBox::paint (juce::Graphics& g)
+{
+    auto& kit = editor.proc.kit;
+    const bool zones = kit.keyZoneCount() > 0;
+    const bool has = zones || kit.getPath (keysSlot).isNotEmpty();
+    const bool on = kit.getKeys().enabled;
+    const auto area = getLocalBounds().toFloat().reduced (1.0f);
+    g.setColour (hover ? juce::Colour (0xff12303c) : juce::Colour (0xff0b141b));
+    g.fillRoundedRectangle (area, 5.0f);
+    g.setColour (hover ? colours::accent : (has && on ? colours::accent.withAlpha (0.6f) : colours::outline));
+    g.drawRoundedRectangle (area, 5.0f, hover ? 2.0f : 1.2f);
+    auto r = getLocalBounds().reduced (10, 0);
+    g.setFont (hudFont (10.5f, true));
+    g.setColour (colours::textDim);
+    g.drawText (juce::String::fromUTF8 ("\xc3\x82M PH\xc3\x8dM"), r.removeFromLeft (64), juce::Justification::centredLeft);
+    if (has && ! zones)
+    {
+        g.setFont (hudFont (10.0f));
+        g.drawText (noteName (kit.getKeys().rootNote), r.removeFromRight (40), juce::Justification::centredRight);
+    }
+    g.setFont (hudFont (12.0f, has));
+    g.setColour (has ? (on ? colours::text : colours::textDim) : colours::textDim.withAlpha (0.6f));
+    g.drawText (has ? editor.proc.keysSoundName() : juce::String (juce::String::fromUTF8 ("\xe2\x80\x94")), r, juce::Justification::centredLeft, true);
+}
+
+void KeysSoundBox::mouseDown (const juce::MouseEvent& e)
+{
+    if (! e.mods.isPopupMenu())
+    {
+        editor.setTab (1);
+        return;
+    }
+    juce::PopupMenu m;
+    m.addItem (1, juce::String::fromUTF8 ("M\xe1\xbb\x9f tab PH\xc3\x8dM"));
+    m.addItem (2, juce::String::fromUTF8 ("B\xe1\xbb\x8f \xc3\xa2m"), editor.proc.kit.getPath (keysSlot).isNotEmpty() || editor.proc.kit.keyZoneCount() > 0);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [this] (int r) {
+        if (r == 1)
+            editor.setTab (1);
+        else if (r == 2)
+        {
+            editor.proc.kit.clearPad (keysSlot);
+            editor.proc.kit.clearKeyZones();
+            repaint();
+        }
+    });
+}
+
+bool KeysSoundBox::isInterestedInDragSource (const SourceDetails& d)
+{
+    return d.description.toString().startsWith ("file:");
+}
+
+void KeysSoundBox::itemDropped (const SourceDetails& d)
+{
+    hover = false;
+    editor.assignKeysPaths (dragged (d));
+    repaint();
+}
+
+bool KeysSoundBox::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    return ! droppable (files).isEmpty();
+}
+
+void KeysSoundBox::filesDropped (const juce::StringArray& files, int, int)
+{
+    hover = false;
+    editor.assignKeysPaths (droppable (files));
+    repaint();
+}
+
 // ---- FolderTree -------------------------------------------------------------------------
 
 void FolderTree::rebuild()
@@ -626,6 +758,21 @@ void FolderTree::mouseDown (const juce::MouseEvent& e)
             editor.setCollectionFilter (editor.getCollectionFilter() == r.collection ? -1 : r.collection);
             return;
     }
+}
+
+void FolderTree::mouseDrag (const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu() || e.getDistanceFromDragStart() < 8)
+        return;
+    const int i = rowAt (e.getMouseDownY());
+    if (! juce::isPositiveAndBelow (i, (int) rows.size()))
+        return;
+    const auto& r = rows[(size_t) i];
+    if (r.kind != Kind::Pack && r.kind != Kind::Folder)
+        return;
+    if (auto* c = juce::DragAndDropContainer::findParentDragContainerFor (this))
+        if (! c->isDragAndDropActive())
+            c->startDragging ("file:" + r.dir.getFullPathName(), this);
 }
 
 bool FolderTree::isInterestedInDragSource (const SourceDetails& d)
@@ -1023,8 +1170,13 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     const char* tabNames[] = { "PAD", "PH\xc3\x8dM", "CHOP", "TH\xc6\xaf VI\xe1\xbb\x86N", "D\xe1\xba\xaaN \xc4\x90\xc6\xaf\xe1\xbb\x9cNG" };
     for (int i = 0; i < 5; ++i)
     {
-        auto* b = tabs.add (new juce::TextButton (String::fromUTF8 (tabNames[i])));
+        auto* b = tabs.add (new DropButton (String::fromUTF8 (tabNames[i])));
         b->setToggleState (i == 0, juce::dontSendNotification);
+        if (i == 1)
+        {
+            b->onDrop = [this] (const juce::StringArray& paths) { assignKeysPaths (paths); };
+            b->setTooltip (juce::String::fromUTF8 ("Th\xe1\xba\xa3 \xc3\xa2m v\xc3\xa0o \xc4\x91\xc3\xa2y: \xc3\xa2m cho ph\xc3\xadm (MIDI, ph\xc3\xadm ch\xe1\xbb\xaf)"));
+        }
         b->onClick = [this, i] { setTab (i); };
         addAndMakeVisible (b);
     }
@@ -1250,6 +1402,7 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
         resized();
     };
     addAndMakeVisible (layoutButton);
+    addAndMakeVisible (keysSound);
     buildBindings();
     updateKeyButtons();
 
@@ -1383,11 +1536,15 @@ void SamplerEditor::libraryMenu (int row)
         add.addSeparator();
     add.addItem (1, juce::String::fromUTF8 ("B\xe1\xbb\x99 s\xc6\xb0u t\xe1\xba\xadp m\xe1\xbb\x9bi"));
     juce::PopupMenu m;
+    m.addItem (3, juce::String::fromUTF8 ("D\xc3\xb9ng cho PH\xc3\x8dM"));
     m.addSubMenu (juce::String::fromUTF8 ("Th\xc3\xaam v\xc3\xa0o b\xe1\xbb\x99 s\xc6\xb0u t\xe1\xba\xadp"), add);
     if (collectionFilter >= 0)
         m.addItem (2, juce::String::fromUTF8 ("B\xe1\xbb\x8f kh\xe1\xbb\x8fi b\xe1\xbb\x99 s\xc6\xb0u t\xe1\xba\xadp n\xc3\xa0y"));
-    m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [this, files] (int r) {
-        if (r == 1)
+    const auto clicked = filtered[(size_t) row].file;
+    m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [this, files, clicked] (int r) {
+        if (r == 3)
+            assignKeysPaths ({ clicked.getFullPathName() });
+        else if (r == 1)
             newCollection (files);
         else if (r == 2)
             proc.library.removeFromCollection (collectionFilter, files);
@@ -1459,6 +1616,56 @@ void SamplerEditor::shufflePad (int pad)
     if (pool.empty())
         return;
     proc.kit.assign (pad, pool[(size_t) random.nextInt ((int) pool.size())].file, tag, false);
+}
+
+void SamplerEditor::assignKeysPaths (const juce::StringArray& paths)
+{
+    // One sound: the keys play it from its root note. A folder or several sounds: each sound on
+    // its note (from the file name), the notes between from the nearest sound.
+    juce::Array<juce::File> sounds;
+    bool folder = false;
+    for (const auto& p : paths)
+    {
+        const juce::File f (p);
+        if (f.isDirectory())
+        {
+            folder = true;
+            sounds.addArray (SamplerProcessor::soundsIn (f));
+        }
+        else if (isAudioFile (f) && f.existsAsFile())
+            sounds.add (f);
+    }
+    if (sounds.isEmpty())
+    {
+        if (folder)
+            showToast (juce::String::fromUTF8 ("Folder kh\xc3\xb4ng c\xc3\xb3 \xc3\xa2m"));
+        return;
+    }
+    if (sounds.size() == 1 && ! folder)
+    {
+        const auto& file = sounds.getReference (0);
+        const auto name = file.getFileNameWithoutExtension().toLowerCase();
+        const auto dir = file.getParentDirectory().getFileName().toLowerCase();
+        const Tag tag = guessTag (name.toStdString(), dir.toStdString());
+        proc.assignKeysSound (file, tag == Tag::Other ? Tag::Keys : tag);
+        showToast (juce::String::fromUTF8 ("PH\xc3\x8dM: ") + file.getFileNameWithoutExtension());
+    }
+    else
+    {
+        const auto r = proc.assignKeysFiles (sounds);
+        const String text = juce::String::fromUTF8 ("PH\xc3\x8dM: ") + String (r.sounds) + juce::String::fromUTF8 (" \xc3\xa2m");
+        showToast (text);
+    }
+    keysView.refresh();
+    keysSound.repaint();
+}
+
+void SamplerEditor::setKeyOctave (int octave)
+{
+    keyOctave = juce::jlimit (keylayout::minOctave, keylayout::maxOctave, octave);
+    // Named like the on-screen keyboard: the note under the A key.
+    showToast (juce::String::fromUTF8 ("QU\xc3\x83NG ") + noteName (keylayout::noteFor (0, keyOctave)));
+    keysView.octaveChanged();
 }
 
 void SamplerEditor::addPackFolder()
@@ -1839,6 +2046,7 @@ void SamplerEditor::timerCallback()
             keysView.refresh();
         if (tab == 4)
             guideView.refresh();
+        keysSound.repaint();
         wave.repaint();
         for (auto* b : pads)
             b->repaint();
@@ -2122,6 +2330,7 @@ void SamplerEditor::resized()
         keysButton.setBounds (px + 14, ky, 96, 26);
         loopButton.setBounds (px + 116, ky, 60, 26);
         layoutButton.setBounds (px + 182, ky, 96, 26);
+        keysSound.setBounds (px + 14, ky + 34, 338, 28);
     }
     outKnobLabel.setBounds (px + 254, below, 70, 18);
     outKnob.setBounds (px + 254, below + 18, 70, knobH);
@@ -2297,8 +2506,8 @@ void SamplerEditor::keyDown (KeyBinding& b)
             keysView.pressNote (note, velocity);
             break;
         }
-        case KeyAction::OctaveDown: keyOctave = juce::jmax (keylayout::minOctave, keyOctave - 1); showToast (juce::String::fromUTF8 ("QU\xc3\x83NG ") + String (keyOctave)); break;
-        case KeyAction::OctaveUp: keyOctave = juce::jmin (keylayout::maxOctave, keyOctave + 1); showToast (juce::String::fromUTF8 ("QU\xc3\x83NG ") + String (keyOctave)); break;
+        case KeyAction::OctaveDown: setKeyOctave (keyOctave - 1); break;
+        case KeyAction::OctaveUp: setKeyOctave (keyOctave + 1); break;
         case KeyAction::Softer: velocityStep = juce::jmax (0, velocityStep - 1); showToast (juce::String::fromUTF8 ("L\xe1\xbb\xb0" "C ") + String (keylayout::velocitySteps[(size_t) velocityStep])); break;
         case KeyAction::Harder: velocityStep = juce::jmin ((int) keylayout::velocitySteps.size() - 1, velocityStep + 1); showToast (juce::String::fromUTF8 ("L\xe1\xbb\xb0" "C ") + String (keylayout::velocitySteps[(size_t) velocityStep])); break;
         case KeyAction::Record: resampleBar.toggle (-1); break;
