@@ -65,6 +65,7 @@ private:
         int keyTonic = -1;
         bool keyMinor = false;
         float note = -1.0f, seconds = 0.0f;
+        int soundClass = -1;     // Tag by the sound (one-shots), -1 = none
     };
 
     void run() override;

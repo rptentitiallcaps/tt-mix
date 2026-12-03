@@ -13,6 +13,7 @@ struct SampleInfo
     int keyTonic = -1;       // pitch class 0 = C .. 11, -1 = unknown
     bool keyMinor = false;
     float note = -1.0f;      // MIDI note (fractional) of a pitched one-shot, -1 = none
+    int soundClass = -1;     // Tag of a one-shot by its sound (SoundClass.h), -1 = not classified
 };
 
 // Tempo from the autocorrelation of the onset curve (70..180 BPM). When the file holds a whole

@@ -64,6 +64,9 @@ set(TTSAMPLER_DSP_SOURCES
     Source/sampler/dsp/Slicer.cpp
     Source/sampler/dsp/Analysis.h
     Source/sampler/dsp/Analysis.cpp
+    Source/sampler/dsp/SoundClass.h
+    Source/sampler/dsp/SoundClass.cpp
+    Source/sampler/dsp/KeyLayout.h
     Source/sampler/dsp/Stretch.h
     Source/sampler/dsp/Stretch.cpp
     Source/sampler/dsp/PadFx.h

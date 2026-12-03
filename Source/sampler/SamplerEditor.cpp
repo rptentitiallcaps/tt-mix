@@ -21,7 +21,8 @@ namespace
             case Tag::Kick: case Tag::Snare: case Tag::Clap: case Tag::Hat: case Tag::OpenHat:
             case Tag::Perc: case Tag::Cymbal: return ui::Family::Dynamics;
             case Tag::Bass808: case Tag::Bass: return ui::Family::Rhythm;
-            case Tag::Keys: case Tag::Folk: return ui::Family::Pitch;
+            case Tag::Keys: case Tag::Folk: case Tag::Piano: case Tag::Guitar: case Tag::Strings: case Tag::Wind:
+            case Tag::Synth: case Tag::Atmos: case Tag::Pluck: case Tag::Bell: return ui::Family::Pitch;
             case Tag::Vox: return ui::Family::Space;
             case Tag::Fx: return ui::Family::Tone;
             case Tag::Other: case Tag::NumTags: return ui::Family::Master;
@@ -48,7 +49,7 @@ namespace
     const Chip chips[] = {
         { "T\xe1\xba\xa4T C\xe1\xba\xa2", -1 }, { "KICK", (int) Tag::Kick }, { "808", (int) Tag::Bass808 }, { "SNARE", (int) Tag::Snare },
         { "CLAP", (int) Tag::Clap }, { "HAT", (int) Tag::Hat }, { "PERC", (int) Tag::Perc }, { "VOX", (int) Tag::Vox },
-        { "FX", (int) Tag::Fx }, { "BASS", (int) Tag::Bass }, { "KEYS", (int) Tag::Keys }, { "LOOP", numTags },
+        { "FX", (int) Tag::Fx }, { "BASS", (int) Tag::Bass }, { "NH\xe1\xba\xa0" "C C\xe1\xbb\xa4", numTags + 2 }, { "LOOP", numTags },
         { "D\xc3\x82N GIAN", (int) Tag::Folk }, { "\xe2\x98\x85", numTags + 1 },
     };
 
@@ -60,6 +61,8 @@ namespace
             return e.loop;
         if (filter == numTags + 1)
             return e.favourite;
+        if (filter == numTags + 2)
+            return isInstrument (e.tag);
         if (filter == (int) Tag::Hat)
             return e.tag == Tag::Hat || e.tag == Tag::OpenHat;
         if (filter == (int) Tag::Perc)
@@ -432,7 +435,7 @@ CookOverlay::CookOverlay (SamplerEditor& e) : editor (e)
                 editor.proc.kit.assign (base + i, picks[(size_t) i], t, true);
                 // A touch of the reverb bus on tonal sounds and claps, so the kit sounds finished.
                 auto fx = editor.proc.kit.getFx (base + i);
-                fx.send[0] = (t == Tag::Vox || t == Tag::Keys || t == Tag::Folk) ? 0.18f
+                fx.send[0] = (t == Tag::Vox || isInstrument (t)) ? 0.18f
                            : (t == Tag::Clap || t == Tag::Snare) ? 0.08f : 0.0f;
                 fx.send[1] = (t == Tag::Vox && recipe != 3) ? 0.10f : 0.0f;
                 editor.proc.kit.setFx (base + i, fx);
@@ -443,7 +446,7 @@ CookOverlay::CookOverlay (SamplerEditor& e) : editor (e)
                         applyLoopSettings (p);
                         break;
                     }
-                p.followKey = t == Tag::Bass808 || t == Tag::Bass || t == Tag::Keys || t == Tag::Folk || t == Tag::Vox;
+                p.followKey = isPitched (t);
                 editor.proc.kit.setPad (base + i, p);
             }
             else
@@ -464,7 +467,8 @@ juce::Rectangle<int> CookOverlay::panelArea() const
 juce::Rectangle<int> CookOverlay::cardArea (int i) const
 {
     const auto p = panelArea().reduced (32);
-    const int w = (p.getWidth() - 4 * 12) / 5;
+    const int n = (int) recipes().size();
+    const int w = (p.getWidth() - (n - 1) * 12) / n;
     return { p.getX() + i * (w + 12), p.getY() + 70, w, 96 };
 }
 
@@ -505,6 +509,14 @@ void CookOverlay::reroll()
     for (int i = 0; i < padsPerBank; ++i)
     {
         auto pool = editor.entriesFor (r.tags[(size_t) i], &folderOn);
+        if (pool.empty())
+        {
+            // The packs have none of that kind: a close kind (any instrument for KEYS...).
+            for (const auto& e : editor.allEntries())
+                if (e.tag != r.tags[(size_t) i] && sameGroup (e.tag, r.tags[(size_t) i])
+                    && e.folder < (int) folderOn.size() && folderOn[(size_t) e.folder])
+                    pool.push_back (e);
+        }
         // Prefer files not already on another pad of this bank.
         std::vector<PackLibrary::Entry> fresh;
         // In the song's key first (same key or its relative), when the song has one.
@@ -1070,8 +1082,7 @@ void SamplerEditor::loadKit()
 
 void SamplerEditor::auditionEntry (const PackLibrary::Entry& e)
 {
-    const bool pitched = e.note >= 0.0f || e.tag == Tag::Bass808 || e.tag == Tag::Bass || e.tag == Tag::Keys
-                         || e.tag == Tag::Folk || e.tag == Tag::Vox;
+    const bool pitched = e.note >= 0.0f || isPitched (e.tag);
     proc.preview (e.file, e.loop, pitched);
 }
 

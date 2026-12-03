@@ -1,4 +1,5 @@
 #include "PackLibrary.h"
+#include "dsp/SoundClass.h"
 #include "SampleLoader.h"
 
 namespace ttmix::sampler
@@ -90,11 +91,16 @@ void PackLibrary::applyInfo (Entry& e, const CacheItem& c)
     e.keyMinor = c.keyMinor;
     e.note = c.note;
     e.seconds = c.seconds;
-    // What the sound says, when the name said nothing (or little).
+    // What the sound says, when the name said nothing (or little), or clearly the wrong thing.
     if (soundsLikeLoop (c.bpm, (double) c.seconds))
         e.loop = true;
+    if (! e.loop && c.soundClass > 0 && c.soundClass < numTags)
+        e.tag = combineTags (e.tag, (Tag) c.soundClass, (double) c.seconds);
     if (e.tag == Tag::Other && ! e.loop && c.note >= 0.0f)
         e.tag = c.note < 48.0f ? Tag::Bass : Tag::Keys;
+    // The kind can be typed in the search box ("piano", "chuong").
+    if (e.tag != Tag::Other)
+        e.search << " " << juce::String::fromUTF8 (tagName (e.tag)).toLowerCase();
 }
 
 void PackLibrary::run()
@@ -205,6 +211,7 @@ void PackLibrary::analyseNew()
             c.keyMinor = smp->info.keyMinor;
             c.note = smp->info.note;
             c.seconds = (float) ((double) smp->length / juce::jmax (1.0, smp->sampleRate));
+            c.soundClass = smp->info.soundClass;
         }
         cache[file.getFullPathName()] = c;
         cacheDirty = true;
@@ -237,7 +244,11 @@ void PackLibrary::loadCache()
         return;
     for (auto* f : xml->getChildIterator())
     {
+        // Saved before sounds were classified: analysed again.
+        if (! f->hasAttribute ("c"))
+            continue;
         CacheItem c;
+        c.soundClass = f->getIntAttribute ("c", -1);
         c.size = f->getStringAttribute ("s").getLargeIntValue();
         c.modified = f->getStringAttribute ("m").getLargeIntValue();
         c.bpm = f->getDoubleAttribute ("b");
@@ -270,6 +281,7 @@ void PackLibrary::saveCache()
         if (c.note >= 0.0f)
             f->setAttribute ("n", (double) c.note);
         f->setAttribute ("d", (double) c.seconds);
+        f->setAttribute ("c", c.soundClass);
     }
     root.writeTo (settings->getFile().getSiblingFile ("library-cache.xml"));
     cacheDirty = false;

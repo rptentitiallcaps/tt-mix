@@ -17,7 +17,8 @@ namespace
             case Tag::Snare: return -1.0f;
             case Tag::Clap: return -2.0f;
             case Tag::Vox: return -2.0f;
-            case Tag::Keys: case Tag::Folk: return -3.0f;
+            case Tag::Keys: case Tag::Folk: case Tag::Piano: case Tag::Guitar: case Tag::Strings: case Tag::Wind:
+            case Tag::Synth: case Tag::Atmos: case Tag::Pluck: case Tag::Bell: return -3.0f;
             case Tag::Perc: return -6.0f;
             case Tag::Fx: return -6.0f;
             case Tag::Hat: case Tag::OpenHat: return -8.0f;
@@ -28,7 +29,7 @@ namespace
 
     bool pitched (Tag t)
     {
-        return t == Tag::Bass808 || t == Tag::Bass || t == Tag::Keys || t == Tag::Folk;
+        return t == Tag::Bass808 || t == Tag::Bass || isInstrument (t);
     }
 
     float db (float lin) { return 20.0f * std::log10 (std::max (1.0e-9f, lin)); }

@@ -21,6 +21,7 @@
 #include "sampler/dsp/SampleTags.h"
 #include "sampler/Recipes.h"
 #include "sampler/dsp/KeyLayout.h"
+#include "sampler/dsp/SoundClass.h"
 
 #include <algorithm>
 #include <cstring>
@@ -1422,7 +1423,7 @@ void testSampleTags()
     for (const auto& r : recipes())
         for (auto t : r.tags)
             allTagged = allTagged && t != Tag::Other;
-    check (allTagged && recipes().size() == 5, "Recipes: 5 styles, every pad has a kind of sound", 0.0);
+    check (allTagged && recipes().size() == 6, "Recipes: 6 styles, every pad has a kind of sound", 0.0);
     check (settingsForTag (Tag::Hat).choke == settingsForTag (Tag::OpenHat).choke && settingsForTag (Tag::Hat).choke > 0,
            "Recipes: hats share a choke group", 0.0);
 }
@@ -1589,6 +1590,148 @@ void testSamplerTempo()
     rig3.run (9600);
     hz = zeroCrossHz (rig3.out[0], 480, 48000.0);
     check (std::abs (hz - 600.0) < 10.0, "Sampler tempo: tape key shift", hz);
+}
+
+void testSoundClass()
+{
+    using namespace ttmix::sampler;
+    const double sr = 44100.0;
+    std::mt19937 rng (7);
+    std::uniform_real_distribution<float> uni (-1.0f, 1.0f);
+    auto make = [&] (double seconds, auto&& fn) {
+        std::vector<float> v ((size_t) (seconds * sr));
+        for (size_t i = 0; i < v.size(); ++i)
+            v[i] = fn ((double) i / sr);
+        return v;
+    };
+    auto classify = [&] (const std::vector<float>& v) {
+        const auto info = analyseSample (v.data(), (int64_t) v.size(), sr);
+        return (Tag) info.soundClass;
+    };
+    auto report = [&] (const char* name, const std::vector<float>& v, Tag want) {
+        const auto info = analyseSample (v.data(), (int64_t) v.size(), sr);
+        const auto f = measureSound (v.data(), (int64_t) v.size(), sr, info.note);
+        const Tag got = (Tag) info.soundClass;
+        if (got != want)
+            std::printf ("    %s: got %s  att %.1f ms  dec %.2f s  sus %.2f  bright %.0f  low %.2f  body %.2f  hits %d  drop %.1f  note %.1f\n",
+                         name, tagName (got), f.attackMs, f.decaySeconds, f.sustain, f.brightHz, f.lowRatio, f.bodyRatio,
+                         f.earlyHits, f.pitchDropSemis, info.note);
+        check (got == want, name, (double) (int) got);
+    };
+    (void) classify;
+    constexpr double tau = 6.283185307179586;
+
+    // Kick: sine falling 150 -> 50 Hz, short decay.
+    {
+        double ph = 0.0;
+        auto v = make (0.6, [&] (double t) {
+            const double hz = 50.0 + 100.0 * std::exp (-t / 0.03);
+            ph += tau * hz / sr;
+            return (float) (0.9 * std::sin (ph) * std::exp (-t / 0.08));
+        });
+        report ("Sound: kick", v, Tag::Kick);
+    }
+    // 808: 50 Hz, long decay.
+    {
+        auto v = make (2.0, [&] (double t) { return (float) (0.9 * std::sin (tau * 49.0 * t) * std::exp (-t / 0.5)); });
+        report ("Sound: 808", v, Tag::Bass808);
+    }
+    // Closed hat: bright noise, 40 ms.
+    {
+        float prev = 0.0f;
+        auto v = make (0.3, [&] (double t) {
+            const float n = uni (rng);
+            const float hp = n - prev;
+            prev = n;
+            return (float) (0.5 * hp * std::exp (-t / 0.015));
+        });
+        report ("Sound: closed hat", v, Tag::Hat);
+    }
+    // Open hat: bright noise, 300 ms.
+    {
+        float prev = 0.0f;
+        auto v = make (1.0, [&] (double t) {
+            const float n = uni (rng);
+            const float hp = n - prev;
+            prev = n;
+            return (float) (0.5 * hp * std::exp (-t / 0.1));
+        });
+        report ("Sound: open hat", v, Tag::OpenHat);
+    }
+    // Snare: noise and a 200 Hz body.
+    {
+        auto v = make (0.6, [&] (double t) {
+            return (float) (0.5 * uni (rng) * std::exp (-t / 0.06) + 0.6 * std::sin (tau * 190.0 * t) * std::exp (-t / 0.05));
+        });
+        report ("Sound: snare", v, Tag::Snare);
+    }
+    // Clap: three short noise bursts 11 ms apart, then a tail.
+    {
+        auto v = make (0.5, [&] (double t) {
+            double env = 0.0;
+            for (int k = 0; k < 3; ++k)
+            {
+                const double d = t - k * 0.011;
+                if (d >= 0.0)
+                    env = std::max (env, std::exp (-d / 0.0025));
+            }
+            const double d = t - 0.022;
+            if (d >= 0.0)
+                env = std::max (env, 0.8 * std::exp (-d / 0.06));
+            return (float) (0.6 * uni (rng) * env);
+        });
+        report ("Sound: clap", v, Tag::Clap);
+    }
+    // Pluck: 440 Hz saw-ish, 0.4 s decay.
+    {
+        auto v = make (1.0, [&] (double t) {
+            double x = 0.0;
+            for (int h = 1; h <= 8; ++h)
+                x += std::sin (tau * 440.0 * h * t) / h;
+            return (float) (0.3 * x * std::exp (-t / 0.12));
+        });
+        report ("Sound: pluck", v, Tag::Pluck);
+    }
+    // Pad: slow attack, held.
+    {
+        auto v = make (3.0, [&] (double t) {
+            const double env = std::min (1.0, t / 0.5);
+            return (float) (0.4 * env * (std::sin (tau * 330.0 * t) + 0.5 * std::sin (tau * 660.0 * t)));
+        });
+        report ("Sound: pad (slow swell)", v, Tag::Atmos);
+    }
+    // Organ / synth: fast attack, held at one level.
+    {
+        auto v = make (2.0, [&] (double t) {
+            const double env = std::min (1.0, t / 0.005) * (t > 1.9 ? (2.0 - t) * 10.0 : 1.0);
+            return (float) (0.4 * env * (std::sin (tau * 262.0 * t) + 0.5 * std::sin (tau * 524.0 * t)));
+        });
+        report ("Sound: held synth", v, Tag::Synth);
+    }
+    // Bell: bright partials, long decay.
+    {
+        auto v = make (3.0, [&] (double t) {
+            const double x = std::sin (tau * 1046.0 * t) + 0.6 * std::sin (tau * 2700.0 * t) + 0.4 * std::sin (tau * 5200.0 * t);
+            return (float) (0.3 * x * std::exp (-t / 0.6));
+        });
+        report ("Sound: bell", v, Tag::Bell);
+    }
+    // Riser / noise sweep: long noise.
+    {
+        auto v = make (3.0, [&] (double t) { return (float) (0.3 * uni (rng) * std::min (1.0, t / 2.5) * (t > 2.9 ? 0.0 : 1.0)); });
+        report ("Sound: noise riser", v, Tag::Fx);
+    }
+
+    // Name and sound together.
+    check (combineTags (Tag::Kick, Tag::Piano, 3.0) == Tag::Piano, "Sound: long tonal 'kick' is what it sounds like", 0.0);
+    check (combineTags (Tag::Kick, Tag::Bass808, 2.0) == Tag::Kick, "Sound: a boomy kick stays a kick", 0.0);
+    check (combineTags (Tag::Keys, Tag::Pluck, 1.0) == Tag::Pluck, "Sound: KEYS by name, PLUCK by sound", 0.0);
+    check (combineTags (Tag::Snare, Tag::Clap, 0.4) == Tag::Snare, "Sound: the name wins otherwise", 0.0);
+    check (combineTags (Tag::Other, Tag::Hat, 0.1) == Tag::Hat, "Sound: no name, the sound decides", 0.0);
+    check (guessTag ("grand piano c3", "") == Tag::Piano && guessTag ("cello long", "") == Tag::Strings
+               && guessTag ("glock hit", "") == Tag::Bell && guessTag ("warm pad", "") == Tag::Atmos,
+           "Tags: instruments from names", 0.0);
+    check (guessTag ("sharp lead", "") == Tag::Synth && guessTag ("sharp", "") == Tag::Other, "Tags: 'arp' only as a word", 0.0);
 }
 
 void testSamplerKeyboard()
@@ -2351,6 +2494,7 @@ int main (int argc, char** argv)
     testLibraryQuery();
     testSamplerPhase6();
     testSamplerKeyboard();
+    testSoundClass();
     testSampleAnalysis();
     testStretch();
 
