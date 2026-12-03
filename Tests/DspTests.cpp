@@ -21,6 +21,7 @@
 #include "sampler/dsp/SampleTags.h"
 #include "sampler/Recipes.h"
 #include "sampler/dsp/KeyLayout.h"
+#include "sampler/dsp/FolderTree.h"
 #include "sampler/dsp/SoundClass.h"
 
 #include <algorithm>
@@ -1734,6 +1735,25 @@ void testSoundClass()
     check (guessTag ("sharp lead", "") == Tag::Synth && guessTag ("sharp", "") == Tag::Other, "Tags: 'arp' only as a word", 0.0);
 }
 
+void testFolderTree()
+{
+    using namespace ttmix::sampler;
+    const auto t = buildFolderTree ({ "", "Drums/Kicks", "Drums\\Kicks", "drums/Snares/", "Drums/Snares", "Bass", "" }, "Pack");
+    check (t[0].name == "Pack" && t[0].count == 7, "Folders: the pack counts every sound", (double) t[0].count);
+    // Children of the pack, sorted by name ignoring case: Bass, Drums, drums.
+    check (t[0].children.size() == 3 && t[(size_t) t[0].children[0]].name == "Bass", "Folders: children sorted", (double) t[0].children.size());
+    int drums = -1;
+    for (int c : t[0].children)
+        if (t[(size_t) c].rel == "Drums")
+            drums = c;
+    check (drums > 0 && t[(size_t) drums].count == 3 && t[(size_t) drums].children.size() == 2,
+           "Folders: Drums holds its subfolders' sounds", drums > 0 ? (double) t[(size_t) drums].count : -1.0);
+    const auto& kicks = t[(size_t) t[(size_t) drums].children[0]];
+    check (kicks.rel == "Drums/Kicks" && kicks.name == "Kicks" && kicks.depth == 2 && kicks.count == 2,
+           "Folders: backslashes and the same folder twice", (double) kicks.count);
+    check (buildFolderTree ({}, "Empty").size() == 1 && buildFolderTree ({}, "Empty")[0].count == 0, "Folders: empty pack", 0.0);
+}
+
 void testSamplerKeyboard()
 {
     using namespace ttmix::sampler;
@@ -2494,6 +2514,7 @@ int main (int argc, char** argv)
     testLibraryQuery();
     testSamplerPhase6();
     testSamplerKeyboard();
+    testFolderTree();
     testSoundClass();
     testSampleAnalysis();
     testStretch();

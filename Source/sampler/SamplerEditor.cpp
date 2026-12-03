@@ -380,36 +380,330 @@ void WaveView::mouseDrag (const juce::MouseEvent& e)
     repaint();
 }
 
-// ---- FolderList -------------------------------------------------------------------------
+// ---- FolderTree -------------------------------------------------------------------------
 
-void FolderList::paint (juce::Graphics& g)
+void FolderTree::rebuild()
 {
-    const auto folders = editor.proc.library.getFolders();
-    g.setFont (hudFont (11.0f));
-    for (int i = 0; i < folders.size(); ++i)
+    rows.clear();
+    auto& lib = editor.proc.library;
+    const auto packs = lib.getFolders();
+    const auto disabled = lib.getDisabledFolders();
+    const auto hidden = lib.getHiddenFolders();
+
+    // The folder of every sound not hidden, relative to its pack.
+    std::vector<std::vector<std::string>> dirs ((size_t) packs.size());
+    for (const auto& e : editor.libraryEntries())
+        if (juce::isPositiveAndBelow (e.folder, packs.size()) && PackLibrary::isVisible (e, packs, {}, hidden))
+        {
+            const auto parent = e.file.getParentDirectory();
+            const auto& root = packs.getReference (e.folder);
+            dirs[(size_t) e.folder].push_back (parent == root ? std::string() : parent.getRelativePathFrom (root).toStdString());
+        }
+
+    for (int p = 0; p < packs.size(); ++p)
     {
-        auto row = juce::Rectangle<int> (0, i * rowHeight, getWidth(), rowHeight);
-        g.setColour (colours::text);
-        g.drawText (folders[i].getFullPathName(), row.reduced (4, 0), juce::Justification::centredLeft, true);
+        const auto tree = buildFolderTree (dirs[(size_t) p], {});
+        const auto& root = packs.getReference (p);
+        Row r;
+        r.kind = Kind::Pack;
+        r.pack = p;
+        r.dir = root;
+        r.name = root.getFileName();
+        r.count = tree[0].count;
+        r.enabled = ! disabled.contains (root.getFullPathName());
+        r.hasChildren = r.enabled && ! tree[0].children.empty();
+        r.open = r.hasChildren && expanded.count (root.getFullPathName()) > 0;
+        rows.push_back (r);
+        if (r.open)
+            for (int c : tree[0].children)
+                addFolderRows (p, tree, c);
+    }
+
+    Row header;
+    header.kind = Kind::CollectionsHeader;
+    rows.push_back (header);
+    const auto cols = lib.getCollections();
+    for (int i = 0; i < (int) cols.size(); ++i)
+    {
+        Row r;
+        r.kind = Kind::Collection;
+        r.collection = i;
+        r.name = cols[(size_t) i].name;
+        r.count = cols[(size_t) i].files.size();
+        rows.push_back (r);
+    }
+    setSize (getWidth(), contentHeight());
+    repaint();
+}
+
+void FolderTree::addFolderRows (int pack, const std::vector<FolderNode>& tree, int node)
+{
+    const auto& n = tree[(size_t) node];
+    Row r;
+    r.kind = Kind::Folder;
+    r.pack = pack;
+    r.dir = editor.proc.library.getFolders()[pack].getChildFile (String::fromUTF8 (n.rel.c_str()));
+    r.name = String::fromUTF8 (n.name.c_str());
+    r.count = n.count;
+    r.depth = n.depth;
+    r.hasChildren = ! n.children.empty();
+    r.open = r.hasChildren && expanded.count (r.dir.getFullPathName()) > 0;
+    rows.push_back (r);
+    if (r.open)
+        for (int c : n.children)
+            addFolderRows (pack, tree, c);
+}
+
+void FolderTree::paint (juce::Graphics& g)
+{
+    const auto& filterDir = editor.getFolderFilter();
+    for (int i = 0; i < (int) rows.size(); ++i)
+    {
+        const auto& r = rows[(size_t) i];
+        auto area = juce::Rectangle<int> (0, i * rowHeight, getWidth(), rowHeight);
+        const bool chosen = (r.kind == Kind::Collection && r.collection == editor.getCollectionFilter())
+                            || ((r.kind == Kind::Pack || r.kind == Kind::Folder) && filterDir != juce::File() && r.dir == filterDir);
+        if (chosen)
+        {
+            g.setColour (juce::Colour (0xff12303c));
+            g.fillRoundedRectangle (area.toFloat().reduced (1.0f), 3.0f);
+        }
+        if (i == dropRow)
+        {
+            g.setColour (colours::accent);
+            g.drawRoundedRectangle (area.toFloat().reduced (1.0f), 3.0f, 1.5f);
+        }
+
+        if (r.kind == Kind::CollectionsHeader)
+        {
+            g.setColour (colours::outline);
+            g.fillRect (4, area.getY() + 2, getWidth() - 8, 1);
+            g.setFont (hudFont (10.0f, true));
+            g.setColour (colours::textDim);
+            g.drawText (juce::String::fromUTF8 ("B\xe1\xbb\x98 S\xc6\xafU T\xe1\xba\xacP"), area.withTrimmedLeft (4), juce::Justification::centredLeft);
+            g.setFont (hudFont (14.0f, true));
+            g.setColour (colours::accent);
+            g.drawText ("+", area.removeFromRight (22), juce::Justification::centred);
+            continue;
+        }
+
+        int x = 4 + r.depth * 12;
+        if (r.hasChildren)
+        {
+            juce::Path tri;
+            const float cx = (float) x + 5.0f, cy = (float) area.getCentreY();
+            if (r.open)
+                tri.addTriangle (cx - 4.0f, cy - 2.0f, cx + 4.0f, cy - 2.0f, cx, cy + 3.0f);
+            else
+                tri.addTriangle (cx - 2.0f, cy - 4.0f, cx - 2.0f, cy + 4.0f, cx + 3.0f, cy);
+            g.setColour (colours::textDim);
+            g.fillPath (tri);
+        }
+        x += 13;
+        if (r.kind == Kind::Pack)
+        {
+            const auto box = juce::Rectangle<float> ((float) x, (float) area.getCentreY() - 5.0f, 10.0f, 10.0f);
+            g.setColour (r.enabled ? colours::accent : colours::outline);
+            g.drawRoundedRectangle (box, 2.0f, 1.2f);
+            if (r.enabled)
+                g.fillRoundedRectangle (box.reduced (2.5f), 1.0f);
+            x += 15;
+        }
+        else if (r.kind == Kind::Collection)
+        {
+            g.setColour (colours::accent.withAlpha (0.8f));
+            g.fillEllipse ((float) x - 9.0f, (float) area.getCentreY() - 2.5f, 5.0f, 5.0f);
+        }
+        const auto countText = String (r.count);
+        g.setFont (hudFont (10.0f));
+        g.setColour (colours::textDim);
+        g.drawText (countText, area.removeFromRight (44).withTrimmedRight (4), juce::Justification::centredRight);
+        g.setFont (hudFont (11.0f, r.kind == Kind::Pack));
+        g.setColour (r.enabled ? colours::text : colours::textDim.withAlpha (0.6f));
+        g.drawText (r.name, area.withTrimmedLeft (x), juce::Justification::centredLeft, true);
     }
 }
 
-void FolderList::mouseDown (const juce::MouseEvent& e)
+void FolderTree::mouseDown (const juce::MouseEvent& e)
 {
-    const int i = e.y / rowHeight;
-    const auto folders = editor.proc.library.getFolders();
-    if (! juce::isPositiveAndBelow (i, folders.size()))
+    const int i = rowAt (e.y);
+    if (! juce::isPositiveAndBelow (i, (int) rows.size()))
         return;
-    juce::PopupMenu m;
-    m.addItem (1, juce::String::fromUTF8 ("Qu\xc3\xa9t l\xe1\xba\xa1i"));
-    m.addItem (2, juce::String::fromUTF8 ("B\xe1\xbb\x8f folder n\xc3\xa0y"));
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [this, i] (int r) {
-        if (r == 1)
-            editor.proc.library.rescan();
-        else if (r == 2)
-            editor.proc.library.removeFolder (i);
+    const auto r = rows[(size_t) i];
+    auto& lib = editor.proc.library;
+    const auto filterInside = [this] (const juce::File& dir) {
+        const auto& f = editor.getFolderFilter();
+        return f != juce::File() && (f == dir || f.isAChildOf (dir));
+    };
+
+    if (e.mods.isPopupMenu())
+    {
+        juce::PopupMenu m;
+        switch (r.kind)
+        {
+            case Kind::Pack:
+            {
+                bool anyHidden = false;
+                for (const auto& h : lib.getHiddenFolders())
+                    anyHidden = anyHidden || juce::File (h).isAChildOf (r.dir);
+                m.addItem (1, juce::String::fromUTF8 ("Qu\xc3\xa9t l\xe1\xba\xa1i"));
+                m.addItem (3, juce::String::fromUTF8 ("Hi\xe1\xbb\x87n folder \xc4\x91\xc3\xa3 \xe1\xba\xa9n"), anyHidden);
+                m.addSeparator();
+                m.addItem (2, juce::String::fromUTF8 ("B\xe1\xbb\x8f folder n\xc3\xa0y"));
+                break;
+            }
+            case Kind::Folder:
+                m.addItem (4, juce::String::fromUTF8 ("\xe1\xba\xa8n folder n\xc3\xa0y"));
+                break;
+            case Kind::CollectionsHeader:
+                m.addItem (5, juce::String::fromUTF8 ("B\xe1\xbb\x99 s\xc6\xb0u t\xe1\xba\xadp m\xe1\xbb\x9bi"));
+                break;
+            case Kind::Collection:
+                m.addItem (6, juce::String::fromUTF8 ("\xc4\x90\xe1\xbb\x95i t\xc3\xaan"));
+                m.addItem (7, juce::String::fromUTF8 ("X\xc3\xb3" "a b\xe1\xbb\x99 s\xc6\xb0u t\xe1\xba\xadp"));
+                break;
+        }
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [this, r, filterInside] (int choice) {
+            auto& library = editor.proc.library;
+            switch (choice)
+            {
+                case 1: library.rescan(); break;
+                case 2:
+                    if (filterInside (r.dir))
+                        editor.setFolderFilter ({});
+                    library.removeFolder (r.pack);
+                    break;
+                case 3: library.showHiddenIn (r.dir); break;
+                case 4:
+                    if (filterInside (r.dir))
+                        editor.setFolderFilter ({});
+                    library.setFolderHidden (r.dir, true);
+                    break;
+                case 5: editor.newCollection ({}); break;
+                case 6: editor.renameCollection (r.collection); break;
+                case 7:
+                    if (editor.getCollectionFilter() == r.collection)
+                        editor.setCollectionFilter (-1);
+                    else if (editor.getCollectionFilter() > r.collection)
+                        editor.setCollectionFilter (editor.getCollectionFilter() - 1);
+                    library.removeCollection (r.collection);
+                    break;
+                default: break;
+            }
+        });
+        return;
+    }
+
+    const int arrowX = 4 + r.depth * 12;
+    switch (r.kind)
+    {
+        case Kind::Pack:
+        case Kind::Folder:
+            if (r.hasChildren && e.x < arrowX + 13)
+            {
+                const auto key = r.dir.getFullPathName();
+                if (! expanded.erase (key))
+                    expanded.insert (key);
+                rebuild();
+                editor.resized();
+                return;
+            }
+            if (r.kind == Kind::Pack && e.x < arrowX + 28)
+            {
+                if (r.enabled && filterInside (r.dir))
+                    editor.setFolderFilter ({});
+                lib.setFolderEnabled (r.dir, ! r.enabled);
+                return;
+            }
+            if (r.enabled)
+                editor.setFolderFilter (editor.getFolderFilter() == r.dir ? juce::File() : r.dir);
+            return;
+        case Kind::CollectionsHeader:
+            if (e.x >= getWidth() - 24)
+                editor.newCollection ({});
+            return;
+        case Kind::Collection:
+            editor.setCollectionFilter (editor.getCollectionFilter() == r.collection ? -1 : r.collection);
+            return;
+    }
+}
+
+bool FolderTree::isInterestedInDragSource (const SourceDetails& d)
+{
+    return d.description.toString().startsWith ("file:");
+}
+
+void FolderTree::itemDragMove (const SourceDetails& d)
+{
+    const int i = rowAt (d.localPosition.y);
+    const bool ok = juce::isPositiveAndBelow (i, (int) rows.size())
+                    && (rows[(size_t) i].kind == Kind::Collection || rows[(size_t) i].kind == Kind::CollectionsHeader);
+    if ((ok ? i : -1) != dropRow)
+    {
+        dropRow = ok ? i : -1;
         repaint();
-    });
+    }
+}
+
+void FolderTree::itemDragExit (const SourceDetails&)
+{
+    dropRow = -1;
+    repaint();
+}
+
+void FolderTree::itemDropped (const SourceDetails& d)
+{
+    juce::StringArray paths;
+    paths.addLines (d.description.toString().fromFirstOccurrenceOf ("file:", false, false));
+    dropFiles (paths, d.localPosition.y);
+}
+
+void FolderTree::fileDragMove (const juce::StringArray& files, int, int y)
+{
+    bool anyFile = false;
+    for (const auto& f : files)
+        anyFile = anyFile || isAudioFile (juce::File (f));
+    const int i = rowAt (y);
+    const bool ok = anyFile && juce::isPositiveAndBelow (i, (int) rows.size())
+                    && (rows[(size_t) i].kind == Kind::Collection || rows[(size_t) i].kind == Kind::CollectionsHeader);
+    if ((ok ? i : -1) != dropRow)
+    {
+        dropRow = ok ? i : -1;
+        repaint();
+    }
+}
+
+void FolderTree::fileDragExit (const juce::StringArray&)
+{
+    dropRow = -1;
+    repaint();
+}
+
+void FolderTree::filesDropped (const juce::StringArray& files, int, int y)
+{
+    // Folders from Explorer become packs; sound files go into the collection under the mouse.
+    for (const auto& f : files)
+        if (juce::File (f).isDirectory())
+            editor.proc.library.addFolder (juce::File (f));
+    dropFiles (files, y);
+    editor.resized();
+}
+
+void FolderTree::dropFiles (const juce::StringArray& paths, int y)
+{
+    dropRow = -1;
+    repaint();
+    juce::StringArray sounds;
+    for (const auto& p : paths)
+        if (isAudioFile (juce::File (p)))
+            sounds.add (p);
+    const int i = rowAt (y);
+    if (sounds.isEmpty() || ! juce::isPositiveAndBelow (i, (int) rows.size()))
+        return;
+    if (rows[(size_t) i].kind == Kind::Collection)
+        editor.proc.library.addToCollection (rows[(size_t) i].collection, sounds);
+    else if (rows[(size_t) i].kind == Kind::CollectionsHeader)
+        editor.newCollection (sounds);
 }
 
 // ---- CookOverlay ------------------------------------------------------------------------
@@ -475,8 +769,24 @@ juce::Rectangle<int> CookOverlay::cardArea (int i) const
 juce::Rectangle<int> CookOverlay::folderArea (int i) const
 {
     const auto p = panelArea().reduced (32);
-    const int w = (p.getWidth() - 2 * 10) / 3;
-    return { p.getX() + (i % 3) * (w + 10), p.getY() + 214 + (i / 3) * 34, w, 28 };
+    const int w = (p.getWidth() - 3 * 10) / 4;
+    return { p.getX() + (i % 4) * (w + 10), p.getY() + 214 + (i / 4) * 30, w, 26 };
+}
+
+juce::Rectangle<int> CookOverlay::collectionArea (int i) const
+{
+    return folderArea (editor.proc.library.getFolders().size() + i);
+}
+
+std::set<juce::String> CookOverlay::chosenCollectionFiles() const
+{
+    std::set<juce::String> files;
+    const auto cols = editor.proc.library.getCollections();
+    for (size_t i = 0; i < cols.size() && i < collectionOn.size(); ++i)
+        if (collectionOn[i])
+            for (const auto& f : cols[i].files)
+                files.insert (f);
+    return files;
 }
 
 juce::Rectangle<int> CookOverlay::slotArea (int i) const
@@ -490,6 +800,8 @@ juce::Rectangle<int> CookOverlay::slotArea (int i) const
 void CookOverlay::open()
 {
     folderOn.assign ((size_t) editor.proc.library.getFolders().size(), true);
+    collectionOn.assign (editor.proc.library.getCollections().size(), false);
+    resized();
     reroll();
     setVisible (true);
     toFront (true);
@@ -498,6 +810,7 @@ void CookOverlay::open()
 void CookOverlay::libraryChanged()
 {
     folderOn.resize ((size_t) editor.proc.library.getFolders().size(), true);
+    collectionOn.resize (editor.proc.library.getCollections().size(), false);
     resized();
     reroll();
 }
@@ -506,16 +819,28 @@ void CookOverlay::reroll()
 {
     const auto& r = recipes()[(size_t) recipe];
     std::vector<juce::File> used;
+    // Collections switched on: their sounds only, whatever the folders say.
+    const auto fromCollections = chosenCollectionFiles();
     for (int i = 0; i < padsPerBank; ++i)
     {
-        auto pool = editor.entriesFor (r.tags[(size_t) i], &folderOn);
+        auto pool = editor.entriesFor (r.tags[(size_t) i], &folderOn, &fromCollections);
         if (pool.empty())
         {
             // The packs have none of that kind: a close kind (any instrument for KEYS...).
-            for (const auto& e : editor.allEntries())
-                if (e.tag != r.tags[(size_t) i] && sameGroup (e.tag, r.tags[(size_t) i])
-                    && e.folder < (int) folderOn.size() && folderOn[(size_t) e.folder])
-                    pool.push_back (e);
+            if (fromCollections.empty())
+            {
+                for (const auto& e : editor.allEntries())
+                    if (e.tag != r.tags[(size_t) i] && sameGroup (e.tag, r.tags[(size_t) i])
+                        && e.folder < (int) folderOn.size() && folderOn[(size_t) e.folder])
+                        pool.push_back (e);
+            }
+            else
+            {
+                for (const auto& e : editor.libraryEntries())
+                    if (e.tag != r.tags[(size_t) i] && sameGroup (e.tag, r.tags[(size_t) i])
+                        && fromCollections.count (e.file.getFullPathName()) > 0)
+                        pool.push_back (e);
+            }
         }
         // Prefer files not already on another pad of this bank.
         std::vector<PackLibrary::Entry> fresh;
@@ -554,8 +879,7 @@ void CookOverlay::resized()
     close.setBounds (p.getRight() - 44, p.getY() + 14, 30, 26);
     shuffle.setBounds (p.getRight() - 32 - 300, p.getBottom() - 32 - 44, 140, 44);
     cook.setBounds (p.getRight() - 32 - 150, p.getBottom() - 32 - 44, 150, 44);
-    const int nFolders = editor.proc.library.getFolders().size();
-    addFolder.setBounds (folderArea (nFolders).withWidth (160));
+    addFolder.setBounds (collectionArea ((int) editor.proc.library.getCollections().size()).withWidth (160));
 }
 
 void CookOverlay::paint (juce::Graphics& g)
@@ -572,7 +896,8 @@ void CookOverlay::paint (juce::Graphics& g)
     g.setFont (hudFont (11.0f, true));
     g.setColour (colours::textDim);
     g.drawText ("GU", inner.getX(), inner.getY() + 48, 200, 16, juce::Justification::centredLeft);
-    g.drawText ("FOLDER PACK", inner.getX(), inner.getY() + 192, 200, 16, juce::Justification::centredLeft);
+    g.drawText (editor.proc.library.getCollections().empty() ? String ("FOLDER PACK") : juce::String::fromUTF8 ("FOLDER PACK  \xc2\xb7  B\xe1\xbb\x98 S\xc6\xafU T\xe1\xba\xacP"),
+                inner.getX(), inner.getY() + 192, 400, 16, juce::Justification::centredLeft);
     g.drawText (juce::String::fromUTF8 ("KIT  \xc2\xb7  BANK ") + String::charToString ((juce::juce_wchar) ('A' + editor.getBank())), inner.getX(),
                 inner.getY() + 308, 300, 16, juce::Justification::centredLeft);
 
@@ -592,18 +917,36 @@ void CookOverlay::paint (juce::Graphics& g)
         g.drawText (String::fromUTF8 (r.name), area.reduced (16.0f, 12.0f), juce::Justification::topLeft);
     }
 
+    // Collections switched on take over from the folders (drawn dimmer then).
+    const bool byCollection = ! chosenCollectionFiles().empty();
     const auto folders = editor.proc.library.getFolders();
     for (int i = 0; i < folders.size(); ++i)
     {
-        const bool on = i < (int) folderOn.size() && folderOn[(size_t) i];
+        const bool packOn = editor.proc.library.isFolderEnabled (folders[i]);
+        const bool on = packOn && ! byCollection && i < (int) folderOn.size() && folderOn[(size_t) i];
         const auto a = folderArea (i).toFloat();
         g.setColour (on ? juce::Colour (0xff12303c) : colours::panel);
         g.fillRoundedRectangle (a, 5.0f);
         g.setColour (on ? colours::accent : colours::outline);
         g.drawRoundedRectangle (a, 5.0f, 1.2f);
         g.setFont (hudFont (11.0f));
-        g.setColour (colours::text);
+        g.setColour (packOn ? colours::text : colours::textDim.withAlpha (0.5f));
         g.drawText (folders[i].getFileName(), a.reduced (12.0f, 0.0f), juce::Justification::centredLeft, true);
+    }
+    const auto cols = editor.proc.library.getCollections();
+    for (int i = 0; i < (int) cols.size(); ++i)
+    {
+        const bool on = i < (int) collectionOn.size() && collectionOn[(size_t) i];
+        const auto a = collectionArea (i).toFloat();
+        g.setColour (on ? juce::Colour (0xff12303c) : colours::panel);
+        g.fillRoundedRectangle (a, 5.0f);
+        g.setColour (on ? colours::accent : colours::outline);
+        g.drawRoundedRectangle (a, 5.0f, 1.2f);
+        g.setColour (colours::accent.withAlpha (on ? 1.0f : 0.5f));
+        g.fillEllipse (a.getX() + 10.0f, a.getCentreY() - 2.5f, 5.0f, 5.0f);
+        g.setFont (hudFont (11.0f));
+        g.setColour (colours::text);
+        g.drawText (cols[(size_t) i].name, a.reduced (12.0f, 0.0f).withTrimmedLeft (10.0f), juce::Justification::centredLeft, true);
     }
 
     const auto& r = recipes()[(size_t) recipe];
@@ -644,6 +987,13 @@ void CookOverlay::mouseDown (const juce::MouseEvent& e)
         if (folderArea (i).contains (e.getPosition()))
         {
             folderOn[(size_t) i] = ! folderOn[(size_t) i];
+            reroll();
+            return;
+        }
+    for (int i = 0; i < (int) collectionOn.size(); ++i)
+        if (collectionArea (i).contains (e.getPosition()))
+        {
+            collectionOn[(size_t) i] = ! collectionOn[(size_t) i];
             reroll();
             return;
         }
@@ -705,7 +1055,10 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     addFolderButton.setButtonText (juce::String::fromUTF8 ("+ TH\xc3\x8aM"));
     addFolderButton.onClick = [this] { addPackFolder(); };
     addAndMakeVisible (addFolderButton);
-    addAndMakeVisible (folderList);
+    folderView.setViewedComponent (&folderTree, false);
+    folderView.setScrollBarsShown (true, false);
+    folderView.setScrollBarThickness (6);
+    addAndMakeVisible (folderView);
 
     sampleList.setModel (this);
     // Every click inside the editor comes here too: hold-to-hear in the list, keyboard focus back
@@ -947,13 +1300,100 @@ SamplerEditor::~SamplerEditor()
     setLookAndFeel (nullptr);
 }
 
-std::vector<PackLibrary::Entry> SamplerEditor::entriesFor (Tag tag, const std::vector<bool>* mask) const
+std::vector<PackLibrary::Entry> SamplerEditor::entriesFor (Tag tag, const std::vector<bool>* mask,
+                                                           const std::set<juce::String>* fromFiles) const
 {
     std::vector<PackLibrary::Entry> out;
+    if (fromFiles != nullptr && ! fromFiles->empty())
+    {
+        // Collections hold sounds from any pack, switched off or not.
+        for (const auto& e : libraryAll)
+            if (e.tag == tag && fromFiles->count (e.file.getFullPathName()) > 0)
+                out.push_back (e);
+        return out;
+    }
     for (const auto& e : entries)
         if (e.tag == tag && (mask == nullptr || (e.folder < (int) mask->size() && (*mask)[(size_t) e.folder])))
             out.push_back (e);
     return out;
+}
+
+void SamplerEditor::setFolderFilter (const juce::File& dir)
+{
+    folderFilter = dir;
+    collectionFilter = -1;
+    refilter();
+    folderTree.repaint();
+}
+
+void SamplerEditor::setCollectionFilter (int index)
+{
+    collectionFilter = index;
+    folderFilter = juce::File();
+    refilter();
+    folderTree.repaint();
+}
+
+void SamplerEditor::newCollection (const juce::StringArray& files)
+{
+    auto* w = new juce::AlertWindow (juce::String::fromUTF8 ("B\xe1\xbb\x99 s\xc6\xb0u t\xe1\xba\xadp m\xe1\xbb\x9bi"), {}, juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("name", juce::String::fromUTF8 ("B\xe1\xbb\x99 s\xc6\xb0u t\xe1\xba\xadp ") + String ((int) proc.library.getCollections().size() + 1));
+    w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton (juce::String::fromUTF8 ("H\xe1\xbb\xa7y"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w, files] (int result) {
+        if (result == 1)
+            proc.library.addCollection (w->getTextEditorContents ("name"), files);
+    }), true);
+}
+
+void SamplerEditor::renameCollection (int index)
+{
+    const auto cols = proc.library.getCollections();
+    if (! juce::isPositiveAndBelow (index, (int) cols.size()))
+        return;
+    auto* w = new juce::AlertWindow (juce::String::fromUTF8 ("\xc4\x90\xe1\xbb\x95i t\xc3\xaan"), {}, juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("name", cols[(size_t) index].name);
+    w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton (juce::String::fromUTF8 ("H\xe1\xbb\xa7y"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w, index] (int result) {
+        if (result == 1)
+            proc.library.renameCollection (index, w->getTextEditorContents ("name"));
+    }), true);
+}
+
+void SamplerEditor::libraryMenu (int row)
+{
+    // The clicked sound, or every selected one when it is part of the selection.
+    juce::StringArray files;
+    if (sampleList.isRowSelected (row))
+    {
+        const auto sel = sampleList.getSelectedRows();
+        for (int i = 0; i < sel.size(); ++i)
+            if (juce::isPositiveAndBelow (sel[i], (int) filtered.size()))
+                files.add (filtered[(size_t) sel[i]].file.getFullPathName());
+    }
+    else
+        files.add (filtered[(size_t) row].file.getFullPathName());
+
+    juce::PopupMenu add;
+    const auto cols = proc.library.getCollections();
+    for (int i = 0; i < (int) cols.size(); ++i)
+        add.addItem (100 + i, cols[(size_t) i].name);
+    if (! cols.empty())
+        add.addSeparator();
+    add.addItem (1, juce::String::fromUTF8 ("B\xe1\xbb\x99 s\xc6\xb0u t\xe1\xba\xadp m\xe1\xbb\x9bi"));
+    juce::PopupMenu m;
+    m.addSubMenu (juce::String::fromUTF8 ("Th\xc3\xaam v\xc3\xa0o b\xe1\xbb\x99 s\xc6\xb0u t\xe1\xba\xadp"), add);
+    if (collectionFilter >= 0)
+        m.addItem (2, juce::String::fromUTF8 ("B\xe1\xbb\x8f kh\xe1\xbb\x8fi b\xe1\xbb\x99 s\xc6\xb0u t\xe1\xba\xadp n\xc3\xa0y"));
+    m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [this, files] (int r) {
+        if (r == 1)
+            newCollection (files);
+        else if (r == 2)
+            proc.library.removeFromCollection (collectionFilter, files);
+        else if (r >= 100)
+            proc.library.addToCollection (r - 100, files);
+    });
 }
 
 void SamplerEditor::setTab (int t)
@@ -1212,9 +1652,21 @@ void SamplerEditor::refilter()
 {
     const auto query = parseLibraryQuery (search.getText().toLowerCase().trim().toStdString());
     filtered.clear();
-    for (const auto& e : entries)
+    std::set<juce::String> inCollection;
+    if (collectionFilter >= 0)
+    {
+        const auto cols = proc.library.getCollections();
+        if (juce::isPositiveAndBelow (collectionFilter, (int) cols.size()))
+            for (const auto& f : cols[(size_t) collectionFilter].files)
+                inCollection.insert (f);
+    }
+    for (const auto& e : collectionFilter >= 0 ? libraryAll : entries)
     {
         if (! matchesFilter (e, tagFilter))
+            continue;
+        if (collectionFilter >= 0 && inCollection.count (e.file.getFullPathName()) == 0)
+            continue;
+        if (folderFilter != juce::File() && ! e.file.isAChildOf (folderFilter))
             continue;
         const auto text = e.search.toStdString();
         if (matchesLibraryQuery (query, { text, e.loop, e.favourite, e.bpm, e.keyTonic, e.keyMinor }))
@@ -1291,6 +1743,11 @@ void SamplerEditor::listBoxItemClicked (int row, const juce::MouseEvent& e)
 {
     if (! juce::isPositiveAndBelow (row, (int) filtered.size()))
         return;
+    if (e.mods.isPopupMenu())
+    {
+        libraryMenu (row);
+        return;
+    }
     if (e.getEventRelativeTo (&sampleList).x >= sampleList.getVisibleRowWidth() - 22)
         toggleFavourite (filtered[(size_t) row]);
 }
@@ -1357,9 +1814,18 @@ void SamplerEditor::timerCallback()
     if (proc.library.getVersion() != lastLibraryVersion)
     {
         lastLibraryVersion = proc.library.getVersion();
-        entries = proc.library.getEntries();
+        libraryAll = proc.library.getEntries();
+        const auto packs = proc.library.getFolders();
+        const auto disabled = proc.library.getDisabledFolders();
+        const auto hidden = proc.library.getHiddenFolders();
+        entries.clear();
+        for (const auto& e : libraryAll)
+            if (PackLibrary::isVisible (e, packs, disabled, hidden))
+                entries.push_back (e);
+        if (collectionFilter >= (int) proc.library.getCollections().size())
+            collectionFilter = -1;
         refilter();
-        folderList.repaint();
+        folderTree.rebuild();
         resized();
         if (cookOverlay.isVisible())
             cookOverlay.libraryChanged();
@@ -1616,9 +2082,13 @@ void SamplerEditor::resized()
     cy += 34;
     addFolderButton.setBounds (172, cy, 72, 22);
     cy += 28;
-    const int nFolders = proc.library.getFolders().size();
-    folderList.setBounds (18, cy, 226, FolderList::rowHeight * juce::jmin (5, nFolders));
-    cy += folderList.getHeight() + 10;
+    {
+        const int treeH = folderTree.contentHeight();
+        const int viewH = juce::jmin (treeH, FolderTree::rowHeight * 10, juce::jmax (FolderTree::rowHeight * 3, (getHeight() - cy) / 3));
+        folderView.setBounds (14, cy, 234, viewH);
+        folderTree.setSize (234 - (treeH > viewH ? 8 : 0), treeH);
+        cy += viewH + 8;
+    }
     sampleList.setBounds (14, cy, 234, getHeight() - cy - 16);
 
     // Sample view
