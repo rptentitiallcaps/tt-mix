@@ -5,6 +5,8 @@
 // banks, and the "Nau nhanh" (quick cook) overlay that builds a bank from the user's packs.
 // Text on screen: names and values only, no instructions.
 
+#include "dsp/FolderTree.h"
+#include <set>
 #include "Recipes.h"
 #include "SamplerPages.h"
 #include "SamplerProcessor.h"
@@ -80,16 +82,50 @@ private:
     int dragging = 0; // 1 = start, 2 = end
 };
 
-class FolderList : public juce::Component
+// Pack folders as a tree (with sound counts), each pack switched on or off, and the user's
+// collections. A click on a folder or collection shows only its sounds.
+class FolderTree : public juce::Component,
+                   public juce::DragAndDropTarget,
+                   public juce::FileDragAndDropTarget
 {
 public:
-    explicit FolderList (SamplerEditor& e) : editor (e) {}
+    explicit FolderTree (SamplerEditor& e) : editor (e) {}
+    void rebuild();                 // the library, its settings or the filter changed
+    int contentHeight() const { return juce::jmax (1, (int) rows.size()) * rowHeight; }
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
+
+    bool isInterestedInDragSource (const SourceDetails&) override;
+    void itemDragMove (const SourceDetails&) override;
+    void itemDragExit (const SourceDetails&) override;
+    void itemDropped (const SourceDetails&) override;
+    bool isInterestedInFileDrag (const juce::StringArray&) override { return true; }
+    void fileDragMove (const juce::StringArray&, int, int) override;
+    void fileDragExit (const juce::StringArray&) override;
+    void filesDropped (const juce::StringArray&, int x, int y) override;
+
     static constexpr int rowHeight = 20;
 
 private:
+    enum class Kind { Pack, Folder, CollectionsHeader, Collection };
+    struct Row
+    {
+        Kind kind = Kind::Pack;
+        int pack = -1;          // index in the library's folders
+        int collection = -1;
+        juce::File dir;
+        juce::String name;
+        int count = 0, depth = 0;
+        bool hasChildren = false, open = false, enabled = true;
+    };
+    void addFolderRows (int pack, const std::vector<FolderNode>&, int node);
+    void dropFiles (const juce::StringArray& paths, int y);
+    int rowAt (int y) const { return y / rowHeight; }
+
     SamplerEditor& editor;
+    std::vector<Row> rows;
+    std::set<juce::String> expanded; // full paths of open folders
+    int dropRow = -1;
 };
 
 class CookOverlay : public juce::Component
@@ -111,7 +147,9 @@ private:
 
     SamplerEditor& editor;
     int recipe = 0;
-    std::vector<bool> folderOn;
+    std::vector<bool> folderOn, collectionOn;
+    juce::Rectangle<int> collectionArea (int i) const;
+    std::set<juce::String> chosenCollectionFiles() const;
     std::array<juce::File, padsPerBank> picks;
     juce::TextButton shuffle, cook, close, addFolder;
 };
@@ -126,6 +164,7 @@ public:
     ~SamplerEditor() override;
 
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
 
     SamplerProcessor& proc;
@@ -136,8 +175,19 @@ public:
     void assignFiles (int firstPad, const juce::StringArray& paths);
     void shufflePad (int pad);
     void addPackFolder();
-    std::vector<PackLibrary::Entry> entriesFor (Tag, const std::vector<bool>* folderMask) const;
+    // fromFiles: only these files (collections chosen in Nau nhanh), else the folders in folderMask.
+    std::vector<PackLibrary::Entry> entriesFor (Tag, const std::vector<bool>* folderMask,
+                                                const std::set<juce::String>* fromFiles = nullptr) const;
     const std::vector<PackLibrary::Entry>& allEntries() const { return entries; }
+    const std::vector<PackLibrary::Entry>& libraryEntries() const { return libraryAll; } // packs switched off too
+
+    // Library filters from the folder tree: one folder (empty = all) or one collection (-1 = none).
+    const juce::File& getFolderFilter() const noexcept { return folderFilter; }
+    int getCollectionFilter() const noexcept { return collectionFilter; }
+    void setFolderFilter (const juce::File&);
+    void setCollectionFilter (int);
+    void newCollection (const juce::StringArray& files);   // asks for a name
+    void renameCollection (int);
     int getBank() const noexcept { return bank; }
     void setBank (int);
     int getTab() const noexcept { return tab; }
@@ -150,6 +200,13 @@ public:
     void toggleFavourite (const PackLibrary::Entry&);
     void setSort (int column, bool forwards);        // LibraryTable column ids, 0 = by name
     juce::var dragDescription (const juce::SparseSet<int>& rows) const;
+    void holdPreview (bool held);                    // a held preview stops when the mouse goes up
+
+    // Computer keyboard: pads (left hand), keys (right hand), functions (number row).
+    bool keyPressed (const juce::KeyPress&) override;
+    bool keyStateChanged (bool isKeyDown) override;
+    juce::String keyLabelForPad (int pad) const;     // the key that plays the pad (empty: keyboard off)
+    int screenRowOfPad (int indexInBank) const;
 
 private:
     // ListBoxModel (sample list)
@@ -160,6 +217,8 @@ private:
     juce::var getDragSourceDescription (const juce::SparseSet<int>& rows) override;
 
     void timerCallback() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
     void packKit();
@@ -171,6 +230,31 @@ private:
     void saveKit();
     void loadKit();
     juce::Rectangle<int> panelArea() const;
+
+    // Computer keyboard state.
+    enum class KeyAction { Pad, Piano, OctaveDown, OctaveUp, Softer, Harder, Record, Loop, Keep, BankDown, BankUp, Toggle };
+    struct KeyBinding
+    {
+        int code = 0;          // for KeyPress::isKeyCurrentlyDown
+        char ch = 0;           // the character on the key
+        KeyAction action = KeyAction::Pad;
+        int arg = 0;           // pad (row * 4 + col on screen) or semitone
+        bool down = false;
+        int playing = -1;      // pad or note started by this key (released with it)
+    };
+    std::vector<KeyBinding> bindings;
+    int keyOctave = 4, velocityStep = 2;
+    void buildBindings();
+    void keyDown (KeyBinding&);
+    void keyUp (KeyBinding&);
+    void releaseAllKeys();
+    bool typingInText() const;
+    void keepIdea();
+    void showToast (const juce::String&);
+    void updateKeyButtons();
+    juce::String toastText;
+    double toastUntil = 0.0;
+    bool previewHeld = false;
 
     ui::TTLookAndFeel lookAndFeel;
     ui::DefaultLookAndFeelScope lookAndFeelScope { lookAndFeel };
@@ -192,9 +276,13 @@ private:
     int hoverRow = -1, tastedRow = -1, sortColumn = 0, shownMissing = -1;
     bool sortForwards = true;
     double hoverSince = 0.0;
-    FolderList folderList { *this };
+    FolderTree folderTree { *this };
+    juce::Viewport folderView;
     juce::ListBox sampleList;
-    std::vector<PackLibrary::Entry> entries, filtered;
+    std::vector<PackLibrary::Entry> libraryAll, entries, filtered; // all / packs on, not hidden / shown
+    juce::File folderFilter;
+    int collectionFilter = -1;
+    void libraryMenu (int row);
 
     // Sample + pad device
     WaveView wave { *this };
@@ -208,6 +296,7 @@ private:
     // Pads
     juce::OwnedArray<juce::TextButton> bankButtons;
     juce::TextButton shuffleKitButton;
+    juce::TextButton keysButton, loopButton, layoutButton;
     juce::OwnedArray<PadButton> pads;
     juce::Slider outKnob;
     juce::Label outKnobLabel;
@@ -231,7 +320,7 @@ private:
     friend class PadButton;
     friend class WaveView;
     friend class CookOverlay;
-    friend class FolderList;
+    friend class FolderTree;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SamplerEditor)
 };
 } // namespace ttmix::sampler

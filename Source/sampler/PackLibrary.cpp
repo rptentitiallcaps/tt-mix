@@ -1,4 +1,5 @@
 #include "PackLibrary.h"
+#include "dsp/SoundClass.h"
 #include "SampleLoader.h"
 
 namespace ttmix::sampler
@@ -26,6 +27,19 @@ PackLibrary::PackLibrary() : juce::Thread ("BAT2 library scan")
             folders.add (juce::File (p));
     favourites.addLines (settings->getValue ("favourites"));
     favourites.removeEmptyStrings();
+    disabledFolders.addLines (settings->getValue ("disabledFolders"));
+    disabledFolders.removeEmptyStrings();
+    hiddenFolders.addLines (settings->getValue ("hiddenFolders"));
+    hiddenFolders.removeEmptyStrings();
+    if (auto xml = juce::parseXML (settings->getValue ("collections")))
+        for (auto* c : xml->getChildWithTagNameIterator ("C"))
+        {
+            Collection col;
+            col.name = c->getStringAttribute ("name");
+            for (auto* f : c->getChildWithTagNameIterator ("F"))
+                col.files.addIfNotAlreadyThere (f->getStringAttribute ("p"));
+            collections.push_back (std::move (col));
+        }
     rescan();
 }
 
@@ -90,11 +104,16 @@ void PackLibrary::applyInfo (Entry& e, const CacheItem& c)
     e.keyMinor = c.keyMinor;
     e.note = c.note;
     e.seconds = c.seconds;
-    // What the sound says, when the name said nothing (or little).
+    // What the sound says, when the name said nothing (or little), or clearly the wrong thing.
     if (soundsLikeLoop (c.bpm, (double) c.seconds))
         e.loop = true;
+    if (! e.loop && c.soundClass > 0 && c.soundClass < numTags)
+        e.tag = combineTags (e.tag, (Tag) c.soundClass, (double) c.seconds);
     if (e.tag == Tag::Other && ! e.loop && c.note >= 0.0f)
         e.tag = c.note < 48.0f ? Tag::Bass : Tag::Keys;
+    // The kind can be typed in the search box ("piano", "chuong").
+    if (e.tag != Tag::Other)
+        e.search << " " << juce::String::fromUTF8 (tagName (e.tag)).toLowerCase();
 }
 
 void PackLibrary::run()
@@ -205,6 +224,7 @@ void PackLibrary::analyseNew()
             c.keyMinor = smp->info.keyMinor;
             c.note = smp->info.note;
             c.seconds = (float) ((double) smp->length / juce::jmax (1.0, smp->sampleRate));
+            c.soundClass = smp->info.soundClass;
         }
         cache[file.getFullPathName()] = c;
         cacheDirty = true;
@@ -237,7 +257,11 @@ void PackLibrary::loadCache()
         return;
     for (auto* f : xml->getChildIterator())
     {
+        // Saved before sounds were classified: analysed again.
+        if (! f->hasAttribute ("c"))
+            continue;
         CacheItem c;
+        c.soundClass = f->getIntAttribute ("c", -1);
         c.size = f->getStringAttribute ("s").getLargeIntValue();
         c.modified = f->getStringAttribute ("m").getLargeIntValue();
         c.bpm = f->getDoubleAttribute ("b");
@@ -270,6 +294,7 @@ void PackLibrary::saveCache()
         if (c.note >= 0.0f)
             f->setAttribute ("n", (double) c.note);
         f->setAttribute ("d", (double) c.seconds);
+        f->setAttribute ("c", c.soundClass);
     }
     root.writeTo (settings->getFile().getSiblingFile ("library-cache.xml"));
     cacheDirty = false;
@@ -320,5 +345,159 @@ void PackLibrary::setFavourite (const juce::File& f, bool on)
     settings->setValue ("favourites", favourites.joinIntoString ("\n"));
     settings->saveIfNeeded();
     version.fetch_add (1);
+}
+
+// ---- Packs on / off, hidden folders, collections -----------------------------------------
+
+void PackLibrary::savePrefs()
+{
+    juce::XmlElement root ("Collections");
+    {
+        const juce::ScopedLock sl (lock);
+        settings->setValue ("disabledFolders", disabledFolders.joinIntoString ("\n"));
+        settings->setValue ("hiddenFolders", hiddenFolders.joinIntoString ("\n"));
+        for (const auto& col : collections)
+        {
+            auto* c = root.createNewChildElement ("C");
+            c->setAttribute ("name", col.name);
+            for (const auto& f : col.files)
+                c->createNewChildElement ("F")->setAttribute ("p", f);
+        }
+    }
+    settings->setValue ("collections", root.toString (juce::XmlElement::TextFormat().singleLine().withoutHeader()));
+    settings->saveIfNeeded();
+    version.fetch_add (1);
+}
+
+bool PackLibrary::isFolderEnabled (const juce::File& f) const
+{
+    const juce::ScopedLock sl (lock);
+    return ! disabledFolders.contains (f.getFullPathName());
+}
+
+void PackLibrary::setFolderEnabled (const juce::File& f, bool on)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        if (on)
+            disabledFolders.removeString (f.getFullPathName());
+        else
+            disabledFolders.addIfNotAlreadyThere (f.getFullPathName());
+    }
+    savePrefs();
+}
+
+juce::StringArray PackLibrary::getDisabledFolders() const
+{
+    const juce::ScopedLock sl (lock);
+    return disabledFolders;
+}
+
+juce::StringArray PackLibrary::getHiddenFolders() const
+{
+    const juce::ScopedLock sl (lock);
+    return hiddenFolders;
+}
+
+void PackLibrary::setFolderHidden (const juce::File& f, bool hide)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        if (hide)
+            hiddenFolders.addIfNotAlreadyThere (f.getFullPathName());
+        else
+            hiddenFolders.removeString (f.getFullPathName());
+    }
+    savePrefs();
+}
+
+void PackLibrary::showHiddenIn (const juce::File& pack)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        for (int i = hiddenFolders.size(); --i >= 0;)
+            if (juce::File (hiddenFolders[i]).isAChildOf (pack))
+                hiddenFolders.remove (i);
+    }
+    savePrefs();
+}
+
+bool PackLibrary::isVisible (const Entry& e, const juce::Array<juce::File>& packs, const juce::StringArray& disabledPacks,
+                             const juce::StringArray& hidden)
+{
+    if (juce::isPositiveAndBelow (e.folder, packs.size()) && disabledPacks.contains (packs.getReference (e.folder).getFullPathName()))
+        return false;
+    for (const auto& h : hidden)
+        if (e.file.isAChildOf (juce::File (h)))
+            return false;
+    return true;
+}
+
+std::vector<PackLibrary::Collection> PackLibrary::getCollections() const
+{
+    const juce::ScopedLock sl (lock);
+    return collections;
+}
+
+int PackLibrary::addCollection (const juce::String& name, const juce::StringArray& files)
+{
+    int index = 0;
+    {
+        const juce::ScopedLock sl (lock);
+        Collection c;
+        c.name = name.trim().isEmpty() ? juce::String ("Collection") : name.trim();
+        for (const auto& f : files)
+            c.files.addIfNotAlreadyThere (f);
+        collections.push_back (std::move (c));
+        index = (int) collections.size() - 1;
+    }
+    savePrefs();
+    return index;
+}
+
+void PackLibrary::renameCollection (int index, const juce::String& name)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        if (! juce::isPositiveAndBelow (index, (int) collections.size()) || name.trim().isEmpty())
+            return;
+        collections[(size_t) index].name = name.trim();
+    }
+    savePrefs();
+}
+
+void PackLibrary::removeCollection (int index)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        if (! juce::isPositiveAndBelow (index, (int) collections.size()))
+            return;
+        collections.erase (collections.begin() + index);
+    }
+    savePrefs();
+}
+
+void PackLibrary::addToCollection (int index, const juce::StringArray& files)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        if (! juce::isPositiveAndBelow (index, (int) collections.size()))
+            return;
+        for (const auto& f : files)
+            collections[(size_t) index].files.addIfNotAlreadyThere (f);
+    }
+    savePrefs();
+}
+
+void PackLibrary::removeFromCollection (int index, const juce::StringArray& files)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        if (! juce::isPositiveAndBelow (index, (int) collections.size()))
+            return;
+        for (const auto& f : files)
+            collections[(size_t) index].files.removeString (f);
+    }
+    savePrefs();
 }
 } // namespace ttmix::sampler

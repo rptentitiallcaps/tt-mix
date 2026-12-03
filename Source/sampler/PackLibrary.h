@@ -55,6 +55,31 @@ public:
     void setFavourite (const juce::File&, bool);
     int numAnalysed() const noexcept { return analysedCount.load(); }
 
+    // What the user keeps out of the list: packs switched off, and folders hidden inside packs.
+    // Saved on this computer, shared by every project. Each change bumps getVersion().
+    bool isFolderEnabled (const juce::File& packFolder) const;
+    void setFolderEnabled (const juce::File& packFolder, bool);
+    juce::StringArray getHiddenFolders() const;    // full paths
+    void setFolderHidden (const juce::File& folder, bool);
+    void showHiddenIn (const juce::File& packFolder);
+    // The pack switched on and the file outside every hidden folder.
+    static bool isVisible (const Entry&, const juce::Array<juce::File>& packs, const juce::StringArray& disabledPacks,
+                           const juce::StringArray& hidden);
+    juce::StringArray getDisabledFolders() const;
+
+    // Collections: the user's own lists of sounds from any pack.
+    struct Collection
+    {
+        juce::String name;
+        juce::StringArray files; // full paths
+    };
+    std::vector<Collection> getCollections() const;
+    int addCollection (const juce::String& name, const juce::StringArray& files = {});
+    void renameCollection (int index, const juce::String& name);
+    void removeCollection (int index);
+    void addToCollection (int index, const juce::StringArray& files);
+    void removeFromCollection (int index, const juce::StringArray& files);
+
     static constexpr int maxEntries = 100000;
 
 private:
@@ -65,12 +90,14 @@ private:
         int keyTonic = -1;
         bool keyMinor = false;
         float note = -1.0f, seconds = 0.0f;
+        int soundClass = -1;     // Tag by the sound (one-shots), -1 = none
     };
 
     void run() override;
     bool scan();             // true when the list changed
     void analyseNew();
     void saveFolders();
+    void savePrefs();
     void loadCache();
     void saveCache();
     static void applyInfo (Entry&, const CacheItem&);
@@ -81,6 +108,8 @@ private:
     std::vector<Entry> entries;
     std::map<juce::String, CacheItem> cache;   // by full path (scan thread only)
     juce::StringArray favourites;               // full paths, sorted
+    juce::StringArray disabledFolders, hiddenFolders;
+    std::vector<Collection> collections;
     bool cacheDirty = false;
     std::atomic<int> analysedCount { 0 };
     std::atomic<int> version { 0 };

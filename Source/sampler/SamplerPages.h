@@ -118,21 +118,46 @@ private:
     const KitModel& kit;
 };
 
-class KeysView : public juce::Component
+class KeysView : public juce::Component,
+                 public juce::DragAndDropTarget,
+                 public juce::FileDragAndDropTarget,
+                 private juce::MidiKeyboardState::Listener
 {
 public:
     explicit KeysView (SamplerEditor&);
+    ~KeysView() override;
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
     void refresh();              // after a kit change (source pad, settings)
     void usePad (int pad);       // the pad clicked while this tab is open becomes the source
+    // Keys played from the computer keyboard (shown on the on-screen keyboard too).
+    void pressNote (int note, float velocity);
+    void releaseNote (int note);
+
+    // A sound dropped here becomes the keys' own sound (the pads keep theirs).
+    bool isInterestedInDragSource (const SourceDetails&) override;
+    void itemDropped (const SourceDetails&) override;
+    void itemDragEnter (const SourceDetails&) override { setHover (true); }
+    void itemDragExit (const SourceDetails&) override { setHover (false); }
+    bool isInterestedInFileDrag (const juce::StringArray&) override;
+    void filesDropped (const juce::StringArray&, int, int) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override { setHover (true); }
+    void fileDragExit (const juce::StringArray&) override { setHover (false); }
 
 private:
     void edit (const std::function<void (KeysSettings&)>&);
     juce::Rectangle<float> faceArea() const;
+    void handleNoteOn (juce::MidiKeyboardState*, int, int note, float velocity) override;
+    void handleNoteOff (juce::MidiKeyboardState*, int, int note, float) override;
+    void useFile (const juce::File&);
+    void setHover (bool);
+    int soundSlot() const;       // the keys' own sound, or the source pad
 
     SamplerEditor& editor;
-    juce::TextButton playToggle, multiToggle;
+    juce::MidiKeyboardState keyState; // the on-screen keyboard: plays the keys only
+    bool hover = false;
+    juce::TextButton playToggle, multiToggle, splitToggle, clearSound;
     juce::OwnedArray<juce::TextButton> modeButtons;
     juce::Slider rootKnob, glideKnob, bendKnob;
     juce::Label rootLabel, glideLabel, bendLabel, scaleLabel, keyLabel, modeLabel;
@@ -352,6 +377,8 @@ public:
     void update();               // the filtered list changed
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
 
 private:
     int getNumRows() override;
@@ -364,6 +391,7 @@ private:
 
     SamplerEditor& editor;
     juce::TableListBox table;
+    bool held = false;
 
     JUCE_DECLARE_NON_COPYABLE (LibraryTable)
 };
@@ -396,6 +424,7 @@ public:
     explicit ResampleBar (SamplerEditor&);
     void resized() override;
     void poll();                 // timer: recording time, a finished recording, notes kept
+    void toggle (int source);    // starts recording a pad (or -1, the kit), or stops the recording
 
 private:
     class KeepBox : public juce::Component, public juce::SettableTooltipClient
@@ -412,7 +441,6 @@ private:
         bool dragging = false;
     };
 
-    void toggle (int source);    // pad index, or -1 for the kit
 
     SamplerEditor& editor;
     juce::TextButton padRec, kitRec;

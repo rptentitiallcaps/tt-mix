@@ -1,5 +1,6 @@
 #include "SamplerProcessor.h"
 #include "SamplerEditor.h"
+#include "dsp/KeyLayout.h"
 
 namespace ttmix::sampler
 {
@@ -42,6 +43,17 @@ SamplerProcessor::SamplerProcessor()
     kit.hostTempo = [this] { return hostBpm.load(); };
     // A preview starts once the sample (and its render at the song's tempo / key) is ready.
     kit.onLoaded = [this] (int slot) {
+        if (slot == keysSlot && keysAutoRoot)
+        {
+            keysAutoRoot = false;
+            if (const auto* smp = kit.getSample (keysSlot))
+            {
+                const int root = rootNoteFor (smp->info);
+                auto k = kit.getKeys();
+                k.rootNote = root >= 0 ? root : 60;
+                kit.setKeys (k);
+            }
+        }
         if (slot == previewSlot && kit.getSample (previewSlot) != nullptr
             && kit.getPath (previewSlot) == previewPath && ! kit.needsRender (previewSlot))
             previewRequest.store (1);
@@ -108,6 +120,9 @@ void SamplerProcessor::preview (const juce::File& file, bool loop, bool pitched)
     previewRequest.store (2);
     PadSettings p;
     p.mono = true;
+    // Held: it plays while the mouse is down and stops (short fade) when it goes up.
+    p.oneShot = false;
+    p.releaseMs = 30.0f;
     // Heard as it would play in the song: loops at the song's tempo, tonal sounds in its key.
     if (loop)
     {
@@ -132,11 +147,35 @@ void SamplerProcessor::previewSlice (const juce::File& file, float start, float 
     kit.assign (previewSlot, file, Tag::Other, false, true);
 }
 
-void SamplerProcessor::triggerPad (int pad, bool down)
+void SamplerProcessor::triggerPad (int pad, bool down, float velocity)
 {
+    const int vel = juce::jlimit (1, 127, juce::roundToInt (velocity * 127.0f));
     const auto scope = padFifo.write (1);
     if (scope.blockSize1 > 0)
-        padEvents[(size_t) scope.startIndex1] = pad * 2 + (down ? 1 : 0);
+        padEvents[(size_t) scope.startIndex1] = (vel << 16) | (pad * 2 + (down ? 1 : 0));
+}
+
+void SamplerProcessor::playKey (int note, float velocity)
+{
+    if (! juce::isPositiveAndBelow (note, 128))
+        return;
+    const int vel = velocity > 0.0f ? juce::jlimit (1, 127, juce::roundToInt (velocity * 127.0f)) : 0;
+    const auto scope = keyFifo.write (1);
+    if (scope.blockSize1 > 0)
+        keyEvents[(size_t) scope.startIndex1] = (note << 8) | vel;
+}
+
+void SamplerProcessor::assignKeysSound (const juce::File& file, Tag tag)
+{
+    PadSettings p;
+    p.oneShot = false;   // the note sounds while the key is held
+    p.releaseMs = 250.0f;
+    keysAutoRoot = true;
+    kit.assign (keysSlot, file, tag, false);
+    kit.setPad (keysSlot, p);
+    auto k = kit.getKeys();
+    k.enabled = true;     // a sound for the keys: the keys play it (drums stay on the pads)
+    kit.setKeys (k);
 }
 
 void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
@@ -172,6 +211,7 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 bpmNow = *bpm;
     hostBpm.store (bpmNow);
     engine.setHostTempo (bpmNow);
+    const double tempoNow = bpmNow > 0.0 ? bpmNow : (snap != nullptr ? snap->songTempo : 120.0);
 
     // Macros: a learned CC wins until the parameter has caught up with it.
     for (int i = 0; i < numMacros; ++i)
@@ -182,17 +222,46 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     {
         const auto scope = padFifo.read (padFifo.getNumReady());
-        auto apply = [this] (int start, int n) {
+        auto apply = [this, tempoNow] (int start, int n) {
             for (int i = 0; i < n; ++i)
             {
                 const int e = padEvents[(size_t) (start + i)];
+                const int pad = (e & 0xffff) / 2;
+                const bool down = (e & 1) != 0;
+                const float vel = (float) (e >> 16) / 127.0f;
                 const double t = (double) samplesPlayed / currentRate;
-                if ((e & 1) != 0)
-                    engine.noteOn (e / 2, 0.85f);
+                if (down)
+                    engine.noteOn (pad, vel);
                 else
-                    engine.noteOff (e / 2);
-                if (e / 2 < numPads)
-                    pushNote (t, defaultNoteForPad (e / 2), (e & 1) != 0 ? 0.85f : 0.0f);
+                    engine.noteOff (pad);
+                if (pad < numPads)
+                {
+                    pushNote (t, defaultNoteForPad (pad), down ? vel : 0.0f);
+                    const bool wasHeld = uiHeld[(size_t) pad] > 0.0f;
+                    uiHeld[(size_t) pad] = down ? vel : 0.0f;
+                    if (down && ! wasHeld && numUiHeld++ == 0)
+                        repeatCountdown = keylayout::repeatSeconds (tempoNow) * currentRate;
+                    else if (! down && wasHeld)
+                        --numUiHeld;
+                }
+            }
+        };
+        apply (scope.startIndex1, scope.blockSize1);
+        apply (scope.startIndex2, scope.blockSize2);
+    }
+    {
+        const auto scope = keyFifo.read (keyFifo.getNumReady());
+        auto apply = [this] (int start, int n) {
+            for (int i = 0; i < n; ++i)
+            {
+                const int e = keyEvents[(size_t) (start + i)];
+                const int note = e >> 8;
+                const float vel = (float) (e & 0xff) / 127.0f;
+                if (vel > 0.0f)
+                    engine.keyOn (note, vel);
+                else
+                    engine.keyOff (note);
+                pushNote ((double) samplesPlayed / currentRate, note, vel);
             }
         };
         apply (scope.startIndex1, scope.blockSize1);
@@ -219,13 +288,42 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         }
     }
 
-    auto renderRange = [&] (int start, int num) {
+    auto renderPart = [&] (int start, int num) {
         if (num <= 0)
             return;
         std::array<float*, numOutputs * 2> o {};
         for (size_t i = 0; i < o.size(); ++i)
             o[i] = outs[i] != nullptr ? outs[i] + start : nullptr;
         engine.render (o.data(), numPairs, num);
+    };
+    // Note repeat: held UI pads play again every sixteenth, on the sample.
+    const bool repeating = repeat.load();
+    const double repeatStep = keylayout::repeatSeconds (tempoNow) * currentRate;
+    auto renderRange = [&] (int start, int num) {
+        while (num > 0)
+        {
+            if (! repeating || numUiHeld == 0)
+            {
+                renderPart (start, num);
+                return;
+            }
+            const int n = juce::jlimit (0, num, (int) std::ceil (repeatCountdown));
+            renderPart (start, n);
+            start += n;
+            num -= n;
+            repeatCountdown -= n;
+            if (repeatCountdown <= 0.0)
+            {
+                repeatCountdown += repeatStep;
+                const double t = (double) (samplesPlayed + start) / currentRate;
+                for (int p = 0; p < numPads; ++p)
+                    if (uiHeld[(size_t) p] > 0.0f)
+                    {
+                        engine.noteOn (p, uiHeld[(size_t) p]);
+                        pushNote (t, defaultNoteForPad (p), uiHeld[(size_t) p]);
+                    }
+            }
+        }
     };
 
     // Sample-accurate: render up to each event, then apply it.
@@ -241,11 +339,10 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             pushNote ((double) (samplesPlayed + at) / currentRate, msg.getNoteNumber(), msg.isNoteOn() ? msg.getFloatVelocity() : 0.0f);
         if (snap == nullptr)
             continue;
-        const bool keys = snap->keys.enabled;
         if (msg.isNoteOn())
         {
             const int pad = snap->noteToPad[(size_t) msg.getNoteNumber()];
-            if (keys)
+            if (routeNote (msg.getNoteNumber(), snap->keys) == NoteRoute::Keys)
                 engine.keyOn (msg.getNoteNumber(), msg.getFloatVelocity());
             else if (pad >= 0)
                 engine.noteOn (pad, msg.getFloatVelocity());
@@ -449,6 +546,8 @@ void SamplerProcessor::getStateInformation (juce::MemoryBlock& dest)
     root.setProperty ("version", 1, nullptr);
     for (int i = 0; i < numMacros; ++i)
         root.setProperty ("macroCC" + juce::String (i), macroCC[(size_t) i].load(), nullptr);
+    root.setProperty ("padLayout", padLayout.load(), nullptr);
+    root.setProperty ("computerKeys", computerKeys.load(), nullptr);
     root.appendChild (state.copyState(), nullptr);
     root.appendChild (kit.toTree(), nullptr);
     if (auto xml = root.createXml())
@@ -468,6 +567,8 @@ void SamplerProcessor::setStateInformation (const void* data, int size)
         state.replaceState (params);
     for (int i = 0; i < numMacros; ++i)
         macroCC[(size_t) i].store (juce::jlimit (-1, 127, (int) root.getProperty ("macroCC" + juce::String (i), -1)));
+    padLayout.store (juce::jlimit (0, 1, (int) root.getProperty ("padLayout", 0)));
+    computerKeys.store ((bool) root.getProperty ("computerKeys", true));
 
     // The kit is message-thread data; hosts may call this from another thread.
     auto kitTree = root.getChildWithName (KitModel::kitType()).createCopy();

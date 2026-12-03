@@ -1,7 +1,8 @@
 #pragma once
 
-// Guesses what a sample is from its path (folder and file names). Phase 1 uses names only;
-// sound analysis comes with the full library (phase 5). Input must already be lower-case UTF-8.
+// What a sample is: from its path (folder and file names, input lower-case UTF-8), and from the
+// sound itself (SoundClass.h) when the name says nothing or says something the sound is clearly not.
+// Tags are stored in kits and caches by number: append new ones, never renumber.
 
 #include <array>
 #include <string>
@@ -9,7 +10,8 @@
 
 namespace ttmix::sampler
 {
-enum class Tag : int { Other, Kick, Bass808, Snare, Clap, Hat, OpenHat, Perc, Cymbal, Vox, Fx, Bass, Keys, Folk, NumTags };
+enum class Tag : int { Other, Kick, Bass808, Snare, Clap, Hat, OpenHat, Perc, Cymbal, Vox, Fx, Bass, Keys, Folk,
+                       Piano, Guitar, Strings, Wind, Synth, Atmos, Pluck, Bell, NumTags };
 
 constexpr int numTags = (int) Tag::NumTags;
 
@@ -18,9 +20,46 @@ inline const char* tagName (Tag t) noexcept
 {
     static constexpr std::array<const char*, numTags> names {
         "KH\xc3\x81" "C", "KICK", "808", "SNARE", "CLAP", "HAT", "OPEN HAT", "PERC", "CYMBAL", "VOX", "FX", "BASS", "KEYS",
-        "D\xc3\x82" "N GIAN"
+        "D\xc3\x82" "N GIAN", "PIANO", "GUITAR", "D\xc3\x82Y", "K\xc3\x88N S\xc3\x81O", "SYNTH", "N\xe1\xbb\x80N", "PLUCK",
+        "CHU\xc3\x94NG"
     };
     return names[(size_t) t];
+}
+
+// Drums: hits without a key.
+constexpr bool isDrum (Tag t) noexcept
+{
+    return t == Tag::Kick || t == Tag::Snare || t == Tag::Clap || t == Tag::Hat || t == Tag::OpenHat || t == Tag::Perc
+           || t == Tag::Cymbal;
+}
+
+// Instruments played in a key (pads of a NHAC CU bank, the keys).
+constexpr bool isInstrument (Tag t) noexcept
+{
+    return t == Tag::Keys || t == Tag::Folk || t == Tag::Piano || t == Tag::Guitar || t == Tag::Strings || t == Tag::Wind
+           || t == Tag::Synth || t == Tag::Atmos || t == Tag::Pluck || t == Tag::Bell;
+}
+
+// Sounds with a pitch that follows the song's key.
+constexpr bool isPitched (Tag t) noexcept
+{
+    return isInstrument (t) || t == Tag::Bass808 || t == Tag::Bass || t == Tag::Vox;
+}
+
+// Two tags that can stand in for each other when a kit asks for one the packs do not have.
+constexpr bool sameGroup (Tag a, Tag b) noexcept
+{
+    if (a == b)
+        return true;
+    if (isInstrument (a) && isInstrument (b))
+        return true;
+    if ((a == Tag::Bass808 || a == Tag::Bass) && (b == Tag::Bass808 || b == Tag::Bass))
+        return true;
+    if ((a == Tag::Snare || a == Tag::Clap) && (b == Tag::Snare || b == Tag::Clap))
+        return true;
+    if ((a == Tag::Hat || a == Tag::OpenHat || a == Tag::Cymbal) && (b == Tag::Hat || b == Tag::OpenHat || b == Tag::Cymbal))
+        return true;
+    return false;
 }
 
 namespace detail
@@ -76,9 +115,27 @@ namespace detail
             return Tag::Fx;
         if (has (n, "bass") || hasWord (n, "sub") || has (n, "reese"))
             return Tag::Bass;
-        if (has (n, "piano") || has (n, "keys") || has (n, "rhodes") || has (n, "organ") || has (n, "bell") || has (n, "pluck")
-            || has (n, "synth") || has (n, "chord") || hasWord (n, "pad") || has (n, "lead") || has (n, "guitar")
-            || has (n, "string") || has (n, "flute") || has (n, "brass") || has (n, "horn") || has (n, "sax"))
+        if (has (n, "piano"))
+            return Tag::Piano;
+        if (has (n, "guitar") || has (n, "gtr") || has (n, "acoustic") || has (n, "strum"))
+            return Tag::Guitar;
+        if (has (n, "string") || has (n, "violin") || has (n, "viola") || has (n, "cello") || has (n, "orchestra")
+            || has (n, "pizz"))
+            return Tag::Strings;
+        if (has (n, "flute") || has (n, "brass") || has (n, "horn") || has (n, "sax") || has (n, "trumpet")
+            || has (n, "trombone") || has (n, "clarinet") || has (n, "oboe") || has (n, "woodwind"))
+            return Tag::Wind;
+        if (has (n, "bell") || has (n, "chime") || has (n, "glock") || has (n, "marimba") || has (n, "vibraphone")
+            || has (n, "celesta") || has (n, "music box") || has (n, "kalimba"))
+            return Tag::Bell;
+        if (has (n, "pluck") || hasWord (n, "harp") || has (n, "koto"))
+            return Tag::Pluck;
+        if (hasWord (n, "pad") || hasWord (n, "pads") || has (n, "atmos") || has (n, "drone") || has (n, "ambient"))
+            return Tag::Atmos;
+        if (has (n, "synth") || has (n, "lead") || has (n, "saw") || hasWord (n, "arp"))
+            return Tag::Synth;
+        if (has (n, "keys") || has (n, "rhodes") || has (n, "organ") || has (n, "chord") || hasWord (n, "ep")
+            || has (n, "wurli") || has (n, "clav"))
             return Tag::Keys;
         return Tag::Other;
     }

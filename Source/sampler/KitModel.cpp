@@ -567,8 +567,10 @@ void KitModel::setLocked (int pad, bool on)
 int KitModel::countMissing() const
 {
     int n = 0;
-    for (int i = 0; i < numPads; ++i)
+    for (int i = 0; i < numSlots; ++i)
     {
+        if (i == previewSlot)
+            continue;
         const auto& s = slots[(size_t) i];
         n += s.missing ? 1 : 0;
         for (bool m : s.layerMissing)
@@ -580,8 +582,10 @@ int KitModel::countMissing() const
 juce::StringArray KitModel::usedFiles() const
 {
     juce::StringArray out;
-    for (int i = 0; i < numPads; ++i)
+    for (int i = 0; i < numSlots; ++i)
     {
+        if (i == previewSlot)
+            continue;
         const auto& s = slots[(size_t) i];
         if (s.path.isNotEmpty())
             out.addIfNotAlreadyThere (s.path);
@@ -613,8 +617,10 @@ int KitModel::relinkFrom (const juce::File& folder)
     };
 
     int found = 0;
-    for (int i = 0; i < numPads; ++i)
+    for (int i = 0; i < numSlots; ++i)
     {
+        if (i == previewSlot)
+            continue;
         auto& s = slots[(size_t) i];
         if (s.missing)
         {
@@ -927,6 +933,20 @@ juce::ValueTree KitModel::toTree() const
     k.setProperty ("key", keys.scaleKey, nullptr);
     k.setProperty ("bend", keys.bendRange, nullptr);
     k.setProperty ("multi", keys.multi, nullptr);
+    k.setProperty ("split", keys.split, nullptr);
+    {
+        const auto& ks = slots[(size_t) keysSlot];
+        if (ks.path.isNotEmpty())
+        {
+            juce::ValueTree sound ("Sound");
+            sound.setProperty ("path", ks.path, nullptr);
+            sound.setProperty ("tag", (int) ks.tag, nullptr);
+            if (ks.size >= 0)
+                sound.setProperty ("size", juce::String (ks.size), nullptr);
+            writePad (sound, ks.settings);
+            k.appendChild (sound, nullptr);
+        }
+    }
     kit.appendChild (k, nullptr);
 
     juce::ValueTree sg ("Song");
@@ -949,6 +969,7 @@ void KitModel::fromTree (const juce::ValueTree& kit)
 {
     for (int i = 0; i < numPads; ++i)
         slots[(size_t) i] = Slot {};
+    slots[(size_t) keysSlot] = Slot {};
     fx.fill (PadFxSettings {});
 
     for (const auto& pad : kit)
@@ -996,6 +1017,19 @@ void KitModel::fromTree (const juce::ValueTree& kit)
     keys.scaleKey = juce::jlimit (0, 11, (int) k.getProperty ("key", d.scaleKey));
     keys.bendRange = juce::jlimit (0, 24, (int) k.getProperty ("bend", d.bendRange));
     keys.multi = (bool) k.getProperty ("multi", d.multi);
+    // Kits saved before the split existed: every note played the keys.
+    keys.split = (bool) k.getProperty ("split", k.isValid() ? false : d.split);
+    const auto sound = k.getChildWithName ("Sound");
+    const juce::String soundPath = sound.getProperty ("path").toString();
+    if (juce::File::isAbsolutePath (soundPath))
+    {
+        const auto savedSize = sound.getProperty ("size", "-1").toString().getLargeIntValue();
+        slots[(size_t) keysSlot].size = savedSize;
+        assign (keysSlot, juce::File (soundPath), (Tag) juce::jlimit (0, numTags - 1, (int) sound.getProperty ("tag", 0)), false);
+        if (slots[(size_t) keysSlot].size < 0)
+            slots[(size_t) keysSlot].size = savedSize;
+        slots[(size_t) keysSlot].settings = readPad (sound);
+    }
 
     for (const auto& send : kit)
         if (send.hasType ("Send"))

@@ -1,5 +1,6 @@
 #include "Analysis.h"
 #include "Slicer.h"
+#include "SoundClass.h"
 
 #include <juce_dsp/juce_dsp.h>
 
@@ -291,6 +292,7 @@ SampleInfo analyseSample (const float* x, int64_t length, double sampleRate)
             info.keyTonic = tonic;
             info.keyMinor = minor;
         }
+        info.soundClass = (int) classifySound (measureSound (x, length, sampleRate, info.note), info.note);
         return info;
     }
 

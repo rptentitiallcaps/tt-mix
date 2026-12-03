@@ -20,6 +20,9 @@
 #include "sampler/dsp/Guide.h"
 #include "sampler/dsp/SampleTags.h"
 #include "sampler/Recipes.h"
+#include "sampler/dsp/KeyLayout.h"
+#include "sampler/dsp/FolderTree.h"
+#include "sampler/dsp/SoundClass.h"
 
 #include <algorithm>
 #include <cstring>
@@ -1421,7 +1424,7 @@ void testSampleTags()
     for (const auto& r : recipes())
         for (auto t : r.tags)
             allTagged = allTagged && t != Tag::Other;
-    check (allTagged && recipes().size() == 5, "Recipes: 5 styles, every pad has a kind of sound", 0.0);
+    check (allTagged && recipes().size() == 6, "Recipes: 6 styles, every pad has a kind of sound", 0.0);
     check (settingsForTag (Tag::Hat).choke == settingsForTag (Tag::OpenHat).choke && settingsForTag (Tag::Hat).choke > 0,
            "Recipes: hats share a choke group", 0.0);
 }
@@ -1588,6 +1591,270 @@ void testSamplerTempo()
     rig3.run (9600);
     hz = zeroCrossHz (rig3.out[0], 480, 48000.0);
     check (std::abs (hz - 600.0) < 10.0, "Sampler tempo: tape key shift", hz);
+}
+
+void testSoundClass()
+{
+    using namespace ttmix::sampler;
+    const double sr = 44100.0;
+    std::mt19937 rng (7);
+    std::uniform_real_distribution<float> uni (-1.0f, 1.0f);
+    auto make = [&] (double seconds, auto&& fn) {
+        std::vector<float> v ((size_t) (seconds * sr));
+        for (size_t i = 0; i < v.size(); ++i)
+            v[i] = fn ((double) i / sr);
+        return v;
+    };
+    auto classify = [&] (const std::vector<float>& v) {
+        const auto info = analyseSample (v.data(), (int64_t) v.size(), sr);
+        return (Tag) info.soundClass;
+    };
+    auto report = [&] (const char* name, const std::vector<float>& v, Tag want) {
+        const auto info = analyseSample (v.data(), (int64_t) v.size(), sr);
+        const auto f = measureSound (v.data(), (int64_t) v.size(), sr, info.note);
+        const Tag got = (Tag) info.soundClass;
+        if (got != want)
+            std::printf ("    %s: got %s  att %.1f ms  dec %.2f s  sus %.2f  bright %.0f  low %.2f  body %.2f  hits %d  drop %.1f  note %.1f\n",
+                         name, tagName (got), f.attackMs, f.decaySeconds, f.sustain, f.brightHz, f.lowRatio, f.bodyRatio,
+                         f.earlyHits, f.pitchDropSemis, info.note);
+        check (got == want, name, (double) (int) got);
+    };
+    (void) classify;
+    constexpr double tau = 6.283185307179586;
+
+    // Kick: sine falling 150 -> 50 Hz, short decay.
+    {
+        double ph = 0.0;
+        auto v = make (0.6, [&] (double t) {
+            const double hz = 50.0 + 100.0 * std::exp (-t / 0.03);
+            ph += tau * hz / sr;
+            return (float) (0.9 * std::sin (ph) * std::exp (-t / 0.08));
+        });
+        report ("Sound: kick", v, Tag::Kick);
+    }
+    // 808: 50 Hz, long decay.
+    {
+        auto v = make (2.0, [&] (double t) { return (float) (0.9 * std::sin (tau * 49.0 * t) * std::exp (-t / 0.5)); });
+        report ("Sound: 808", v, Tag::Bass808);
+    }
+    // Closed hat: bright noise, 40 ms.
+    {
+        float prev = 0.0f;
+        auto v = make (0.3, [&] (double t) {
+            const float n = uni (rng);
+            const float hp = n - prev;
+            prev = n;
+            return (float) (0.5 * hp * std::exp (-t / 0.015));
+        });
+        report ("Sound: closed hat", v, Tag::Hat);
+    }
+    // Open hat: bright noise, 300 ms.
+    {
+        float prev = 0.0f;
+        auto v = make (1.0, [&] (double t) {
+            const float n = uni (rng);
+            const float hp = n - prev;
+            prev = n;
+            return (float) (0.5 * hp * std::exp (-t / 0.1));
+        });
+        report ("Sound: open hat", v, Tag::OpenHat);
+    }
+    // Snare: noise and a 200 Hz body.
+    {
+        auto v = make (0.6, [&] (double t) {
+            return (float) (0.5 * uni (rng) * std::exp (-t / 0.06) + 0.6 * std::sin (tau * 190.0 * t) * std::exp (-t / 0.05));
+        });
+        report ("Sound: snare", v, Tag::Snare);
+    }
+    // Clap: three short noise bursts 11 ms apart, then a tail.
+    {
+        auto v = make (0.5, [&] (double t) {
+            double env = 0.0;
+            for (int k = 0; k < 3; ++k)
+            {
+                const double d = t - k * 0.011;
+                if (d >= 0.0)
+                    env = std::max (env, std::exp (-d / 0.0025));
+            }
+            const double d = t - 0.022;
+            if (d >= 0.0)
+                env = std::max (env, 0.8 * std::exp (-d / 0.06));
+            return (float) (0.6 * uni (rng) * env);
+        });
+        report ("Sound: clap", v, Tag::Clap);
+    }
+    // Pluck: 440 Hz saw-ish, 0.4 s decay.
+    {
+        auto v = make (1.0, [&] (double t) {
+            double x = 0.0;
+            for (int h = 1; h <= 8; ++h)
+                x += std::sin (tau * 440.0 * h * t) / h;
+            return (float) (0.3 * x * std::exp (-t / 0.12));
+        });
+        report ("Sound: pluck", v, Tag::Pluck);
+    }
+    // Pad: slow attack, held.
+    {
+        auto v = make (3.0, [&] (double t) {
+            const double env = std::min (1.0, t / 0.5);
+            return (float) (0.4 * env * (std::sin (tau * 330.0 * t) + 0.5 * std::sin (tau * 660.0 * t)));
+        });
+        report ("Sound: pad (slow swell)", v, Tag::Atmos);
+    }
+    // Organ / synth: fast attack, held at one level.
+    {
+        auto v = make (2.0, [&] (double t) {
+            const double env = std::min (1.0, t / 0.005) * (t > 1.9 ? (2.0 - t) * 10.0 : 1.0);
+            return (float) (0.4 * env * (std::sin (tau * 262.0 * t) + 0.5 * std::sin (tau * 524.0 * t)));
+        });
+        report ("Sound: held synth", v, Tag::Synth);
+    }
+    // Bell: bright partials, long decay.
+    {
+        auto v = make (3.0, [&] (double t) {
+            const double x = std::sin (tau * 1046.0 * t) + 0.6 * std::sin (tau * 2700.0 * t) + 0.4 * std::sin (tau * 5200.0 * t);
+            return (float) (0.3 * x * std::exp (-t / 0.6));
+        });
+        report ("Sound: bell", v, Tag::Bell);
+    }
+    // Riser / noise sweep: long noise.
+    {
+        auto v = make (3.0, [&] (double t) { return (float) (0.3 * uni (rng) * std::min (1.0, t / 2.5) * (t > 2.9 ? 0.0 : 1.0)); });
+        report ("Sound: noise riser", v, Tag::Fx);
+    }
+
+    // Name and sound together.
+    check (combineTags (Tag::Kick, Tag::Piano, 3.0) == Tag::Piano, "Sound: long tonal 'kick' is what it sounds like", 0.0);
+    check (combineTags (Tag::Kick, Tag::Bass808, 2.0) == Tag::Kick, "Sound: a boomy kick stays a kick", 0.0);
+    check (combineTags (Tag::Keys, Tag::Pluck, 1.0) == Tag::Pluck, "Sound: KEYS by name, PLUCK by sound", 0.0);
+    check (combineTags (Tag::Snare, Tag::Clap, 0.4) == Tag::Snare, "Sound: the name wins otherwise", 0.0);
+    check (combineTags (Tag::Other, Tag::Hat, 0.1) == Tag::Hat, "Sound: no name, the sound decides", 0.0);
+    check (guessTag ("grand piano c3", "") == Tag::Piano && guessTag ("cello long", "") == Tag::Strings
+               && guessTag ("glock hit", "") == Tag::Bell && guessTag ("warm pad", "") == Tag::Atmos,
+           "Tags: instruments from names", 0.0);
+    check (guessTag ("sharp lead", "") == Tag::Synth && guessTag ("sharp", "") == Tag::Other, "Tags: 'arp' only as a word", 0.0);
+}
+
+void testFolderTree()
+{
+    using namespace ttmix::sampler;
+    const auto t = buildFolderTree ({ "", "Drums/Kicks", "Drums\\Kicks", "drums/Snares/", "Drums/Snares", "Bass", "" }, "Pack");
+    check (t[0].name == "Pack" && t[0].count == 7, "Folders: the pack counts every sound", (double) t[0].count);
+    // Children of the pack, sorted by name ignoring case: Bass, Drums, drums.
+    check (t[0].children.size() == 3 && t[(size_t) t[0].children[0]].name == "Bass", "Folders: children sorted", (double) t[0].children.size());
+    int drums = -1;
+    for (int c : t[0].children)
+        if (t[(size_t) c].rel == "Drums")
+            drums = c;
+    check (drums > 0 && t[(size_t) drums].count == 3 && t[(size_t) drums].children.size() == 2,
+           "Folders: Drums holds its subfolders' sounds", drums > 0 ? (double) t[(size_t) drums].count : -1.0);
+    const auto& kicks = t[(size_t) t[(size_t) drums].children[0]];
+    check (kicks.rel == "Drums/Kicks" && kicks.name == "Kicks" && kicks.depth == 2 && kicks.count == 2,
+           "Folders: backslashes and the same folder twice", (double) kicks.count);
+    check (buildFolderTree ({}, "Empty").size() == 1 && buildFolderTree ({}, "Empty")[0].count == 0, "Folders: empty pack", 0.0);
+}
+
+void testSamplerKeyboard()
+{
+    using namespace ttmix::sampler;
+    namespace kl = ttmix::sampler::keylayout;
+    const double sr = 48000.0;
+
+    // Pad layout: the key under a pad on screen plays that pad, in both layouts.
+    {
+        bool ok = true;
+        for (int l = 0; l < 2; ++l)
+            for (int i = 0; i < 16; ++i)
+            {
+                const auto layout = (kl::PadLayout) l;
+                ok = ok && kl::padAt (kl::rowOfPad (i, layout), i % 4, layout) == i;
+            }
+        check (ok, "Keyboard: key under each pad plays it (both layouts)", 0.0);
+        check (kl::padKeys[3][0] == kl::PadKey::N0 && kl::padAt (3, 0, kl::PadLayout::Hardware) == 0,
+               "Keyboard: keypad 0 plays pad 1 (pad layout)", 0.0);
+        check (kl::padKeys[0][0] == kl::PadKey::N7 && kl::padAt (0, 0, kl::PadLayout::Computer) == 0,
+               "Keyboard: keypad 7 plays pad 1 (computer layout)", 0.0);
+        // Every keypad key once.
+        std::array<int, 16> used {};
+        for (const auto& row : kl::padKeys)
+            for (auto k : row)
+                ++used[(size_t) k];
+        bool each = true;
+        for (int n : used)
+            each = each && n == 1;
+        check (each, "Keyboard: 16 keypad keys, each once", 0.0);
+    }
+
+    // Piano keys: semitones 0..17 once each; A is C4 by default; no clash with function keys.
+    {
+        std::array<int, 18> seen {};
+        for (const auto& k : kl::pianoKeys)
+            ++seen[(size_t) k.semitone];
+        bool once = true;
+        for (int n : seen)
+            once = once && n == 1;
+        check (once, "Keyboard: piano keys cover 1.5 octaves once", 0.0);
+        check (kl::noteFor (0, kl::defaultOctave) == 60, "Keyboard: A is C4", kl::noteFor (0, kl::defaultOctave));
+        const char others[] = { kl::octaveDown, kl::octaveUp, kl::softer, kl::harder, kl::recordKey, kl::loopKey,
+                                kl::keepKey, kl::bankDown, kl::bankUp, kl::toggleKey };
+        bool clash = false;
+        for (const auto& k : kl::pianoKeys)
+            for (char c : others)
+                clash = clash || c == k.key;
+        check (! clash, "Keyboard: piano keys and function keys apart", 0.0);
+        check (std::abs (kl::repeatSeconds (120.0) - 0.125) < 1e-9, "Keyboard: repeat is a sixteenth", kl::repeatSeconds (120.0));
+    }
+
+    // MIDI routing: keys off = pads; split = pads below E2, keys above; no split = keys.
+    {
+        KeysSettings k;
+        k.enabled = false;
+        check (routeNote (60, k) == NoteRoute::Pad, "Route: keys off, notes play pads", 0.0);
+        k.enabled = true;
+        k.split = true;
+        check (routeNote (36, k) == NoteRoute::Pad && routeNote (51, k) == NoteRoute::Pad, "Route: split keeps C1..D#2 on the pads", 0.0);
+        check (routeNote (52, k) == NoteRoute::Keys && routeNote (72, k) == NoteRoute::Keys, "Route: split plays the keys from E2", 0.0);
+        k.split = false;
+        check (routeNote (36, k) == NoteRoute::Keys, "Route: no split, every note plays the keys", 0.0);
+    }
+
+    // Root note from the analysis, kept in C2..C6.
+    {
+        SampleInfo info;
+        info.note = 45.2f; // A2
+        check (rootNoteFor (info) == 45, "Keys: root from detected note", rootNoteFor (info));
+        info.note = 20.0f;
+        check (rootNoteFor (info) == 44, "Keys: low root moved up by octaves", rootNoteFor (info));
+        info.note = -1.0f;
+        info.keyTonic = 9;
+        check (rootNoteFor (info) == 57, "Keys: root from key (A)", rootNoteFor (info));
+        info.keyTonic = -1;
+        check (rootNoteFor (info) == -1, "Keys: unknown root", rootNoteFor (info));
+    }
+
+    // The keys' own sound plays (not the source pad), at the played pitch, and stops on key-off.
+    {
+        EngineRig rig (sr, 1);
+        auto padSound = makeSample (sineData (sr, 1000.0, 1.0), sr);
+        auto keysSound = makeSample (sineData (sr, 220.0, 1.0), sr);
+        rig.kit.samples[0] = padSound.get();
+        rig.kit.samples[(size_t) keysSlot] = keysSound.get();
+        rig.kit.pads[(size_t) keysSlot].oneShot = false;
+        rig.kit.pads[(size_t) keysSlot].releaseMs = 10.0f;
+        rig.kit.keys.enabled = true;
+        rig.kit.keys.sourcePad = 0;
+        rig.kit.keys.rootNote = 57; // A3 = 220 Hz in the sample
+        rig.engine.keyOn (69, 1.0f); // A4: one octave up
+        rig.run (9600);
+        const double hz = zeroCrossHz (rig.out[0], 2400, sr);
+        check (std::abs (hz - 440.0) < 12.0, "Keys: own sound plays at the key's pitch", hz);
+        rig.engine.keyOff (69);
+        rig.run (4800);
+        float tail = 0.0f;
+        for (size_t i = 2400; i < rig.out[0].size(); ++i)
+            tail = std::max (tail, std::abs (rig.out[0][i]));
+        check (tail < 1e-3f, "Keys: key-off stops the sound", tail);
+    }
 }
 
 void testSamplerPhase6()
@@ -2246,6 +2513,9 @@ int main (int argc, char** argv)
     testSamplerPhase4();
     testLibraryQuery();
     testSamplerPhase6();
+    testSamplerKeyboard();
+    testFolderTree();
+    testSoundClass();
     testSampleAnalysis();
     testStretch();
 

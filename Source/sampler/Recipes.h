@@ -18,10 +18,10 @@ struct Recipe
     std::array<Tag, padsPerBank> tags; // pad 1..16 (pad 1 = bottom left)
 };
 
-inline const std::array<Recipe, 5>& recipes()
+inline const std::array<Recipe, 6>& recipes()
 {
     using T = Tag;
-    static const std::array<Recipe, 5> r { {
+    static const std::array<Recipe, 6> r { {
         { "TRAP \xc4\x90\xc3\x8aM", 4,
           { T::Kick, T::Bass808, T::Snare, T::Clap, T::Hat, T::OpenHat, T::Perc, T::Perc,
             T::Vox, T::Vox, T::Keys, T::Keys, T::Fx, T::Fx, T::Cymbal, T::Bass808 } },
@@ -37,6 +37,10 @@ inline const std::array<Recipe, 5>& recipes()
         { "D\xc3\x82N GIAN", 3,
           { T::Kick, T::Snare, T::Hat, T::Perc, T::Folk, T::Folk, T::Folk, T::Folk,
             T::Folk, T::Folk, T::Folk, T::Folk, T::Bass808, T::Vox, T::Fx, T::Perc } },
+        // A bank of instruments (no drums): for the keys and melodies.
+        { "NH\xe1\xba\xa0" "C C\xe1\xbb\xa4", 2,
+          { T::Piano, T::Keys, T::Guitar, T::Pluck, T::Strings, T::Wind, T::Synth, T::Atmos,
+            T::Bell, T::Folk, T::Bass, T::Bass808, T::Vox, T::Vox, T::Fx, T::Piano } },
     } };
     return r;
 }
@@ -56,7 +60,7 @@ inline PadSettings settingsForTag (Tag t)
         p.choke = 1; // a closed hat cuts the open one
         p.gainDb = -3.0f;
     }
-    else if (t == Tag::Keys || t == Tag::Folk || t == Tag::Vox)
+    else if (isInstrument (t) || t == Tag::Vox)
     {
         p.oneShot = false;
         p.releaseMs = 300.0f;
