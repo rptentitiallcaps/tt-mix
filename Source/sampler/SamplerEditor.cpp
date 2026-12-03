@@ -863,7 +863,7 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
 
     keysButton.setButtonText (juce::String::fromUTF8 ("B\xc3\x80N PH\xc3\x8dM"));
     keysButton.setClickingTogglesState (true);
-    keysButton.setTooltip (juce::String::fromUTF8 ("Ch\xc6\xa1i b\xe1\xba\xb1ng b\xc3\xa0n ph\xc3\xadm m\xc3\xa1y t\xc3\xadnh: pad b\xc3\xaan tr\xc3\xa1i, ph\xc3\xadm \xc4\x91\xc3\xa0n b\xc3\xaan ph\xe1\xba\xa3i ( ` b\xe1\xba\xadt/t\xe1\xba\xaft )"));
+    keysButton.setTooltip (juce::String::fromUTF8 ("Ch\xc6\xa1i b\xe1\xba\xb1ng b\xc3\xa0n ph\xc3\xadm m\xc3\xa1y t\xc3\xadnh: pad tr\xc3\xaan numpad (b\xe1\xba\xadt Num Lock), ph\xc3\xadm \xc4\x91\xc3\xa0n tr\xc3\xaan ph\xc3\xadm ch\xe1\xbb\xaf ( ` b\xe1\xba\xadt/t\xe1\xba\xaft )"));
     keysButton.onClick = [this] {
         proc.computerKeys.store (keysButton.getToggleState());
         releaseAllKeys();
@@ -874,10 +874,10 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     addAndMakeVisible (keysButton);
     loopButton.setButtonText (juce::String::fromUTF8 ("L\xe1\xba\xb6P"));
     loopButton.setClickingTogglesState (true);
-    loopButton.setTooltip (juce::String::fromUTF8 ("Gi\xe1\xbb\xaf pad l\xc3\xa0 \xc4\x91\xc3\xa1nh l\xe1\xba\xb7p theo n\xe1\xbb\x91t m\xc3\xb3" "c k\xc3\xa9p ( ph\xc3\xadm 7 )"));
+    loopButton.setTooltip (juce::String::fromUTF8 ("Gi\xe1\xbb\xaf pad l\xc3\xa0 \xc4\x91\xc3\xa1nh l\xe1\xba\xb7p theo n\xe1\xbb\x91t m\xc3\xb3" "c k\xc3\xa9p ( ph\xc3\xadm 2 )"));
     loopButton.onClick = [this] { proc.setRepeat (loopButton.getToggleState()); };
     addAndMakeVisible (loopButton);
-    layoutButton.setTooltip (juce::String::fromUTF8 ("B\xe1\xbb\x91 c\xe1\xbb\xa5" "c pad: PAD TH\xe1\xba\xacT (pad 1 d\xc6\xb0\xe1\xbb\x9bi tr\xc3\xa1i) ho\xe1\xba\xb7" "c M\xc3\x81Y T\xc3\x8dNH (pad 1 tr\xc3\xaan tr\xc3\xa1i)"));
+    layoutButton.setTooltip (juce::String::fromUTF8 ("B\xe1\xbb\x91 c\xe1\xbb\xa5" "c pad: PAD TH\xe1\xba\xacT (pad 1 d\xc6\xb0\xe1\xbb\x9bi tr\xc3\xa1i, ph\xc3\xadm 0) ho\xe1\xba\xb7" "c M\xc3\x81Y T\xc3\x8dNH (pad 1 tr\xc3\xaan tr\xc3\xa1i, ph\xc3\xadm 7)"));
     layoutButton.onClick = [this] {
         proc.padLayout.store (proc.padLayout.load() == 0 ? 1 : 0);
         releaseAllKeys();
@@ -1656,8 +1656,6 @@ namespace
     // so their virtual key codes are used.
     int keyCodeFor (char c)
     {
-        if (c == keylayout::enterKey)
-            return juce::KeyPress::returnKey;
        #if JUCE_WINDOWS
         if (c == '\'')
             return 0xde; // VK_OEM_7
@@ -1665,6 +1663,32 @@ namespace
             return 0xc0; // VK_OEM_3
        #endif
         return (int) c;
+    }
+
+    int keyCodeFor (keylayout::PadKey k)
+    {
+        using K = keylayout::PadKey;
+        using P = juce::KeyPress;
+        switch (k)
+        {
+            case K::N0: return P::numberPad0;
+            case K::N1: return P::numberPad1;
+            case K::N2: return P::numberPad2;
+            case K::N3: return P::numberPad3;
+            case K::N4: return P::numberPad4;
+            case K::N5: return P::numberPad5;
+            case K::N6: return P::numberPad6;
+            case K::N7: return P::numberPad7;
+            case K::N8: return P::numberPad8;
+            case K::N9: return P::numberPad9;
+            case K::Add: return P::numberPadAdd;
+            case K::Subtract: return P::numberPadSubtract;
+            case K::Multiply: return P::numberPadMultiply;
+            case K::Divide: return P::numberPadDivide;
+            case K::Decimal: return P::numberPadDecimalPoint;
+            case K::Enter: return P::returnKey; // the keypad Enter is Enter for the system
+        }
+        return 0;
     }
 }
 
@@ -1681,7 +1705,13 @@ void SamplerEditor::buildBindings()
     };
     for (int row = 0; row < 4; ++row)
         for (int col = 0; col < 4; ++col)
-            add (keylayout::padKeys[row][col], KeyAction::Pad, row * 4 + col);
+        {
+            KeyBinding b;
+            b.code = keyCodeFor (keylayout::padKeys[row][col]);
+            b.action = KeyAction::Pad;
+            b.arg = row * 4 + col;
+            bindings.push_back (b);
+        }
     for (const auto& k : keylayout::pianoKeys)
         add (k.key, KeyAction::Piano, k.semitone);
     add (keylayout::octaveDown, KeyAction::OctaveDown, 0);
@@ -1706,7 +1736,7 @@ juce::String SamplerEditor::keyLabelForPad (int pad) const
     if (! proc.computerKeys.load() || pad / padsPerBank != bank)
         return {};
     const int i = pad % padsPerBank;
-    return juce::String::charToString ((juce::juce_wchar) keylayout::padKeys[screenRowOfPad (i)][i % 4]).toUpperCase();
+    return juce::String::fromUTF8 (keylayout::padKeyLabel (keylayout::padKeys[screenRowOfPad (i)][i % 4]));
 }
 
 void SamplerEditor::updateKeyButtons()
@@ -1739,8 +1769,7 @@ bool SamplerEditor::keyPressed (const juce::KeyPress& key)
     const auto lower = juce::CharacterFunctions::toLowerCase ((juce::juce_wchar) key.getKeyCode());
     const auto text = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
     for (const auto& b : bindings)
-        if (lower == (juce::juce_wchar) b.code || text == (juce::juce_wchar) b.ch
-            || (b.ch == keylayout::enterKey && key.isKeyCode (juce::KeyPress::returnKey)))
+        if (key.getKeyCode() == b.code || lower == (juce::juce_wchar) b.code || (b.ch != 0 && text == (juce::juce_wchar) b.ch))
             return proc.computerKeys.load() || b.action == KeyAction::Toggle;
     return false;
 }

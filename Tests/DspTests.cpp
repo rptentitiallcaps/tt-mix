@@ -1607,27 +1607,38 @@ void testSamplerKeyboard()
                 ok = ok && kl::padAt (kl::rowOfPad (i, layout), i % 4, layout) == i;
             }
         check (ok, "Keyboard: key under each pad plays it (both layouts)", 0.0);
-        check (kl::padAt (3, 0, kl::PadLayout::Hardware) == 0, "Keyboard: Z plays pad 1 (pad layout)", 0.0);
-        check (kl::padAt (0, 0, kl::PadLayout::Computer) == 0, "Keyboard: 1 plays pad 1 (computer layout)", 0.0);
+        check (kl::padKeys[3][0] == kl::PadKey::N0 && kl::padAt (3, 0, kl::PadLayout::Hardware) == 0,
+               "Keyboard: keypad 0 plays pad 1 (pad layout)", 0.0);
+        check (kl::padKeys[0][0] == kl::PadKey::N7 && kl::padAt (0, 0, kl::PadLayout::Computer) == 0,
+               "Keyboard: keypad 7 plays pad 1 (computer layout)", 0.0);
+        // Every keypad key once.
+        std::array<int, 16> used {};
+        for (const auto& row : kl::padKeys)
+            for (auto k : row)
+                ++used[(size_t) k];
+        bool each = true;
+        for (int n : used)
+            each = each && n == 1;
+        check (each, "Keyboard: 16 keypad keys, each once", 0.0);
     }
 
-    // Piano keys: one octave, every semitone once; H = C4 by default.
+    // Piano keys: semitones 0..17 once each; A is C4 by default; no clash with function keys.
     {
-        std::array<int, 12> seen {};
+        std::array<int, 18> seen {};
         for (const auto& k : kl::pianoKeys)
             ++seen[(size_t) k.semitone];
         bool once = true;
         for (int n : seen)
             once = once && n == 1;
-        check (once, "Keyboard: piano keys cover the octave once", 0.0);
-        check (kl::noteFor (0, kl::defaultOctave) == 60, "Keyboard: H is C4", kl::noteFor (0, kl::defaultOctave));
-        // No key is both a pad key and a piano key.
+        check (once, "Keyboard: piano keys cover 1.5 octaves once", 0.0);
+        check (kl::noteFor (0, kl::defaultOctave) == 60, "Keyboard: A is C4", kl::noteFor (0, kl::defaultOctave));
+        const char others[] = { kl::octaveDown, kl::octaveUp, kl::softer, kl::harder, kl::recordKey, kl::loopKey,
+                                kl::keepKey, kl::bankDown, kl::bankUp, kl::toggleKey };
         bool clash = false;
         for (const auto& k : kl::pianoKeys)
-            for (const auto& row : kl::padKeys)
-                for (char c : row)
-                    clash = clash || c == k.key;
-        check (! clash, "Keyboard: pad keys and piano keys apart", 0.0);
+            for (char c : others)
+                clash = clash || c == k.key;
+        check (! clash, "Keyboard: piano keys and function keys apart", 0.0);
         check (std::abs (kl::repeatSeconds (120.0) - 0.125) < 1e-9, "Keyboard: repeat is a sixteenth", kl::repeatSeconds (120.0));
     }
 
