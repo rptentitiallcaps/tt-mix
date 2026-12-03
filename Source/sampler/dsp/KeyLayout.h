@@ -59,6 +59,52 @@ constexpr int padAt (int row, int col, PadLayout l) noexcept
     return (l == PadLayout::Computer ? row : 3 - row) * 4 + col;
 }
 
+// Computer layout: the pads take the keypad's own shape, without Num Lock and Enter (the system
+// reads the keypad Enter as the main Enter): 15 pads numbered by rows from /; pad 16 is hidden.
+struct NumpadCell
+{
+    PadKey key;
+    int col, row, colSpan, rowSpan;
+};
+inline constexpr int numpadCols = 4, numpadRows = 5, numpadPads = 15;
+inline constexpr std::array<NumpadCell, numpadPads> numpadCells { {
+    { PadKey::Divide, 1, 0, 1, 1 }, { PadKey::Multiply, 2, 0, 1, 1 }, { PadKey::Subtract, 3, 0, 1, 1 },
+    { PadKey::N7, 0, 1, 1, 1 },     { PadKey::N8, 1, 1, 1, 1 },       { PadKey::N9, 2, 1, 1, 1 },
+    { PadKey::Add, 3, 1, 1, 2 },    { PadKey::N4, 0, 2, 1, 1 },       { PadKey::N5, 1, 2, 1, 1 },
+    { PadKey::N6, 2, 2, 1, 1 },     { PadKey::N1, 0, 3, 1, 1 },       { PadKey::N2, 1, 3, 1, 1 },
+    { PadKey::N3, 2, 3, 1, 1 },     { PadKey::N0, 0, 4, 2, 1 },       { PadKey::Decimal, 2, 4, 1, 1 } } };
+
+// Pads of a bank shown on screen in a layout.
+constexpr int padsShown (PadLayout l) noexcept
+{
+    return l == PadLayout::Computer ? numpadPads : 16;
+}
+
+// Pad (0..15) of the bank a keypad key plays; -1: none (Enter in the computer layout).
+constexpr int padForKey (PadKey k, PadLayout l) noexcept
+{
+    if (l == PadLayout::Computer)
+    {
+        for (int i = 0; i < numpadPads; ++i)
+            if (numpadCells[(size_t) i].key == k)
+                return i;
+        return -1;
+    }
+    for (int row = 0; row < 4; ++row)
+        for (int col = 0; col < 4; ++col)
+            if (padKeys[row][col] == k)
+                return padAt (row, col, l);
+    return -1;
+}
+
+// Keypad key that plays pad i (0..15) of the bank, as an int PadKey; -1: none.
+constexpr int keyForPad (int i, PadLayout l) noexcept
+{
+    if (l == PadLayout::Computer)
+        return i >= 0 && i < numpadPads ? (int) numpadCells[(size_t) i].key : -1;
+    return (int) padKeys[rowOfPad (i, l)][i % 4];
+}
+
 // Piano keys: white A S D F G H J K L ; ' = C D E F G A B C D E F, black W E T Y U O P above.
 struct PianoKey
 {

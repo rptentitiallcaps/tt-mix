@@ -186,17 +186,6 @@ void PadButton::paint (juce::Graphics& g)
     g.setFont (hudFont (10.0f));
     g.setColour (colours::textDim);
     g.drawText (noteName (defaultNoteForPad (pad)), text.removeFromBottom (14.0f), juce::Justification::bottomLeft);
-    const auto keyLabel = editor.keyLabelForPad (pad);
-    if (keyLabel.isNotEmpty())
-    {
-        const auto keyBox = juce::Rectangle<float> (r.getRight() - 24.0f, r.getY() + 6.0f, 17.0f, 17.0f);
-        g.setColour (juce::Colour (0xff0b1218));
-        g.fillRoundedRectangle (keyBox, 3.0f);
-        g.setColour (colours::textDim);
-        g.drawRoundedRectangle (keyBox, 3.0f, 1.0f);
-        g.setFont (hudFont (10.5f, true));
-        g.drawText (keyLabel, keyBox, juce::Justification::centred);
-    }
     if (kit.isLoading (pad))
     {
         g.setColour (colours::accent);
@@ -1401,7 +1390,7 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     loopButton.setTooltip (juce::String::fromUTF8 ("Gi\xe1\xbb\xaf pad l\xc3\xa0 \xc4\x91\xc3\xa1nh l\xe1\xba\xb7p theo n\xe1\xbb\x91t m\xc3\xb3" "c k\xc3\xa9p ( ph\xc3\xadm 2 )"));
     loopButton.onClick = [this] { proc.setRepeat (loopButton.getToggleState()); };
     addAndMakeVisible (loopButton);
-    layoutButton.setTooltip (juce::String::fromUTF8 ("B\xe1\xbb\x91 c\xe1\xbb\xa5" "c pad: PAD TH\xe1\xba\xacT (pad 1 d\xc6\xb0\xe1\xbb\x9bi tr\xc3\xa1i, ph\xc3\xadm 0) ho\xe1\xba\xb7" "c M\xc3\x81Y T\xc3\x8dNH (pad 1 tr\xc3\xaan tr\xc3\xa1i, ph\xc3\xadm 7)"));
+    layoutButton.setTooltip (juce::String::fromUTF8 ("B\xe1\xbb\x91 c\xe1\xbb\xa5" "c pad: PAD TH\xe1\xba\xacT (l\xc6\xb0\xe1\xbb\x9bi 4x4, pad 1 d\xc6\xb0\xe1\xbb\x9bi tr\xc3\xa1i) ho\xe1\xba\xb7" "c M\xc3\x81Y T\xc3\x8dNH (l\xc6\xb0\xe1\xbb\x9bi h\xc3\xacnh numpad, 15 pad, ph\xc3\xadm / l\xc3\xa0 pad 1)"));
     layoutButton.onClick = [this] {
         proc.padLayout.store (proc.padLayout.load() == 0 ? 1 : 0);
         releaseAllKeys();
@@ -2323,10 +2312,25 @@ void SamplerEditor::resized()
     shuffleKitButton.setBounds (px + 64 + 8 * 26 + 6, 68, 76, 24);
 
     const int cell = 84, gx = px + 14, gy = 100;
+    const auto layout = (keylayout::PadLayout) proc.padLayout.load();
     for (int i = 0; i < padsPerBank; ++i)
     {
-        const int row = screenRowOfPad (i), col = i % 4;
-        pads[i]->setBounds (gx + col * cell, gy + row * cell, cell, cell);
+        pads[i]->setVisible (i < keylayout::padsShown (layout));
+        if (layout == keylayout::PadLayout::Computer)
+        {
+            // The keypad's shape in the same square: 5 rows instead of 4.
+            if (i >= keylayout::numpadPads)
+                continue;
+            const auto& c = keylayout::numpadCells[(size_t) i];
+            const float rowH = (float) (4 * cell) / (float) keylayout::numpadRows;
+            const int y0 = gy + juce::roundToInt ((float) c.row * rowH), y1 = gy + juce::roundToInt ((float) (c.row + c.rowSpan) * rowH);
+            pads[i]->setBounds (gx + c.col * cell, y0, c.colSpan * cell, y1 - y0);
+        }
+        else
+        {
+            const int row = screenRowOfPad (i), col = i % 4;
+            pads[i]->setBounds (gx + col * cell, gy + row * cell, cell, cell);
+        }
     }
     const int below = gy + 4 * cell + 10;
     const int knobH = juce::jmin (110, getHeight() - below - 30);
@@ -2406,7 +2410,7 @@ void SamplerEditor::buildBindings()
             KeyBinding b;
             b.code = keyCodeFor (keylayout::padKeys[row][col]);
             b.action = KeyAction::Pad;
-            b.arg = row * 4 + col;
+            b.arg = (int) keylayout::padKeys[row][col];
             bindings.push_back (b);
         }
     for (const auto& k : keylayout::pianoKeys)
@@ -2432,8 +2436,8 @@ juce::String SamplerEditor::keyLabelForPad (int pad) const
 {
     if (! proc.computerKeys.load() || pad / padsPerBank != bank)
         return {};
-    const int i = pad % padsPerBank;
-    return juce::String::fromUTF8 (keylayout::padKeyLabel (keylayout::padKeys[screenRowOfPad (i)][i % 4]));
+    const int key = keylayout::keyForPad (pad % padsPerBank, (keylayout::PadLayout) proc.padLayout.load());
+    return key < 0 ? juce::String() : juce::String::fromUTF8 (keylayout::padKeyLabel ((keylayout::PadKey) key));
 }
 
 void SamplerEditor::updateKeyButtons()
@@ -2501,7 +2505,10 @@ void SamplerEditor::keyDown (KeyBinding& b)
     {
         case KeyAction::Pad:
         {
-            const int pad = bank * padsPerBank + keylayout::padAt (b.arg / 4, b.arg % 4, (keylayout::PadLayout) proc.padLayout.load());
+            const int inBank = keylayout::padForKey ((keylayout::PadKey) b.arg, (keylayout::PadLayout) proc.padLayout.load());
+            if (inBank < 0)
+                break;
+            const int pad = bank * padsPerBank + inBank;
             b.playing = pad;
             proc.triggerPad (pad, true, velocity);
             break;

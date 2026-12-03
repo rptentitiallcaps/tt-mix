@@ -891,10 +891,10 @@ void OctaveSelector::paint (juce::Graphics& g)
     g.setFont (hudFont (17.0f, true));
     g.drawText (noteName (keylayout::noteFor (0, current)), valueArea, Justification::centred);
 
-    auto chevron = [&] (Rectangle<float> r, bool left, int part, const char* key) {
+    auto chevron = [&] (Rectangle<float> r, bool left, int part) {
         const bool atEnd = left ? current <= lowest : current >= highest;
         const bool lit = ! atEnd && (hover == part || pressed == part);
-        const auto ctr = r.withTrimmedBottom (9.0f).getCentre();
+        const auto ctr = r.getCentre();
         Path p;
         const float s = 5.0f;
         if (left)
@@ -905,12 +905,9 @@ void OctaveSelector::paint (juce::Graphics& g)
         g.fillPath (p);
         if (lit)
             strokeGlow (g, p, colours::accent, 1.0f, 0.35f);
-        g.setColour (atEnd ? colours::outline : colours::textDim);
-        g.setFont (hudFont (8.5f, true));
-        g.drawText (key, r.removeFromBottom (10.0f), Justification::centredTop);
     };
-    chevron (downArea(), true, down, "Z");
-    chevron (upArea(), false, up, "X");
+    chevron (downArea(), true, down);
+    chevron (upArea(), false, up);
 }
 
 // ---- KeysView ---------------------------------------------------------------------------------

@@ -1765,16 +1765,36 @@ void testSamplerKeyboard()
     {
         bool ok = true;
         for (int l = 0; l < 2; ++l)
-            for (int i = 0; i < 16; ++i)
+        {
+            const auto layout = (kl::PadLayout) l;
+            for (int i = 0; i < kl::padsShown (layout); ++i)
+                ok = ok && kl::keyForPad (i, layout) >= 0 && kl::padForKey ((kl::PadKey) kl::keyForPad (i, layout), layout) == i;
+        }
+        for (int i = 0; i < 16; ++i)
+            ok = ok && kl::padAt (kl::rowOfPad (i, kl::PadLayout::Hardware), i % 4, kl::PadLayout::Hardware) == i;
+        check (ok, "Keyboard: key shown for each pad plays it (both layouts)", 0.0);
+        check (kl::padForKey (kl::PadKey::N0, kl::PadLayout::Hardware) == 0 && kl::padForKey (kl::PadKey::Enter, kl::PadLayout::Hardware) == 7,
+               "Keyboard: keypad 0 plays pad 1 (pad layout, 16 pads)", 0.0);
+        check (kl::padForKey (kl::PadKey::Divide, kl::PadLayout::Computer) == 0 && kl::padForKey (kl::PadKey::N7, kl::PadLayout::Computer) == 3
+                   && kl::padForKey (kl::PadKey::Decimal, kl::PadLayout::Computer) == 14 && kl::padForKey (kl::PadKey::Enter, kl::PadLayout::Computer) == -1
+                   && kl::keyForPad (15, kl::PadLayout::Computer) == -1 && kl::padsShown (kl::PadLayout::Computer) == 15,
+               "Keyboard: keypad shape, / plays pad 1, no Enter, 15 pads (computer layout)", 0.0);
+        // Numpad cells fill the 4 x 5 keypad without overlap, Num Lock and Enter left empty.
+        int area[5][4] {};
+        for (const auto& c : kl::numpadCells)
+            for (int r = c.row; r < c.row + c.rowSpan; ++r)
+                for (int col = c.col; col < c.col + c.colSpan; ++col)
+                    ++area[r][col];
+        int filled = 0;
+        bool single = true;
+        for (auto& r : area)
+            for (int n : r)
             {
-                const auto layout = (kl::PadLayout) l;
-                ok = ok && kl::padAt (kl::rowOfPad (i, layout), i % 4, layout) == i;
+                filled += n;
+                single = single && n <= 1;
             }
-        check (ok, "Keyboard: key under each pad plays it (both layouts)", 0.0);
-        check (kl::padKeys[3][0] == kl::PadKey::N0 && kl::padAt (3, 0, kl::PadLayout::Hardware) == 0,
-               "Keyboard: keypad 0 plays pad 1 (pad layout)", 0.0);
-        check (kl::padKeys[0][0] == kl::PadKey::N7 && kl::padAt (0, 0, kl::PadLayout::Computer) == 0,
-               "Keyboard: keypad 7 plays pad 1 (computer layout)", 0.0);
+        check (single && filled == 17 && area[0][0] == 0 && area[3][3] == 0 && area[4][3] == 0,
+               "Keyboard: numpad cells, no overlap, Num Lock and Enter empty", (double) filled);
         // Every keypad key once.
         std::array<int, 16> used {};
         for (const auto& row : kl::padKeys)
