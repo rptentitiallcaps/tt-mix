@@ -104,6 +104,8 @@ void PackLibrary::applyInfo (Entry& e, const CacheItem& c)
     e.keyMinor = c.keyMinor;
     e.note = c.note;
     e.seconds = c.seconds;
+    e.levelDb = c.levelDb;
+    e.bands = c.bands;
     // What the sound says, when the name said nothing (or little), or clearly the wrong thing.
     if (soundsLikeLoop (c.bpm, (double) c.seconds))
         e.loop = true;
@@ -225,6 +227,8 @@ void PackLibrary::analyseNew()
             c.note = smp->info.note;
             c.seconds = (float) ((double) smp->length / juce::jmax (1.0, smp->sampleRate));
             c.soundClass = smp->info.soundClass;
+            c.levelDb = smp->info.levelDb;
+            c.bands = smp->info.bands;
         }
         cache[file.getFullPathName()] = c;
         cacheDirty = true;
@@ -257,8 +261,9 @@ void PackLibrary::loadCache()
         return;
     for (auto* f : xml->getChildIterator())
     {
-        // Saved before sounds were classified: analysed again.
-        if (! f->hasAttribute ("c"))
+        // Saved before sounds were classified, or before their level and spectrum were measured:
+        // analysed again.
+        if (! f->hasAttribute ("c") || f->getIntAttribute ("v") < 2)
             continue;
         CacheItem c;
         c.soundClass = f->getIntAttribute ("c", -1);
@@ -269,6 +274,12 @@ void PackLibrary::loadCache()
         c.keyMinor = f->getBoolAttribute ("mi");
         c.note = (float) f->getDoubleAttribute ("n", -1.0);
         c.seconds = (float) f->getDoubleAttribute ("d");
+        c.levelDb = (float) f->getDoubleAttribute ("lv", -120.0);
+        {
+            const auto parts = juce::StringArray::fromTokens (f->getStringAttribute ("bd"), ",", "");
+            for (int k = 0; k < (int) c.bands.size() && k < parts.size(); ++k)
+                c.bands[(size_t) k] = parts[k].getFloatValue();
+        }
         cache[f->getStringAttribute ("p")] = c;
     }
 }
@@ -295,6 +306,15 @@ void PackLibrary::saveCache()
             f->setAttribute ("n", (double) c.note);
         f->setAttribute ("d", (double) c.seconds);
         f->setAttribute ("c", c.soundClass);
+        f->setAttribute ("v", 2);
+        if (c.levelDb > -119.0f)
+        {
+            f->setAttribute ("lv", (double) c.levelDb);
+            juce::StringArray parts;
+            for (float b : c.bands)
+                parts.add (juce::String (b, 3));
+            f->setAttribute ("bd", parts.joinIntoString (","));
+        }
     }
     root.writeTo (settings->getFile().getSiblingFile ("library-cache.xml"));
     cacheDirty = false;

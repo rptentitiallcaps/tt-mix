@@ -24,6 +24,7 @@
 #include "sampler/dsp/FolderTree.h"
 #include "sampler/dsp/KeyZones.h"
 #include "sampler/dsp/SoundClass.h"
+#include "sampler/dsp/KitCombo.h"
 
 #include <algorithm>
 #include <cstring>
@@ -1430,6 +1431,182 @@ void testSampleTags()
            "Recipes: hats share a choke group", 0.0);
 }
 
+void testKitCombo()
+{
+    using namespace ttmix::sampler;
+    const double sr = 44100.0;
+
+    // Level and spectrum: a low boom is low and loud, a short noise burst is high and quiet.
+    {
+        std::vector<float> boom ((size_t) sr), hat ((size_t) sr);
+        std::mt19937 rng (3);
+        std::uniform_real_distribution<float> u (-1.0f, 1.0f);
+        for (size_t i = 0; i < boom.size(); ++i)
+        {
+            const double t = (double) i / sr;
+            boom[i] = (float) (0.8 * std::sin (2.0 * BiquadCoeffs::pi * 55.0 * t) * std::exp (-t * 6.0));
+            hat[i] = i < 2000 ? 0.1f * u (rng) * (float) std::exp (-(double) i / 500.0) : 0.0f;
+        }
+        const auto fb = measureSound (boom.data(), (int64_t) boom.size(), sr, 55.0f);
+        const auto fh = measureSound (hat.data(), (int64_t) hat.size(), sr, -1.0f);
+        float sumB = 0.0f, sumH = 0.0f;
+        for (int k = 0; k < numBands; ++k)
+        {
+            sumB += fb.bands[(size_t) k];
+            sumH += fh.bands[(size_t) k];
+        }
+        check (fb.bands[0] > 0.6f && fh.bands[0] < 0.2f, "Combo: the boom is low, the hat is not", fb.bands[0]);
+        check (fh.bands[3] + fh.bands[4] + fh.bands[5] > 0.5f, "Combo: the hat is high", fh.bands[3] + fh.bands[4] + fh.bands[5]);
+        check (std::abs (sumB - 1.0f) < 0.01f && std::abs (sumH - 1.0f) < 0.01f, "Combo: band shares sum to 1", sumB);
+        check (fb.levelDb > fh.levelDb && fb.levelDb > -30.0f && fh.levelDb > -90.0f, "Combo: the boom is louder than the hat", fb.levelDb);
+    }
+
+    // A pool with a clashing and a fitting 808 for every kick, and vocals that never go on a pad.
+    std::vector<ComboCandidate> pool;
+    auto add = [&] (Tag tag, int pack, float levelDb, float note, std::array<float, numBands> bands) {
+        ComboCandidate c;
+        c.id = (int) pool.size();
+        c.tag = tag;
+        c.pack = pack;
+        c.levelDb = levelDb;
+        c.note = note;
+        c.bands = bands;
+        pool.push_back (c);
+    };
+    const std::array<float, numBands> lowHeavy { 0.8f, 0.15f, 0.03f, 0.01f, 0.01f, 0.0f };
+    const std::array<float, numBands> subOnly { 0.97f, 0.03f, 0.0f, 0.0f, 0.0f, 0.0f };
+    const std::array<float, numBands> midBody { 0.05f, 0.7f, 0.2f, 0.03f, 0.01f, 0.01f };
+    const std::array<float, numBands> bright { 0.0f, 0.02f, 0.08f, 0.4f, 0.3f, 0.2f };
+    for (int pack = 0; pack < 3; ++pack)
+    {
+        add (Tag::Kick, pack, -10.0f, 43.0f, pack == 0 ? lowHeavy : midBody);
+        add (Tag::Kick, pack, -12.0f, 45.0f, midBody);
+        add (Tag::Bass808, pack, -9.0f, 34.0f + (float) pack, pack == 1 ? lowHeavy : subOnly);
+        add (Tag::Snare, pack, -14.0f, -1.0f, midBody);
+        add (Tag::Clap, pack, -20.0f, -1.0f, bright);
+        add (Tag::Hat, pack, -30.0f, -1.0f, bright);
+        add (Tag::OpenHat, pack, -28.0f, -1.0f, bright);
+        add (Tag::Perc, pack, -22.0f, -1.0f, midBody);
+        add (Tag::Perc, pack, -21.0f, -1.0f, bright);
+        add (Tag::Cymbal, pack, -33.0f, -1.0f, bright);
+        add (Tag::Fx, pack, -26.0f, -1.0f, bright);
+        add (Tag::Vox, pack, -12.0f, 60.0f, midBody);
+    }
+    std::array<int, comboPads> none;
+    none.fill (-1);
+    ComboOptions opt;
+    opt.seed = 7;
+    const auto combo = buildCombo (pool, none, opt);
+    bool rolesOk = true;
+    for (int i = 0; i < comboPads; ++i)
+        rolesOk = rolesOk && combo[(size_t) i].id >= 0 && pool[(size_t) combo[(size_t) i].id].tag == comboLayout()[(size_t) i];
+    check (rolesOk, "Combo: every pad gets the sound of its role", 0.0);
+    bool noVox = true;
+    for (const auto& c : combo)
+        noVox = noVox && c.id >= 0 && pool[(size_t) c.id].tag != Tag::Vox;
+    check (noVox, "Combo: no vocals on the pads", 0.0);
+    {
+        std::array<int, comboPads> picks;
+        for (int i = 0; i < comboPads; ++i)
+            picks[(size_t) i] = combo[(size_t) i].id;
+        std::sort (picks.begin(), picks.end());
+        check (std::adjacent_find (picks.begin(), picks.end()) == picks.end(), "Combo: no sound on two pads", 0.0);
+    }
+
+    // 20 tries do better than 1 on average.
+    double single = 0.0, many = 0.0;
+    for (uint32_t seed = 1; seed <= 30; ++seed)
+    {
+        ComboOptions o;
+        o.seed = seed;
+        o.tries = 1;
+        auto score = [&] (const std::array<ComboPick, comboPads>& r) {
+            std::array<int, comboPads> picks;
+            for (int i = 0; i < comboPads; ++i)
+                picks[(size_t) i] = r[(size_t) i].id;
+            return (double) comboScore (pool, picks, o);
+        };
+        single += score (buildCombo (pool, none, o));
+        o.tries = 20;
+        many += score (buildCombo (pool, none, o));
+    }
+    check (many < single, "Combo: 20 tries clash less than 1 (mean score)", many / 30.0 - single / 30.0);
+
+    // Levels by role: a quiet hat is lifted, a loud kick is not pushed, and the gain is bounded.
+    {
+        std::vector<ComboCandidate> p2 = pool;
+        for (auto& c : p2)
+            if (c.tag == Tag::Hat)
+                c.levelDb = -50.0f;
+            else if (c.tag == Tag::Kick)
+                c.levelDb = -6.0f;
+        const auto r = buildCombo (p2, none, opt);
+        check (r[8].gainDb == 6.0f, "Combo: gain boost is limited to +6 dB", r[8].gainDb);
+        check (r[0].gainDb < 0.0f && r[0].gainDb >= -12.0f, "Combo: a loud kick comes down", r[0].gainDb);
+        std::vector<ComboCandidate> p3 = pool;
+        for (auto& c : p3)
+            c.levelDb = -120.0f;
+        const auto r3 = buildCombo (p3, none, opt);
+        check (r3[0].gainDb == 0.0f && r3[0].id >= 0, "Combo: sounds not measured keep their level", r3[0].gainDb);
+    }
+
+    // The kick is tuned onto the 808 (and the song's key moves the 808 first).
+    {
+        std::vector<ComboCandidate> p4;
+        auto mk = [&] (Tag t, float note) {
+            ComboCandidate c;
+            c.id = (int) p4.size();
+            c.tag = t;
+            c.note = note;
+            c.levelDb = -15.0f;
+            c.bands = midBody;
+            p4.push_back (c);
+        };
+        mk (Tag::Kick, 43.0f);     // G1
+        mk (Tag::Bass808, 45.0f);  // A1
+        ComboOptions o;
+        const auto r = buildCombo (p4, none, o);
+        check (std::abs (r[0].tuneSemis - 2.0f) < 0.01f, "Combo: kick tuned up 2 semitones to the 808", r[0].tuneSemis);
+        o.songKey = 0; // C major: the A 808 moves to the C, 3 semitones up
+        o.songMinor = false;
+        const auto r2 = buildCombo (p4, none, o);
+        check (std::abs (r2[0].tuneSemis) <= 3.0f, "Combo: kick tuning stays within 3 semitones", r2[0].tuneSemis);
+        p4[0].note = 52.0f;        // too far
+        const auto r3 = buildCombo (p4, none, ComboOptions {});
+        check (r3[0].tuneSemis == 0.0f, "Combo: a kick far from the 808 stays as it is", r3[0].tuneSemis);
+    }
+
+    // Locked pads stay, a missing kind is filled by a close one, an empty pool gives nothing.
+    {
+        auto fixed = none;
+        fixed[0] = 1;
+        const auto r = buildCombo (pool, fixed, opt);
+        check (r[0].id == 1, "Combo: a locked pad keeps its sound", r[0].id);
+        std::vector<ComboCandidate> p5;
+        for (const auto& c : pool)
+            if (c.tag != Tag::Clap)
+                p5.push_back (c);
+        for (int i = 0; i < (int) p5.size(); ++i)
+            p5[(size_t) i].id = i;
+        const auto r5 = buildCombo (p5, none, opt);
+        check (r5[5].id >= 0 && p5[(size_t) r5[5].id].tag == Tag::Snare, "Combo: no clap in the packs, a snare stands in", r5[5].id);
+        const auto r6 = buildCombo ({}, none, opt);
+        bool empty = true;
+        for (const auto& c : r6)
+            empty = empty && c.id < 0;
+        check (empty, "Combo: an empty library gives an empty kit", 0.0);
+    }
+
+    // Deterministic for a seed.
+    {
+        const auto a = buildCombo (pool, none, opt), b = buildCombo (pool, none, opt);
+        bool same = true;
+        for (int i = 0; i < comboPads; ++i)
+            same = same && a[(size_t) i].id == b[(size_t) i].id;
+        check (same, "Combo: same seed, same kit", 0.0);
+    }
+}
+
 double segmentHz (const std::vector<float>& v, size_t from, size_t to, double sr)
 {
     return zeroCrossHz (std::vector<float> (v.begin() + (std::ptrdiff_t) from, v.begin() + (std::ptrdiff_t) to), 0, sr);
@@ -2633,6 +2810,7 @@ int main (int argc, char** argv)
     testFolderTree();
     testKeyZones();
     testSoundClass();
+    testKitCombo();
     testSampleAnalysis();
     testStretch();
 

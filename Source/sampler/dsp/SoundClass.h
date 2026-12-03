@@ -6,6 +6,7 @@
 
 #include "SampleTags.h"
 
+#include <array>
 #include <cstdint>
 
 namespace ttmix::sampler
@@ -22,7 +23,11 @@ struct SoundFeatures
     int earlyHits = 0;           // hits in the first 60 ms (a clap has 3 or more)
     float pitchDropSemis = 0.0f; // fall of the low pitch from 5..30 ms to 60..150 ms (kicks fall)
     bool pitched = false;        // the analysis found a note
+    float levelDb = -120.0f;     // RMS of the first 300 ms in dB (full scale = 0), -120 = not measured
+    std::array<float, 6> bands {}; // share of the energy per band (sums to 1): <120, <400, <1.5k, <5k, <10k, above
 };
+
+constexpr int numBands = 6;
 
 SoundFeatures measureSound (const float* mono, int64_t length, double sampleRate, float note);
 

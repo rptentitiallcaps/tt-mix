@@ -3,6 +3,7 @@
 #include "dsp/LibraryQuery.h"
 #include "SampleLoader.h"
 #include "dsp/KeyLayout.h"
+#include "dsp/KitCombo.h"
 #include "dsp/Analysis.h"
 
 namespace ttmix::sampler
@@ -1365,12 +1366,13 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
         addAndMakeVisible (b);
     }
     shuffleKitButton.setButtonText (juce::String::fromUTF8 ("X\xc3\x81O KIT"));
-    shuffleKitButton.onClick = [this] {
-        for (int i = 0; i < padsPerBank; ++i)
-            if (! proc.kit.isLocked (bank * padsPerBank + i))
-                shufflePad (bank * padsPerBank + i);
-    };
+    shuffleKitButton.onClick = [this] { shuffleKit(); };
+    shuffleKitButton.setTooltip (juce::String::fromUTF8 ("Bank th\xc3\xa0nh b\xe1\xbb\x99 g\xc3\xb5 c\xc3\xa2n \xc3\xa2m l\xc6\xb0\xe1\xbb\xa3ng, pad kho\xc3\xa1 gi\xe1\xbb\xaf nguy\xc3\xaan"));
     addAndMakeVisible (shuffleKitButton);
+    shuffleKeysButton.setButtonText (juce::String::fromUTF8 ("X\xc3\x81O PH\xc3\x8dM"));
+    shuffleKeysButton.onClick = [this] { shuffleKeys (true); };
+    shuffleKeysButton.setTooltip (juce::String::fromUTF8 ("Ch\xe1\xbb\x8dn m\xe1\xbb\x99t nh\xe1\xba\xa1" "c c\xe1\xbb\xa5 c\xc3\xb3 n\xe1\xbb\x91t cho PH\xc3\x8dM, ch\xe1\xbb\x89 khi PH\xc3\x8dM tr\xe1\xbb\x91ng"));
+    addAndMakeVisible (shuffleKeysButton);
     for (int i = 0; i < padsPerBank; ++i)
         addAndMakeVisible (pads.add (new PadButton (*this)));
 
@@ -1612,6 +1614,120 @@ void SamplerEditor::shufflePad (int pad)
     if (pool.empty())
         return;
     proc.kit.assign (pad, pool[(size_t) random.nextInt ((int) pool.size())].file, tag, false);
+}
+
+bool SamplerEditor::keysAreEmpty() const
+{
+    return proc.kit.keyZoneCount() == 0 && proc.kit.getPath (keysSlot).isEmpty();
+}
+
+void SamplerEditor::shuffleKit()
+{
+    // Percussion of the packs that are on (the loops stay out), each with its measures.
+    std::vector<ComboCandidate> pool;
+    std::vector<const PackLibrary::Entry*> source;
+    for (const auto& e : entries)
+    {
+        if (e.loop || ! isComboTag (e.tag))
+            continue;
+        ComboCandidate c;
+        c.id = (int) pool.size();
+        c.tag = e.tag;
+        c.pack = e.folder;
+        c.levelDb = e.levelDb;
+        c.note = e.note;
+        c.bands = e.bands;
+        pool.push_back (c);
+        source.push_back (&e);
+    }
+    if (pool.empty())
+    {
+        showToast (juce::String::fromUTF8 ("Th\xc6\xb0 vi\xe1\xbb\x87n ch\xc6\xb0" "a c\xc3\xb3 \xc3\xa2m g\xc3\xb5"));
+        return;
+    }
+    const int base = bank * padsPerBank;
+    std::array<int, comboPads> fixed;
+    fixed.fill (-1);
+    for (int i = 0; i < comboPads; ++i)
+        if (proc.kit.isLocked (base + i))
+            for (size_t k = 0; k < source.size(); ++k)
+                if (source[k]->file.getFullPathName() == proc.kit.getPath (base + i))
+                {
+                    fixed[(size_t) i] = (int) k;
+                    break;
+                }
+    ComboOptions opt;
+    opt.seed = (uint32_t) random.nextInt();
+    const auto& song = proc.kit.getSong();
+    opt.songKey = song.key;
+    opt.songMinor = song.minor;
+    const auto combo = buildCombo (pool, fixed, opt);
+
+    int filled = 0;
+    for (int i = 0; i < comboPads; ++i)
+    {
+        const int pad = base + i;
+        if (proc.kit.isLocked (pad))
+            continue;
+        const auto& pick = combo[(size_t) i];
+        if (pick.id < 0)
+        {
+            proc.kit.clearPad (pad);
+            continue;
+        }
+        const auto& e = *source[(size_t) pick.id];
+        proc.kit.assign (pad, e.file, e.tag, true);
+        auto p = proc.kit.getPad (pad);
+        if (e.levelDb > -119.0f)
+            p.gainDb = pick.gainDb;
+        p.tune = pick.tuneSemis;
+        p.followKey = isPitched (e.tag);
+        proc.kit.setPad (pad, p);
+        auto fx = proc.kit.getFx (pad);
+        fx.send[0] = (e.tag == Tag::Clap || e.tag == Tag::Snare) ? 0.08f : 0.0f;
+        proc.kit.setFx (pad, fx);
+        ++filled;
+    }
+    // The sounds with a note go to the keys, when the keys have nothing yet.
+    const bool keysFilled = keysAreEmpty();
+    if (keysFilled)
+        shuffleKeys (false);
+    selectPad (base);
+    showToast (juce::String (juce::String::fromUTF8 ("X\xc3\x81O KIT: ")) + juce::String (filled) + juce::String::fromUTF8 (" pad") + (keysFilled && ! keysAreEmpty() ? juce::String::fromUTF8 (", PH\xc3\x8dM \xc4\x91\xc3\xa3 c\xc3\xb3 nh\xe1\xba\xa1" "c c\xe1\xbb\xa5") : juce::String()));
+    repaint();
+}
+
+void SamplerEditor::shuffleKeys (bool announce)
+{
+    if (! keysAreEmpty())
+    {
+        if (announce)
+            showToast (juce::String::fromUTF8 ("PH\xc3\x8dM \xc4\x91\xc3\xa3 c\xc3\xb3 \xc3\xa2m: xo\xc3\xa1 ho\xe1\xba\xb7" "c th\xe1\xba\xa3 \xc3\xa2m m\xe1\xbb\x9bi v\xc3\xa0o"));
+        return;
+    }
+    // A folder with many sounds of one instrument (spread over the keys), else a single sound.
+    std::map<juce::String, int> perFolder;
+    std::vector<const PackLibrary::Entry*> instruments;
+    for (const auto& e : entries)
+        if (! e.loop && isInstrument (e.tag))
+        {
+            instruments.push_back (&e);
+            ++perFolder[e.file.getParentDirectory().getFullPathName()];
+        }
+    if (instruments.empty())
+    {
+        if (announce)
+            showToast (juce::String::fromUTF8 ("Th\xc6\xb0 vi\xe1\xbb\x87n ch\xc6\xb0" "a c\xc3\xb3 nh\xe1\xba\xa1" "c c\xe1\xbb\xa5 c\xc3\xb3 n\xe1\xbb\x91t"));
+        return;
+    }
+    std::vector<juce::String> folders;
+    for (const auto& [dir, n] : perFolder)
+        if (n >= 6)
+            folders.push_back (dir);
+    if (! folders.empty())
+        assignKeysPaths (juce::StringArray (folders[(size_t) random.nextInt ((int) folders.size())]));
+    else
+        assignKeysPaths (juce::StringArray (instruments[(size_t) random.nextInt ((int) instruments.size())]->file.getFullPathName()));
 }
 
 void SamplerEditor::assignKeysPaths (const juce::StringArray& paths)
@@ -2341,7 +2457,8 @@ void SamplerEditor::resized()
         keysButton.setBounds (px + 14, ky, 96, 26);
         loopButton.setBounds (px + 116, ky, 60, 26);
         layoutButton.setBounds (px + 182, ky, 96, 26);
-        keysSound.setBounds (px + 14, ky + 34, 338, 28);
+        keysSound.setBounds (px + 14, ky + 34, 232, 28);
+        shuffleKeysButton.setBounds (px + 252, ky + 34, 100, 28);
     }
     outKnobLabel.setBounds (px + 254, below, 70, 18);
     outKnob.setBounds (px + 254, below + 18, 70, knobH);

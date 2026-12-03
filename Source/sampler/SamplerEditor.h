@@ -220,6 +220,11 @@ public:
     void playPad (int pad, bool down);
     void assignFiles (int firstPad, const juce::StringArray& paths);
     void shufflePad (int pad);
+    // XAO KIT: the bank becomes a percussion kit (roles, levels, 808 and kick on one note).
+    void shuffleKit();
+    // XAO PHIM: an instrument for the keys, only when the keys are empty.
+    void shuffleKeys (bool announce);
+    bool keysAreEmpty() const;
     void addPackFolder();
     // The keys' own sound (MIDI notes, letter keys): one file, or a folder / several files
     // spread over the keys by the notes in their names.
@@ -347,7 +352,7 @@ private:
 
     // Pads
     juce::OwnedArray<juce::TextButton> bankButtons;
-    juce::TextButton shuffleKitButton;
+    juce::TextButton shuffleKitButton, shuffleKeysButton;
     juce::TextButton keysButton, loopButton, layoutButton;
     KeysSoundBox keysSound { *this };
     juce::OwnedArray<PadButton> pads;

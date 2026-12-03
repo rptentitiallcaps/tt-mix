@@ -3,6 +3,7 @@
 // The user's pack folders on this computer (added once, remembered for every session) and the
 // samples found in them. Files are read where they are: nothing is copied.
 
+#include <array>
 #include "dsp/SampleTags.h"
 
 #include <juce_core/juce_core.h>
@@ -30,6 +31,8 @@ public:
         int keyTonic = -1;
         bool keyMinor = false;
         float note = -1.0f;      // pitched one-shots
+        float levelDb = -120.0f; // level of a one-shot's first 300 ms, -120 = not measured
+        std::array<float, 6> bands {}; // spectrum shares of a one-shot, all 0 = not measured
         float seconds = 0.0f;
         juce::int64 size = 0;
         bool favourite = false;
@@ -91,6 +94,8 @@ private:
         bool keyMinor = false;
         float note = -1.0f, seconds = 0.0f;
         int soundClass = -1;     // Tag by the sound (one-shots), -1 = none
+        float levelDb = -120.0f;
+        std::array<float, 6> bands {};
     };
 
     void run() override;

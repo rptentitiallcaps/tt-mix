@@ -3,6 +3,7 @@
 // What a sample is: tempo (loops), key (loops, chords) and note (one-shots, 808s).
 // Offline, on the loader thread. Never on the audio thread.
 
+#include <array>
 #include <cstdint>
 
 namespace ttmix::sampler
@@ -14,6 +15,8 @@ struct SampleInfo
     bool keyMinor = false;
     float note = -1.0f;      // MIDI note (fractional) of a pitched one-shot, -1 = none
     int soundClass = -1;     // Tag of a one-shot by its sound (SoundClass.h), -1 = not classified
+    float levelDb = -120.0f; // level of a one-shot's first 300 ms (dB), -120 = not measured
+    std::array<float, 6> bands {}; // spectrum shares of a one-shot (SoundClass.h), all 0 = not measured
 };
 
 // Tempo from the autocorrelation of the onset curve (70..180 BPM). When the file holds a whole
