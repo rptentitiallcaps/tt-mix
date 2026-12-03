@@ -102,10 +102,12 @@ private:
 };
 
 // Keyboard that dims the notes outside the scale and marks the root note.
-class ScaleKeyboard : public juce::MidiKeyboardComponent
+class ScaleKeyboard : public juce::MidiKeyboardComponent,
+                      public juce::TooltipClient
 {
 public:
     ScaleKeyboard (juce::MidiKeyboardState&, const KitModel&);
+    juce::String getTooltip() override;   // the letter key that plays the note under the mouse
     std::function<int()> lettersFrom; // first note the letter keys play (-1: none)
 
 protected:
@@ -119,32 +121,41 @@ private:
     const KitModel& kit;
 };
 
-// Octave switch above the keyboard: chevrons either side, one lit cell per octave (the note the
-// A key plays). Click a cell to jump, scroll to step; Z / X do the same from the computer keys.
+// Octave knob beside the keyboard: a stepped rotary knob with one detent per octave (the note
+// the A key plays), the octaves printed round it, the current one large below. Drag or scroll
+// the knob, click a printed octave to jump, the chevrons step; Z / X do the same from the keys.
 class OctaveSelector : public juce::Component,
                        public juce::SettableTooltipClient
 {
 public:
     OctaveSelector();
+    ~OctaveSelector() override;
 
     std::function<int()> getOctave;
     std::function<void (int)> setOctave;
-    int lowest = 1, highest = 7;
+    void setRange (int lowestOctave, int highestOctave);
+    void setTip (const juce::String&);
+    void update();   // the octave changed elsewhere (Z / X, state)
 
     void paint (juce::Graphics&) override;
+    void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
-    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
 private:
-    enum Part { none = -100, down = -1, up = -2 };   // >= 0: an octave cell
+    enum Part { none = -100, down = -1, up = -2 };   // >= 0: a printed octave
     int partAt (juce::Point<float>) const;
-    juce::Rectangle<float> downArea() const, upArea() const, cellArea (int index) const;
+    juce::Point<float> labelCentre (int index) const;
+    juce::Rectangle<float> downArea() const, upArea() const;
     void step (int delta);
+
+    ui::DeviceLookAndFeel knobLook;
+    juce::Slider knob;
+    juce::Rectangle<float> knobArea, valueArea;
+    int lowest = 1, highest = 7;
     int hover = none, pressed = none;
-    float wheel = 0.0f;
 };
 
 class KeysView : public juce::Component,

@@ -137,6 +137,12 @@ void PadKnob::resized()
 
 PadButton::PadButton (SamplerEditor& e) : editor (e) {}
 
+juce::String PadButton::getTooltip()
+{
+    const auto key = editor.keyLabelForPad (pad);
+    return key.isEmpty() ? juce::String() : juce::String::fromUTF8 ("Ph\xc3\xadm t\xe1\xba\xaft: numpad ") + key;
+}
+
 void PadButton::setLevel (float l)
 {
     const bool lit = l > 0.01f;
@@ -1366,6 +1372,7 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     {
         auto* b = bankButtons.add (new juce::TextButton (String::charToString ((juce::juce_wchar) ('A' + i))));
         b->onClick = [this, i] { setBank (i); };
+        b->setTooltip (juce::String::fromUTF8 ("Bank ") + String::charToString ((juce::juce_wchar) ('A' + i)) + juce::String::fromUTF8 (" (ph\xc3\xadm 4 / 5: bank tr\xc6\xb0\xe1\xbb\x9b" "c / sau)"));
         addAndMakeVisible (b);
     }
     shuffleKitButton.setButtonText (juce::String::fromUTF8 ("X\xc3\x81O KIT"));
