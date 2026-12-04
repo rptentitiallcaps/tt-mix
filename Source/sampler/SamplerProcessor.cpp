@@ -94,6 +94,10 @@ void SamplerProcessor::prepareToPlay (double sampleRate, int)
     currentRate = sampleRate;
     aftertouchPoly = aftertouchChannel = 0.0f;
     keyboard.reset();
+    uiHeld.fill (0.0f);
+    midiHeld.fill (0.0f);
+    numHeld = 0;
+    repeater.stop();
     gainCoef = (float) (1.0 - std::exp (-1.0 / (0.02 * sampleRate)));
     outGainSmoothed = juce::Decibels::decibelsToGain (outGainDb->load());
     disk.startThread (juce::Thread::Priority::high);
@@ -274,6 +278,19 @@ juce::String SamplerProcessor::keysSoundName() const
     return kit.getName (keysSlot);
 }
 
+void SamplerProcessor::holdPad (std::array<float, numPads>& which, int pad, float velocity, int offset) noexcept
+{
+    // A pad counts as held while the UI or MIDI holds it; the first one held starts LAP.
+    const auto i = (size_t) pad;
+    const bool was = uiHeld[i] > 0.0f || midiHeld[i] > 0.0f;
+    which[i] = velocity;
+    const bool now = uiHeld[i] > 0.0f || midiHeld[i] > 0.0f;
+    if (now && ! was && numHeld++ == 0 && repeat.load())
+        repeater.start (offset);
+    else if (! now && was && --numHeld == 0)
+        repeater.stop();
+}
+
 void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
@@ -300,14 +317,25 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     // Tempo from the DAW each block (tape-synced pads follow it; renders follow it on the
     // message thread). None (standalone): the kit's song tempo.
-    double bpmNow = 0.0;
+    double bpmNow = 0.0, ppqNow = -1.0, beatsPerBar = 4.0;
     if (auto* ph = getPlayHead())
         if (auto pos = ph->getPosition())
+        {
             if (auto bpm = pos->getBpm())
                 bpmNow = *bpm;
+            if (pos->getIsPlaying())
+                if (auto ppq = pos->getPpqPosition())
+                    ppqNow = juce::jmax (0.0, *ppq);
+            if (auto sig = pos->getTimeSignature())
+                if (sig->numerator > 0 && sig->denominator > 0)
+                    beatsPerBar = sig->numerator * 4.0 / sig->denominator;
+        }
     hostBpm.store (bpmNow);
     engine.setHostTempo (bpmNow);
+    engine.setBeatsPerBar (beatsPerBar);
     const double tempoNow = bpmNow > 0.0 ? bpmNow : (snap != nullptr ? snap->songTempo : 120.0);
+    repeater.setStep (repeatStep.load());
+    repeater.beginBlock (samplesPlayed, tempoNow, currentRate, ppqNow);
 
     // Macros: a learned CC wins until the parameter has caught up with it.
     for (int i = 0; i < numMacros; ++i)
@@ -318,7 +346,7 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     {
         const auto scope = padFifo.read (padFifo.getNumReady());
-        auto apply = [this, tempoNow] (int start, int n) {
+        auto apply = [this] (int start, int n) {
             for (int i = 0; i < n; ++i)
             {
                 const int e = padEvents[(size_t) (start + i)];
@@ -333,12 +361,7 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 if (pad < numPads)
                 {
                     pushNote (t, defaultNoteForPad (pad), down ? vel : 0.0f);
-                    const bool wasHeld = uiHeld[(size_t) pad] > 0.0f;
-                    uiHeld[(size_t) pad] = down ? vel : 0.0f;
-                    if (down && ! wasHeld && numUiHeld++ == 0)
-                        repeatCountdown = keylayout::repeatSeconds (tempoNow) * currentRate;
-                    else if (! down && wasHeld)
-                        --numUiHeld;
+                    holdPad (uiHeld, pad, down ? vel : 0.0f, 0);
                 }
             }
         };
@@ -392,32 +415,37 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             o[i] = outs[i] != nullptr ? outs[i] + start : nullptr;
         engine.render (o.data(), numPairs, num);
     };
-    // Note repeat: held UI pads play again every sixteenth, on the sample.
+    // LAP (note repeat): held pads (UI and MIDI) play again every step, on the sample and, while
+    // the DAW plays, on its grid.
     const bool repeating = repeat.load();
-    const double repeatStep = keylayout::repeatSeconds (tempoNow) * currentRate;
+    if (! repeating)
+        repeater.stop();
+    else if (numHeld > 0 && ! repeater.isActive())
+        repeater.start (0); // switched on with pads already held
     auto renderRange = [&] (int start, int num) {
         while (num > 0)
         {
-            if (! repeating || numUiHeld == 0)
+            if (! repeater.isActive())
             {
                 renderPart (start, num);
                 return;
             }
-            const int n = juce::jlimit (0, num, (int) std::ceil (repeatCountdown));
+            const int n = juce::jmin (num, repeater.samplesToNext (start));
             renderPart (start, n);
             start += n;
             num -= n;
-            repeatCountdown -= n;
-            if (repeatCountdown <= 0.0)
+            if (num == 0)
+                return; // a repeat due exactly here waits for this point's events (a note-off wins)
+            repeater.fired();
+            const double t = (double) (samplesPlayed + start) / currentRate;
+            for (int p = 0; p < numPads; ++p)
             {
-                repeatCountdown += repeatStep;
-                const double t = (double) (samplesPlayed + start) / currentRate;
-                for (int p = 0; p < numPads; ++p)
-                    if (uiHeld[(size_t) p] > 0.0f)
-                    {
-                        engine.noteOn (p, uiHeld[(size_t) p]);
-                        pushNote (t, defaultNoteForPad (p), uiHeld[(size_t) p]);
-                    }
+                const float vel = juce::jmax (uiHeld[(size_t) p], midiHeld[(size_t) p]);
+                if (vel > 0.0f)
+                {
+                    engine.noteOn (p, vel);
+                    pushNote (t, defaultNoteForPad (p), vel);
+                }
             }
         }
     };
@@ -441,7 +469,11 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             if (routeNote (msg.getNoteNumber(), snap->keys) == NoteRoute::Keys)
                 engine.keyOn (msg.getNoteNumber(), msg.getFloatVelocity());
             else if (pad >= 0)
+            {
                 engine.noteOn (pad, msg.getFloatVelocity());
+                if (pad < numPads)
+                    holdPad (midiHeld, pad, msg.getFloatVelocity(), at);
+            }
         }
         else if (msg.isNoteOff())
         {
@@ -450,6 +482,8 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             engine.keyOff (msg.getNoteNumber());
             if (pad >= 0)
                 engine.noteOff (pad);
+            if (pad >= 0 && pad < numPads)
+                holdPad (midiHeld, pad, 0.0f, at);
         }
         else if (msg.isController())
         {
@@ -473,7 +507,11 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                     engine.setMacro (i, value);
                 }
             if (cc == 120 || cc == 123)
+            {
                 engine.allNotesOff();
+                for (int p = 0; p < numPads; ++p)
+                    holdPad (midiHeld, p, 0.0f, at);
+            }
         }
         else if (msg.isChannelPressure())
         {
@@ -644,6 +682,7 @@ void SamplerProcessor::getStateInformation (juce::MemoryBlock& dest)
         root.setProperty ("macroCC" + juce::String (i), macroCC[(size_t) i].load(), nullptr);
     root.setProperty ("padLayout", padLayout.load(), nullptr);
     root.setProperty ("computerKeys", computerKeys.load(), nullptr);
+    root.setProperty ("repeatStep", repeatStep.load(), nullptr);
     root.appendChild (state.copyState(), nullptr);
     root.appendChild (kit.toTree(), nullptr);
     if (auto xml = root.createXml())
@@ -665,6 +704,7 @@ void SamplerProcessor::setStateInformation (const void* data, int size)
         macroCC[(size_t) i].store (juce::jlimit (-1, 127, (int) root.getProperty ("macroCC" + juce::String (i), -1)));
     padLayout.store (juce::jlimit (0, 1, (int) root.getProperty ("padLayout", 0)));
     computerKeys.store ((bool) root.getProperty ("computerKeys", true));
+    repeatStep.store (juce::jlimit (0, NoteRepeat::numSteps - 1, (int) root.getProperty ("repeatStep", NoteRepeat::defaultStep)));
 
     // The kit is message-thread data; hosts may call this from another thread.
     auto kitTree = root.getChildWithName (KitModel::kitType()).createCopy();

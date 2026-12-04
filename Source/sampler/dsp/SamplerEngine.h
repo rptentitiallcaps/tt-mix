@@ -42,6 +42,8 @@ public:
     // Tempo from the host this block (0 = none: the kit's song tempo is used). Tape-synced pads
     // follow it.
     void setHostTempo (double bpm) noexcept { hostTempo = bpm; }
+    // Quarter notes in a bar (host time signature; 4 when unknown). Lap o counts bars with it.
+    void setBeatsPerBar (double beats) noexcept { beatsPerBar = beats > 0.0 ? beats : 4.0; }
 
     // Modulation sources from MIDI and the host (0..1).
     void setModWheel (float v) noexcept { modWheel = v; }
@@ -110,6 +112,10 @@ private:
         float resonanceMod = 0.0f;
         bool released = false;
         bool gainSet = false;               // gains jump to target on the first block (keeps the attack)
+        // Lap o: output frames since the loop last started; the old read head fading out.
+        double loopClock = 0.0;
+        double xfPos = 0.0;
+        int xfLeft = 0, xfLength = 0;
     };
 
     // Shared between the audio thread and the disk thread, one per voice.
@@ -133,6 +139,7 @@ private:
     int monoKeyVoice() const noexcept;
     void glideTo (Voice&, float semis) const noexcept;
     void stopVoice (Voice&, int index) noexcept;
+    void seekStream (Voice&, int index) noexcept; // the disk thread reads on from v.pos
     void killVoice (Voice&) noexcept;
     int findVoice() noexcept;
     float frameAt (const Voice&, int index, int64_t frame, int ch, int64_t filled) const noexcept;
@@ -149,6 +156,7 @@ private:
     uint32_t ageCounter = 0;
     float bend = 0.0f, bendSmoothed = 0.0f;
     double hostTempo = 0.0;
+    double beatsPerBar = 4.0;
     float modWheel = 0.0f, aftertouch = 0.0f;
     std::array<float, numMacros> macros {};
     std::array<uint8_t, numSlots> roundRobin {};

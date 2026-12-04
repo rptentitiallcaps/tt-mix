@@ -288,7 +288,11 @@ private:
     juce::Rectangle<int> panelArea() const;
 
     // Computer keyboard state.
-    enum class KeyAction { Pad, Piano, OctaveDown, OctaveUp, Softer, Harder, Record, Loop, Keep, BankDown, BankUp, Toggle };
+    enum class KeyAction { Pad, Piano, OctaveDown, OctaveUp, Softer, Harder, Record, Loop, Keep, BankDown, BankUp, Toggle,
+                           BarLoop, BarLoopShorter, BarLoopLonger, RepeatSlower, RepeatFaster };
+    void setLoopBars (int pad, int loopBars);  // Lap o of a pad, with a toast
+    void setRepeatStep (int step);             // LAP step, with a toast
+    int lastLoopBars = 3;                      // length LAP O takes when switched on by key (1 o)
     struct KeyBinding
     {
         int code = 0;          // for KeyPress::isKeyCurrentlyDown
@@ -346,14 +350,15 @@ private:
     juce::TextButton shuffleButton, lidButton, lockButton;
     juce::OwnedArray<juce::TextButton> pageButtons;
     juce::OwnedArray<PadKnob> closedKnobs, openKnobs;
-    juce::ComboBox modeBox, chokeBox, outBox;
-    juce::Label modeLabel, chokeLabel, outLabel;
+    juce::ComboBox modeBox, chokeBox, outBox, loopBarsBox;
+    juce::Label modeLabel, chokeLabel, outLabel, loopBarsLabel;
     juce::ToggleButton monoToggle;
 
     // Pads
     juce::OwnedArray<juce::TextButton> bankButtons;
     juce::TextButton shuffleKitButton, shuffleKeysButton;
     juce::TextButton keysButton, loopButton, layoutButton;
+    juce::ComboBox repeatBox;
     KeysSoundBox keysSound { *this };
     juce::OwnedArray<PadButton> pads;
     juce::Slider outKnob;

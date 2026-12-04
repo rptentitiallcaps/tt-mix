@@ -5,6 +5,7 @@
 
 #include "KitModel.h"
 #include "PackLibrary.h"
+#include "dsp/NoteRepeat.h"
 #include "dsp/SamplerEngine.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -66,9 +67,11 @@ public:
     void triggerPad (int pad, bool down, float velocity = 0.85f);
     // A note of the keys from the UI (on-screen or computer keyboard), never a pad. velocity 0 = off.
     void playKey (int note, float velocity);
-    // Note repeat: pads held in the UI play again every sixteenth note.
+    // LAP (note repeat): held pads (UI and MIDI) play again every step (NoteRepeat::stepBeats).
     void setRepeat (bool on) { repeat.store (on); }
     bool getRepeat() const noexcept { return repeat.load(); }
+    void setRepeatStep (int i) { repeatStep.store (juce::jlimit (0, NoteRepeat::numSteps - 1, i)); }
+    int getRepeatStep() const noexcept { return repeatStep.load(); }
     // The keys' own sound: the root note follows the sample once it is analysed. Message thread.
     void assignKeysSound (const juce::File&, Tag);
     // Several sounds on the keys (a folder dropped on them): each on the note in its name
@@ -171,9 +174,12 @@ private:
     juce::AbstractFifo keyFifo { 128 };     // UI keys: note << 8 | velocity (0..127, 0 = off)
     std::array<int, 128> keyEvents {};
     std::atomic<bool> repeat { false };
+    std::atomic<int> repeatStep { NoteRepeat::defaultStep };
     std::array<float, numPads> uiHeld {};   // audio thread: velocity of pads held in the UI (0 = up)
-    int numUiHeld = 0;
-    double repeatCountdown = 0.0;           // samples to the next repeat
+    std::array<float, numPads> midiHeld {}; // audio thread: velocity of pads held by MIDI notes
+    int numHeld = 0;                        // pads held by either
+    NoteRepeat repeater;
+    void holdPad (std::array<float, numPads>& which, int pad, float velocity, int offset) noexcept;
     bool keysAutoRoot = false;              // message thread
     bool zoneOctaveCheck = false;           // message thread: fix the zones' octave once they load
     void checkZoneOctave();

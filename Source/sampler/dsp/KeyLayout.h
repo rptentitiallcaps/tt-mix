@@ -128,10 +128,7 @@ constexpr int defaultVelocityStep = 2;
 inline constexpr char octaveDown = 'z', octaveUp = 'x', softer = 'c', harder = 'v';
 inline constexpr char recordKey = '1', loopKey = '2', keepKey = '3', bankDown = '4', bankUp = '5';
 inline constexpr char toggleKey = '`';
-
-// Note repeat (LOOP): a held pad plays again every sixteenth note.
-constexpr double repeatSeconds (double bpm) noexcept
-{
-    return 60.0 / (bpm > 0.0 ? bpm : 120.0) / 4.0;
-}
+// Lap o of the selected pad (on / off, shorter, longer) and the LAP step (slower, faster).
+inline constexpr char barLoopKey = '6', barLoopShorter = '7', barLoopLonger = '8';
+inline constexpr char repeatSlower = '9', repeatFaster = '0';
 } // namespace ttmix::sampler::keylayout

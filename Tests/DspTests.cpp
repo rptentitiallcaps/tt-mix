@@ -11,6 +11,7 @@
 #include "dsp/Modules.h"
 #include "dsp/ModulePresets.h"
 #include "sampler/dsp/SamplerEngine.h"
+#include "sampler/dsp/NoteRepeat.h"
 #include "sampler/dsp/Scales.h"
 #include "sampler/dsp/Slicer.h"
 #include "sampler/dsp/Analysis.h"
@@ -1771,6 +1772,150 @@ void testSamplerTempo()
     check (std::abs (hz - 600.0) < 10.0, "Sampler tempo: tape key shift", hz);
 }
 
+void testSamplerBarLoop()
+{
+    // A short burst (10 ms of 0.5) at the start of a 1 s sample: with LAP O 1/4 bar at 120 BPM
+    // (one beat, 24000 frames) the burst comes back every beat while the pad is held.
+    std::vector<float> burst (48000, 0.0f);
+    std::fill (burst.begin(), burst.begin() + 480, 0.5f);
+    auto s = makeSample (burst, 48000.0);
+    {
+        EngineRig rig;
+        rig.kit.samples[0] = s.get();
+        rig.kit.pads[0].velToVol = 0.0f;
+        rig.kit.pads[0].loopBars = 1; // 1/4 bar
+        rig.engine.setHostTempo (120.0);
+        rig.engine.noteOn (0, 1.0f);
+        rig.run (96000);
+        auto at = [&] (int i) { return std::abs (rig.out[0][(size_t) i]); };
+        check (at (24200) > 0.3f && at (48200) > 0.3f && at (72200) > 0.3f, "Bar loop: the start comes back every beat (1/4 bar, 120 BPM)", at (48200));
+        check (at (12000) < 1.0e-3f && at (60000) < 1.0e-3f, "Bar loop: silent between (past the sample's sound)", at (60000));
+        check (rig.engine.activeVoices() == 1, "Bar loop: the voice keeps looping while held", rig.engine.activeVoices());
+
+        // A one-shot pad that loops still stops when let go.
+        rig.engine.noteOff (0);
+        rig.run (48000);
+        check (rig.engine.activeVoices() == 0, "Bar loop: let go stops the loop (even on a one-shot pad)", rig.engine.activeVoices());
+
+        // Hit again while looping: starts over, never two loops on top of each other.
+        rig.engine.noteOn (0, 1.0f);
+        rig.run (4800);
+        rig.engine.noteOn (0, 1.0f);
+        rig.run (4800);
+        check (rig.engine.activeVoices() == 1, "Bar loop: a new hit replaces the running loop", rig.engine.activeVoices());
+    }
+    {
+        // The loop follows the tempo (60 BPM: 1/4 bar = 48000) and the bar (3/4: 1 bar = 3 beats).
+        EngineRig rig;
+        rig.kit.samples[0] = s.get();
+        rig.kit.pads[0].velToVol = 0.0f;
+        rig.kit.pads[0].loopBars = 1;
+        rig.engine.setHostTempo (60.0);
+        rig.engine.noteOn (0, 1.0f);
+        rig.run (60000);
+        check (std::abs (rig.out[0][24200]) < 1.0e-3f && std::abs (rig.out[0][48200]) > 0.3f, "Bar loop: follows the tempo (60 BPM)", rig.out[0][48200]);
+
+        EngineRig bar;
+        bar.kit.samples[0] = s.get();
+        bar.kit.pads[0].velToVol = 0.0f;
+        bar.kit.pads[0].loopBars = 3; // 1 bar
+        bar.engine.setHostTempo (120.0);
+        bar.engine.setBeatsPerBar (3.0);
+        bar.engine.noteOn (0, 1.0f);
+        bar.run (80000);
+        check (std::abs (bar.out[0][48200]) < 1.0e-3f && std::abs (bar.out[0][72200]) > 0.3f, "Bar loop: a bar of 3/4 is 3 beats", bar.out[0][72200]);
+        check (std::abs (loopPeriodFrames (5, 120.0, 4.0, 48000.0) - 384000.0) < 1.0e-6, "Bar loop: 4 bars at 120 BPM = 8 s", loopPeriodFrames (5, 120.0, 4.0, 48000.0));
+        check (loopPeriodFrames (0, 120.0, 4.0, 48000.0) <= 0.0, "Bar loop: off has no period", 0.0);
+    }
+    {
+        // The wrap is crossfaded: a sine cut mid-cycle does not jump.
+        auto sine = makeSample (sineData (48000.0, 300.0, 1.0), 48000.0);
+        EngineRig rig;
+        rig.kit.samples[0] = sine.get();
+        rig.kit.pads[0].velToVol = 0.0f;
+        rig.kit.pads[0].loopBars = 1;
+        rig.engine.setHostTempo (125.0); // 23040 frames: ends mid-cycle
+        rig.engine.noteOn (0, 1.0f);
+        rig.run (30000);
+        float jump = 0.0f;
+        for (int i = 22000; i < 24500; ++i)
+            jump = std::max (jump, std::abs (rig.out[0][(size_t) i + 1] - rig.out[0][(size_t) i]));
+        check (jump < 0.05f, "Bar loop: no click where the loop starts again", jump);
+    }
+    {
+        // Streamed sample: after the wrap the disk follows the read head again.
+        const int64_t len = 200000;
+        std::vector<float> full ((size_t) len);
+        for (int64_t i = 0; i < len; ++i)
+            full[(size_t) i] = RampSource::valueAt (i);
+        auto st = makeSample (full, 48000.0, 1000);
+        st->stream = std::make_unique<RampSource> (len);
+        EngineRig rig;
+        rig.kit.samples[0] = st.get();
+        rig.kit.pads[0].velToVol = 0.0f;
+        rig.kit.pads[0].attackMs = 0.3f;
+        rig.kit.pads[0].loopBars = 1; // 24000 frames at 120
+        rig.engine.setHostTempo (120.0);
+        rig.engine.noteOn (0, 1.0f);
+        rig.run (72000, true);
+        double worst = 0.0;
+        for (size_t i = 24000 + 400; i < 47000; ++i)
+            worst = std::max (worst, (double) std::abs (rig.out[0][i] - full[i - 24000]));
+        for (size_t i = 48000 + 400; i < 71000; ++i)
+            worst = std::max (worst, (double) std::abs (rig.out[0][i] - full[i - 48000]));
+        check (worst < 1.0e-3, "Bar loop: streamed sample loops back to the right audio", worst);
+        check (rig.engine.underruns() == 0, "Bar loop: no stream underrun after the wrap", rig.engine.underruns());
+    }
+}
+
+void testNoteRepeat()
+{
+    // Free (no transport): 1/16 at 120 BPM = 6000 samples from the press.
+    NoteRepeat r;
+    check (r.getStep() == NoteRepeat::defaultStep && std::abs (r.beats() - 0.25) < 1e-12, "Repeat: 1/16 by default", r.beats());
+    r.beginBlock (0, 120.0, 48000.0, -1.0);
+    r.start (100);
+    check (r.samplesToNext (100) == 6000, "Repeat: free, a sixteenth after the press", r.samplesToNext (100));
+    r.fired();
+    r.beginBlock (10000, 120.0, 48000.0, -1.0);
+    check (r.samplesToNext (0) == 2100, "Repeat: free, counts across blocks", r.samplesToNext (0));
+
+    // Triplets: 1/8T at 120 = 8000 samples.
+    NoteRepeat t;
+    t.setStep (2);
+    t.beginBlock (0, 120.0, 48000.0, -1.0);
+    t.start (0);
+    check (t.samplesToNext (0) == 8000, "Repeat: 1/8T is a third of a beat", t.samplesToNext (0));
+
+    // Grid (transport running): pressed at beat 0.9, 1/16 -> next line at 1.0 (2400 samples).
+    NoteRepeat g;
+    g.beginBlock (0, 120.0, 48000.0, 0.9);
+    g.start (0);
+    check (g.samplesToNext (0) == 2400, "Repeat: grid, the next sixteenth line", g.samplesToNext (0));
+    g.fired();
+    g.beginBlock (4800, 120.0, 48000.0, 1.1); // next block starts at beat 1.1: next line 1.25
+    check (g.samplesToNext (0) == 3600, "Repeat: grid, stays on the lines across blocks", g.samplesToNext (0));
+
+    // A line too close to the press is skipped (no flam): 1/4 pressed at 0.9 -> 2.0.
+    NoteRepeat q;
+    q.setStep (0);
+    q.beginBlock (0, 120.0, 48000.0, 0.9);
+    q.start (0);
+    check (q.samplesToNext (0) == 26400, "Repeat: grid, skips a line right after the press", q.samplesToNext (0));
+
+    // The DAW loops back to beat 0: the repeats jump with it.
+    g.beginBlock (9600, 120.0, 48000.0, 0.0);
+    check (g.samplesToNext (0) == 0, "Repeat: grid, follows a jump of the DAW", g.samplesToNext (0));
+
+    // Step changed while held: onto the new grid. Stopped: nothing.
+    g.setStep (1); // 1/8 from beat 0.0
+    check (g.samplesToNext (0) == 0, "Repeat: new step snaps to its grid", g.samplesToNext (0));
+    g.fired();
+    check (g.samplesToNext (0) == 12000, "Repeat: 1/8 after it", g.samplesToNext (0));
+    g.stop();
+    check (! g.isActive(), "Repeat: stops when the pads are let go", 0.0);
+}
+
 void testSoundClass()
 {
     using namespace ttmix::sampler;
@@ -1994,13 +2139,13 @@ void testSamplerKeyboard()
         check (once, "Keyboard: piano keys cover 1.5 octaves once", 0.0);
         check (kl::noteFor (0, kl::defaultOctave) == 60, "Keyboard: A is C4", kl::noteFor (0, kl::defaultOctave));
         const char others[] = { kl::octaveDown, kl::octaveUp, kl::softer, kl::harder, kl::recordKey, kl::loopKey,
-                                kl::keepKey, kl::bankDown, kl::bankUp, kl::toggleKey };
+                                kl::keepKey, kl::bankDown, kl::bankUp, kl::toggleKey, kl::barLoopKey, kl::barLoopShorter,
+                                kl::barLoopLonger, kl::repeatSlower, kl::repeatFaster };
         bool clash = false;
         for (const auto& k : kl::pianoKeys)
             for (char c : others)
                 clash = clash || c == k.key;
         check (! clash, "Keyboard: piano keys and function keys apart", 0.0);
-        check (std::abs (kl::repeatSeconds (120.0) - 0.125) < 1e-9, "Keyboard: repeat is a sixteenth", kl::repeatSeconds (120.0));
     }
 
     // MIDI routing: keys off = pads; split = pads below E2, keys above; no split = keys.
@@ -2803,6 +2948,8 @@ int main (int argc, char** argv)
     testSamplerKeys();
     testChopSlicing();
     testSamplerTempo();
+    testSamplerBarLoop();
+    testNoteRepeat();
     testSamplerPhase4();
     testLibraryQuery();
     testSamplerPhase6();
