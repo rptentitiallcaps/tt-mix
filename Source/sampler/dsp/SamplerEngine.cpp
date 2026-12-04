@@ -94,6 +94,9 @@ void SamplerEngine::reset() noexcept
     numHeld = 0;
     bend = bendSmoothed = 0.0f;
     roundRobin.fill (0);
+    pending.fill (Pending {});
+    numPending = 0;
+    gridBeat = gridBarStart = 0.0;
 }
 
 float SamplerEngine::nextRandom() noexcept
@@ -177,11 +180,70 @@ void SamplerEngine::killVoice (Voice& v) noexcept
         v.stage = Stage::Kill;
 }
 
+double SamplerEngine::currentTempo() const noexcept
+{
+    return hostTempo > 0.0 ? hostTempo : (snapshot != nullptr ? snapshot->songTempo : 120.0);
+}
+
+double SamplerEngine::nextLine (int mode, double from) const noexcept
+{
+    const double period = mode == 1 ? 1.0 : beatsPerBar;
+    const double base = mode == 1 ? 0.0 : gridBarStart;
+    return base + std::ceil ((from - base) / period - 1.0e-9) * period;
+}
+
+void SamplerEngine::cancelPending (int slot) noexcept
+{
+    for (auto& p : pending)
+        if (p.slot == slot)
+        {
+            p = Pending {};
+            --numPending;
+        }
+}
+
+void SamplerEngine::setTransport (double ppq, double barStartPpq) noexcept
+{
+    if (ppq < 0.0)
+        return; // stopped: the grid keeps counting on its own
+    const double delta = ppq - gridBeat;
+    gridBeat = ppq;
+    if (barStartPpq >= 0.0)
+        gridBarStart = barStartPpq;
+    if (numPending > 0 && (delta < -0.01 || delta > 0.25)) // the DAW jumped: wait for a line from there
+        for (auto& p : pending)
+            if (p.slot >= 0)
+                p.target = nextLine (p.mode, gridBeat);
+}
+
 void SamplerEngine::noteOn (int slot, float velocity) noexcept
 {
     if (snapshot == nullptr || slot < 0 || slot >= numSlots || snapshot->samples[(size_t) slot] == nullptr)
         return;
 
+    // Lap o with a launch: wait for the next beat or bar line.
+    const auto& pad = snapshot->pads[(size_t) slot];
+    if (slot < numPads && pad.loopBars > 0 && pad.loopStart > 0)
+    {
+        const int mode = std::clamp (pad.loopStart, 1, 2);
+        const double target = nextLine (mode, gridBeat);
+        if (target - gridBeat > 1.0e-6)
+        {
+            cancelPending (slot);
+            for (auto& p : pending)
+                if (p.slot < 0)
+                {
+                    p = { slot, mode, velocity, target };
+                    ++numPending;
+                    return;
+                }
+        }
+    }
+    noteOnNow (slot, velocity);
+}
+
+void SamplerEngine::noteOnNow (int slot, float velocity) noexcept
+{
     const auto& pad = snapshot->pads[(size_t) slot];
 
     // Choke groups and mono pads cut what is playing (3 ms fade, no click).
@@ -327,6 +389,7 @@ void SamplerEngine::noteOff (int slot) noexcept
 {
     if (snapshot == nullptr || slot < 0 || slot >= numSlots)
         return;
+    cancelPending (slot); // let go before its line: it never starts
     const auto& pad = snapshot->pads[(size_t) slot];
     if (pad.oneShot && pad.loopBars <= 0) // a looping pad always stops when let go
         return;
@@ -340,6 +403,8 @@ void SamplerEngine::noteOff (int slot) noexcept
 
 void SamplerEngine::allNotesOff() noexcept
 {
+    pending.fill (Pending {});
+    numPending = 0;
     for (auto& v : voices)
     {
         v.pendingSlot = -1;
@@ -518,13 +583,36 @@ float SamplerEngine::frameAt (const Voice& v, int index, int64_t frame, int ch, 
 
 void SamplerEngine::render (float* const* outs, int numPairs, int numSamples) noexcept
 {
-    for (int start = 0; start < numSamples; start += chunkFrames)
+    const double samplesPerBeat = 60.0 / std::max (1.0, currentTempo()) * sampleRate;
+    int start = 0;
+    while (start < numSamples)
     {
-        const int n = std::min (chunkFrames, numSamples - start);
+        int n = std::min (chunkFrames, numSamples - start);
+
+        // Hits waiting for a line start on it, to the sample: the chunk ends where one is due.
+        if (numPending > 0)
+        {
+            for (auto& p : pending)
+                if (p.slot >= 0 && (p.target - gridBeat) * samplesPerBeat < 0.5)
+                {
+                    const int slot = p.slot;
+                    const float vel = p.velocity;
+                    p = Pending {};
+                    --numPending;
+                    if (snapshot != nullptr && snapshot->samples[(size_t) slot] != nullptr)
+                        noteOnNow (slot, vel);
+                }
+            for (const auto& p : pending)
+                if (p.slot >= 0)
+                    n = std::min (n, std::max (1, (int) std::ceil ((p.target - gridBeat) * samplesPerBeat)));
+        }
+
         std::array<float*, numOutputs * 2> o {};
         for (int i = 0; i < numPairs * 2 && i < (int) o.size(); ++i)
             o[(size_t) i] = outs[i] != nullptr ? outs[i] + start : nullptr;
         renderChunk (o.data(), std::min (numPairs, numOutputs), n);
+        gridBeat += n / samplesPerBeat;
+        start += n;
     }
 }
 

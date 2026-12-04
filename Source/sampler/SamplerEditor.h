@@ -289,8 +289,9 @@ private:
 
     // Computer keyboard state.
     enum class KeyAction { Pad, Piano, OctaveDown, OctaveUp, Softer, Harder, Record, Loop, Keep, BankDown, BankUp, Toggle,
-                           BarLoop, BarLoopShorter, BarLoopLonger, RepeatSlower, RepeatFaster };
+                           BarLoop, BarLoopShorter, BarLoopLonger, RepeatSlower, RepeatFaster, LoopStart };
     void setLoopBars (int pad, int loopBars);  // Lap o of a pad, with a toast
+    void setLoopStart (int pad, int loopStart); // Lap o launch (at once / beat / bar), with a toast
     void setRepeatStep (int step);             // LAP step, with a toast
     int lastLoopBars = 3;                      // length LAP O takes when switched on by key (1 o)
     struct KeyBinding
@@ -350,7 +351,7 @@ private:
     juce::TextButton shuffleButton, lidButton, lockButton;
     juce::OwnedArray<juce::TextButton> pageButtons;
     juce::OwnedArray<PadKnob> closedKnobs, openKnobs;
-    juce::ComboBox modeBox, chokeBox, outBox, loopBarsBox;
+    juce::ComboBox modeBox, chokeBox, outBox, loopBarsBox, loopStartBox;
     juce::Label modeLabel, chokeLabel, outLabel, loopBarsLabel;
     juce::ToggleButton monoToggle;
 

@@ -32,6 +32,7 @@ namespace
         t.setProperty ("oneshot", p.oneShot, nullptr);
         t.setProperty ("out", p.output, nullptr);
         t.setProperty ("loopbars", p.loopBars, nullptr);
+        t.setProperty ("loopstart", p.loopStart, nullptr);
         t.setProperty ("stretch", p.stretch, nullptr);
         t.setProperty ("sync", p.sync, nullptr);
         t.setProperty ("srcbpm", p.sourceBpm, nullptr);
@@ -148,6 +149,7 @@ namespace
         p.oneShot = (bool) t.getProperty ("oneshot", d.oneShot);
         p.output = juce::jlimit (0, numOutputs - 1, (int) t.getProperty ("out", d.output));
         p.loopBars = juce::jlimit (0, numLoopLengths - 1, (int) t.getProperty ("loopbars", d.loopBars));
+        p.loopStart = juce::jlimit (0, numLoopStarts - 1, (int) t.getProperty ("loopstart", d.loopStart));
         p.stretch = juce::jlimit (0, numStretchModes - 1, (int) t.getProperty ("stretch", d.stretch));
         p.sync = (bool) t.getProperty ("sync", d.sync);
         p.sourceBpm = f ("srcbpm", d.sourceBpm, 0.0f, 300.0f);

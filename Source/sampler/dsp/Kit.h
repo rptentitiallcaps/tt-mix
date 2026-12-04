@@ -78,6 +78,7 @@ struct PadSettings
     bool oneShot = true;                // plays to the end, ignores note-off
     int output = 0;                     // 0 = main, 1..15 = extra outputs
     int loopBars = 0;                   // Lap o: 0 = off, else loopLengthBars index (loops while held)
+    int loopStart = 0;                  // Lap o launch: 0 = at once, 1 = next beat, 2 = next bar
 
     // Co gian (stretch)
     int stretch = 0;                    // StretchMode
@@ -100,6 +101,7 @@ struct PadSettings
 // in kits: never renumber. 0 = off.
 inline constexpr std::array<double, 6> loopLengthBars { 0.0, 0.25, 0.5, 1.0, 2.0, 4.0 };
 constexpr int numLoopLengths = (int) loopLengthBars.size();
+constexpr int numLoopStarts = 3;
 
 // Frames (at sampleRate) of one loop: bars at the tempo, beatsPerBar quarter notes in a bar.
 inline double loopPeriodFrames (int loopBars, double tempo, double beatsPerBar, double sampleRate) noexcept

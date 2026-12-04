@@ -14,6 +14,16 @@ using juce::String;
 namespace
 {
     String noteName (int note) { return juce::MidiMessage::getMidiNoteName (note, true, true, 3); }
+    // Lap o launch: at once, next beat, next bar.
+    String loopStartName (int i)
+    {
+        switch (juce::jlimit (0, numLoopStarts - 1, i))
+        {
+            case 1: return juce::String::fromUTF8 ("PH\xc3\x81" "CH");
+            case 2: return juce::String::fromUTF8 ("\xc4\x90\xe1\xba\xa6U \xc3\x94");
+            default: return juce::String::fromUTF8 ("NGAY");
+        }
+    }
     // Lap o length (1..numLoopLengths - 1): "1/4 O" .. "4 O".
     String loopBarsName (int i)
     {
@@ -1370,6 +1380,11 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     loopBarsBox.onChange = [this] { setLoopBars (selectedPad, loopBarsBox.getSelectedId() - 1); };
     setupBox (loopBarsBox, loopBarsLabel, juce::String::fromUTF8 ("L\xe1\xba\xb6P \xc3\x94"));
     loopBarsLabel.setJustificationType (juce::Justification::centred);
+    for (int i = 0; i < numLoopStarts; ++i)
+        loopStartBox.addItem (loopStartName (i), i + 1);
+    loopStartBox.setTooltip (juce::String::fromUTF8 ("L\xe1\xba\xb7p \xc3\xb4 b\xe1\xba\xaft \xc4\x91\xe1\xba\xa7u: ngay, \xc4\x91\xe1\xbb\xa3i t\xe1\xbb\x9bi ph\xc3\xa1" "ch ti\xe1\xba\xbfp theo, ho\xe1\xba\xb7" "c \xc4\x91\xe1\xba\xa7u \xc3\xb4 ti\xe1\xba\xbfp theo ( ph\xc3\xadm - )"));
+    loopStartBox.onChange = [this] { setLoopStart (selectedPad, loopStartBox.getSelectedId() - 1); };
+    addChildComponent (loopStartBox);
     monoToggle.setButtonText ("MONO");
     monoToggle.onClick = [this] {
         auto p = proc.kit.getPad (selectedPad);
@@ -2133,6 +2148,8 @@ void SamplerEditor::refreshPanel()
     outBox.setSelectedId (p.output + 1, juce::dontSendNotification);
     monoToggle.setToggleState (p.mono, juce::dontSendNotification);
     loopBarsBox.setSelectedId (p.loopBars + 1, juce::dontSendNotification);
+    loopStartBox.setSelectedId (p.loopStart + 1, juce::dontSendNotification);
+    loopStartBox.setEnabled (p.loopBars > 0);
     lockButton.setToggleState (proc.kit.isLocked (selectedPad), juce::dontSendNotification);
 
     const auto style = styleOf (familyForTag (proc.kit.getTag (selectedPad)));
@@ -2326,7 +2343,8 @@ void SamplerEditor::layoutPanel()
             k->setVisible (false);
         for (juce::Component* c : { (juce::Component*) &modeBox, (juce::Component*) &chokeBox, (juce::Component*) &outBox,
                                     (juce::Component*) &modeLabel, (juce::Component*) &chokeLabel, (juce::Component*) &outLabel,
-                                    (juce::Component*) &monoToggle, (juce::Component*) &loopBarsBox, (juce::Component*) &loopBarsLabel })
+                                    (juce::Component*) &monoToggle, (juce::Component*) &loopBarsBox, (juce::Component*) &loopBarsLabel,
+                                (juce::Component*) &loopStartBox })
             c->setVisible (false);
     }
     if (! padTab)
@@ -2358,7 +2376,8 @@ void SamplerEditor::layoutPanel()
         k->setVisible (lidOpen);
     for (juce::Component* c : { (juce::Component*) &modeBox, (juce::Component*) &chokeBox, (juce::Component*) &outBox,
                                 (juce::Component*) &modeLabel, (juce::Component*) &chokeLabel, (juce::Component*) &outLabel,
-                                (juce::Component*) &monoToggle, (juce::Component*) &loopBarsBox, (juce::Component*) &loopBarsLabel })
+                                (juce::Component*) &monoToggle, (juce::Component*) &loopBarsBox, (juce::Component*) &loopBarsLabel,
+                                (juce::Component*) &loopStartBox })
         c->setVisible (lidOpen);
 
     if (! lidOpen)
@@ -2388,11 +2407,13 @@ void SamplerEditor::layoutPanel()
     // LAP O and MONO share the free last cell of the knob grid.
     {
         auto cell = juce::Rectangle<int> (body.getX() + (cols - 1) * kw, body.getY() + kh + rowGap, kw, kh)
-                        .withSizeKeepingCentre (juce::jmin (kw - 4, 92), 18 + 26 + 10 + 26);
-        loopBarsLabel.setBounds (cell.removeFromTop (18));
-        loopBarsBox.setBounds (cell.removeFromTop (26));
-        cell.removeFromTop (10);
-        monoToggle.setBounds (cell.removeFromTop (26));
+                        .withSizeKeepingCentre (juce::jmin (kw - 4, 100), 16 + 24 + 4 + 24 + 6 + 24);
+        loopBarsLabel.setBounds (cell.removeFromTop (16));
+        loopBarsBox.setBounds (cell.removeFromTop (24));
+        cell.removeFromTop (4);
+        loopStartBox.setBounds (cell.removeFromTop (24));
+        cell.removeFromTop (6);
+        monoToggle.setBounds (cell.removeFromTop (24));
     }
 }
 
@@ -2581,6 +2602,19 @@ void SamplerEditor::buildBindings()
     add (keylayout::barLoopLonger, KeyAction::BarLoopLonger, 0);
     add (keylayout::repeatSlower, KeyAction::RepeatSlower, 0);
     add (keylayout::repeatFaster, KeyAction::RepeatFaster, 0);
+    add (keylayout::loopStartKey, KeyAction::LoopStart, 0);
+}
+
+void SamplerEditor::setLoopStart (int pad, int loopStart)
+{
+    loopStart = juce::jlimit (0, numLoopStarts - 1, loopStart);
+    auto p = proc.kit.getPad (pad);
+    p.loopStart = loopStart;
+    proc.kit.setPad (pad, p);
+    if (pad == selectedPad)
+        loopStartBox.setSelectedId (loopStart + 1, juce::dontSendNotification);
+    showToast ("PAD " + String::charToString ((juce::juce_wchar) ('A' + pad / padsPerBank)) + String (pad % padsPerBank + 1)
+               + juce::String::fromUTF8 ("  \xc2\xb7  L\xe1\xba\xb6P \xc3\x94 ") + loopStartName (loopStart));
 }
 
 void SamplerEditor::setLoopBars (int pad, int loopBars)
@@ -2592,7 +2626,10 @@ void SamplerEditor::setLoopBars (int pad, int loopBars)
     if (loopBars > 0)
         lastLoopBars = loopBars;
     if (pad == selectedPad)
+    {
         loopBarsBox.setSelectedId (loopBars + 1, juce::dontSendNotification);
+        loopStartBox.setEnabled (loopBars > 0);
+    }
     pads[pad % padsPerBank]->repaint();
     showToast ("PAD " + String::charToString ((juce::juce_wchar) ('A' + pad / padsPerBank)) + String (pad % padsPerBank + 1)
                + juce::String::fromUTF8 ("  \xc2\xb7  L\xe1\xba\xb6P \xc3\x94 ")
@@ -2730,6 +2767,9 @@ void SamplerEditor::keyDown (KeyBinding& b)
             break;
         }
         // Slower = longer step (lower index), faster = shorter.
+        case KeyAction::LoopStart:
+            setLoopStart (selectedPad, (proc.kit.getPad (selectedPad).loopStart + 1) % numLoopStarts);
+            break;
         case KeyAction::RepeatSlower: setRepeatStep (proc.getRepeatStep() - 1); break;
         case KeyAction::RepeatFaster: setRepeatStep (proc.getRepeatStep() + 1); break;
     }

@@ -317,7 +317,7 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     // Tempo from the DAW each block (tape-synced pads follow it; renders follow it on the
     // message thread). None (standalone): the kit's song tempo.
-    double bpmNow = 0.0, ppqNow = -1.0, beatsPerBar = 4.0;
+    double bpmNow = 0.0, ppqNow = -1.0, beatsPerBar = 4.0, barStartNow = -1.0;
     if (auto* ph = getPlayHead())
         if (auto pos = ph->getPosition())
         {
@@ -325,7 +325,11 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 bpmNow = *bpm;
             if (pos->getIsPlaying())
                 if (auto ppq = pos->getPpqPosition())
+                {
                     ppqNow = juce::jmax (0.0, *ppq);
+                    if (auto bar = pos->getPpqPositionOfLastBarStart())
+                        barStartNow = *bar;
+                }
             if (auto sig = pos->getTimeSignature())
                 if (sig->numerator > 0 && sig->denominator > 0)
                     beatsPerBar = sig->numerator * 4.0 / sig->denominator;
@@ -333,6 +337,7 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     hostBpm.store (bpmNow);
     engine.setHostTempo (bpmNow);
     engine.setBeatsPerBar (beatsPerBar);
+    engine.setTransport (ppqNow, barStartNow);
     const double tempoNow = bpmNow > 0.0 ? bpmNow : (snap != nullptr ? snap->songTempo : 120.0);
     repeater.setStep (repeatStep.load());
     repeater.beginBlock (samplesPlayed, tempoNow, currentRate, ppqNow);

@@ -131,4 +131,6 @@ inline constexpr char toggleKey = '`';
 // Lap o of the selected pad (on / off, shorter, longer) and the LAP step (slower, faster).
 inline constexpr char barLoopKey = '6', barLoopShorter = '7', barLoopLonger = '8';
 inline constexpr char repeatSlower = '9', repeatFaster = '0';
+// Launch of the selected pad's Lap o: at once, next beat, next bar (each press moves on).
+inline constexpr char loopStartKey = '-';
 } // namespace ttmix::sampler::keylayout
