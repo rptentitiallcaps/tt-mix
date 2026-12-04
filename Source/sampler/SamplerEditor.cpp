@@ -14,6 +14,12 @@ using juce::String;
 namespace
 {
     String noteName (int note) { return juce::MidiMessage::getMidiNoteName (note, true, true, 3); }
+    // Lap o length (1..numLoopLengths - 1): "1/4 O" .. "4 O".
+    String loopBarsName (int i)
+    {
+        static const char* const names[] = { "", "1/4", "1/2", "1", "2", "4" };
+        return String (names[juce::jlimit (0, numLoopLengths - 1, i)]) + juce::String::fromUTF8 (" \xc3\x94");
+    }
 
     ui::Family familyForTag (Tag t)
     {
@@ -191,6 +197,14 @@ void PadButton::paint (juce::Graphics& g)
     {
         g.setColour (colours::accent);
         g.fillEllipse (r.getRight() - 14.0f, r.getBottom() - 14.0f, 6.0f, 6.0f);
+    }
+    if (const int loopBars = kit.getPad (pad).loopBars; loopBars > 0)
+    {
+        // Lap o: its length, bottom right (left of the lock).
+        g.setFont (hudFont (10.0f, true));
+        g.setColour (colours::accent);
+        g.drawText (loopBarsName (loopBars), r.reduced (9.0f).withTrimmedRight (kit.isLocked (pad) ? 14.0f : 0.0f).removeFromBottom (14.0f),
+                    juce::Justification::bottomRight);
     }
     if (kit.isLocked (pad))
     {
@@ -1349,6 +1363,13 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
         proc.kit.setPad (selectedPad, p);
     };
     setupBox (outBox, outLabel, juce::String::fromUTF8 ("\xc4\x90\xe1\xba\xa6U RA"));
+    loopBarsBox.addItem (juce::String::fromUTF8 ("T\xe1\xba\xaeT"), 1);
+    for (int i = 1; i < numLoopLengths; ++i)
+        loopBarsBox.addItem (loopBarsName (i), i + 1);
+    loopBarsBox.setTooltip (juce::String::fromUTF8 ("Gi\xe1\xbb\xaf pad l\xc3\xa0 l\xe1\xba\xb7p v\xc3\xb9ng \xc4\x91\xc3\xa3 ch\xe1\xbb\x8dn theo s\xe1\xbb\x91 \xc3\xb4 nh\xe1\xbb\x8bp c\xe1\xbb\xa7" "a b\xc3\xa0i ( ph\xc3\xadm 6, 7 / 8 )"));
+    loopBarsBox.onChange = [this] { setLoopBars (selectedPad, loopBarsBox.getSelectedId() - 1); };
+    setupBox (loopBarsBox, loopBarsLabel, juce::String::fromUTF8 ("L\xe1\xba\xb6P \xc3\x94"));
+    loopBarsLabel.setJustificationType (juce::Justification::centred);
     monoToggle.setButtonText ("MONO");
     monoToggle.onClick = [this] {
         auto p = proc.kit.getPad (selectedPad);
@@ -1389,9 +1410,14 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     addAndMakeVisible (keysButton);
     loopButton.setButtonText (juce::String::fromUTF8 ("L\xe1\xba\xb6P"));
     loopButton.setClickingTogglesState (true);
-    loopButton.setTooltip (juce::String::fromUTF8 ("Gi\xe1\xbb\xaf pad l\xc3\xa0 \xc4\x91\xc3\xa1nh l\xe1\xba\xb7p theo n\xe1\xbb\x91t m\xc3\xb3" "c k\xc3\xa9p ( ph\xc3\xadm 2 )"));
+    loopButton.setTooltip (juce::String::fromUTF8 ("Gi\xe1\xbb\xaf pad l\xc3\xa0 \xc4\x91\xc3\xa1nh l\xe1\xba\xb7p theo nh\xe1\xbb\x8bp b\xc3\xaan c\xe1\xba\xa1nh, c\xe1\xba\xa3 MIDI t\xe1\xbb\xab DAW ( ph\xc3\xadm 2 )"));
     loopButton.onClick = [this] { proc.setRepeat (loopButton.getToggleState()); };
     addAndMakeVisible (loopButton);
+    for (int i = 0; i < NoteRepeat::numSteps; ++i)
+        repeatBox.addItem (NoteRepeat::stepNames[i], i + 1);
+    repeatBox.setTooltip (juce::String::fromUTF8 ("Nh\xe1\xbb\x8bp L\xe1\xba\xb6P, theo l\xc6\xb0\xe1\xbb\x9bi \xc3\xb4 nh\xe1\xbb\x8bp khi DAW ch\xe1\xba\xa1y ( ph\xc3\xadm 9 / 0 )"));
+    repeatBox.onChange = [this] { proc.setRepeatStep (repeatBox.getSelectedId() - 1); };
+    addAndMakeVisible (repeatBox);
     layoutButton.setTooltip (juce::String::fromUTF8 ("B\xe1\xbb\x91 c\xe1\xbb\xa5" "c pad: PAD TH\xe1\xba\xacT (l\xc6\xb0\xe1\xbb\x9bi 4x4, pad 1 d\xc6\xb0\xe1\xbb\x9bi tr\xc3\xa1i) ho\xe1\xba\xb7" "c M\xc3\x81Y T\xc3\x8dNH (l\xc6\xb0\xe1\xbb\x9bi h\xc3\xacnh numpad, 15 pad, ph\xc3\xadm / l\xc3\xa0 pad 1)"));
     layoutButton.onClick = [this] {
         proc.padLayout.store (proc.padLayout.load() == 0 ? 1 : 0);
@@ -2106,6 +2132,7 @@ void SamplerEditor::refreshPanel()
     chokeBox.setSelectedId (p.choke + 1, juce::dontSendNotification);
     outBox.setSelectedId (p.output + 1, juce::dontSendNotification);
     monoToggle.setToggleState (p.mono, juce::dontSendNotification);
+    loopBarsBox.setSelectedId (p.loopBars + 1, juce::dontSendNotification);
     lockButton.setToggleState (proc.kit.isLocked (selectedPad), juce::dontSendNotification);
 
     const auto style = styleOf (familyForTag (proc.kit.getTag (selectedPad)));
@@ -2113,7 +2140,7 @@ void SamplerEditor::refreshPanel()
         applyInk (*k, style.ink);
     for (auto* k : openKnobs)
         applyInk (*k, style.ink);
-    for (auto* l : { &modeLabel, &chokeLabel, &outLabel })
+    for (auto* l : { &modeLabel, &chokeLabel, &outLabel, &loopBarsLabel })
         l->setColour (juce::Label::textColourId, style.ink);
     monoToggle.setColour (juce::ToggleButton::textColourId, style.ink);
     stretchView.setInk (style.ink);
@@ -2178,7 +2205,7 @@ void SamplerEditor::timerCallback()
         toastUntil = 0.0;
         repaint();
     }
-    if (loopButton.getToggleState() != proc.getRepeat())
+    if (loopButton.getToggleState() != proc.getRepeat() || repeatBox.getSelectedId() != proc.getRepeatStep() + 1)
         updateKeyButtons();
     songBar.poll();
     resampleBar.poll();
@@ -2299,7 +2326,7 @@ void SamplerEditor::layoutPanel()
             k->setVisible (false);
         for (juce::Component* c : { (juce::Component*) &modeBox, (juce::Component*) &chokeBox, (juce::Component*) &outBox,
                                     (juce::Component*) &modeLabel, (juce::Component*) &chokeLabel, (juce::Component*) &outLabel,
-                                    (juce::Component*) &monoToggle })
+                                    (juce::Component*) &monoToggle, (juce::Component*) &loopBarsBox, (juce::Component*) &loopBarsLabel })
             c->setVisible (false);
     }
     if (! padTab)
@@ -2331,7 +2358,7 @@ void SamplerEditor::layoutPanel()
         k->setVisible (lidOpen);
     for (juce::Component* c : { (juce::Component*) &modeBox, (juce::Component*) &chokeBox, (juce::Component*) &outBox,
                                 (juce::Component*) &modeLabel, (juce::Component*) &chokeLabel, (juce::Component*) &outLabel,
-                                (juce::Component*) &monoToggle })
+                                (juce::Component*) &monoToggle, (juce::Component*) &loopBarsBox, (juce::Component*) &loopBarsLabel })
         c->setVisible (lidOpen);
 
     if (! lidOpen)
@@ -2358,9 +2385,15 @@ void SamplerEditor::layoutPanel()
     const int kw = body.getWidth() / cols, kh = (body.getHeight() - rowGap) / rows;
     for (int i = 0; i < openKnobs.size(); ++i)
         openKnobs[i]->setBounds (body.getX() + (i % cols) * kw, body.getY() + (i / cols) * (kh + rowGap), kw, kh);
-    // MONO sits in the free last cell of the knob grid.
-    monoToggle.setBounds (juce::Rectangle<int> (body.getX() + (cols - 1) * kw, body.getY() + kh + rowGap, kw, kh)
-                              .withSizeKeepingCentre (juce::jmin (kw, 90), 26));
+    // LAP O and MONO share the free last cell of the knob grid.
+    {
+        auto cell = juce::Rectangle<int> (body.getX() + (cols - 1) * kw, body.getY() + kh + rowGap, kw, kh)
+                        .withSizeKeepingCentre (juce::jmin (kw - 4, 92), 18 + 26 + 10 + 26);
+        loopBarsLabel.setBounds (cell.removeFromTop (18));
+        loopBarsBox.setBounds (cell.removeFromTop (26));
+        cell.removeFromTop (10);
+        monoToggle.setBounds (cell.removeFromTop (26));
+    }
 }
 
 void SamplerEditor::resized()
@@ -2457,6 +2490,7 @@ void SamplerEditor::resized()
         keysButton.setBounds (px + 14, ky, 96, 26);
         loopButton.setBounds (px + 116, ky, 60, 26);
         layoutButton.setBounds (px + 182, ky, 96, 26);
+        repeatBox.setBounds (px + 284, ky, 68, 26);
         keysSound.setBounds (px + 14, ky + 34, 232, 28);
         shuffleKeysButton.setBounds (px + 252, ky + 34, 100, 28);
     }
@@ -2542,6 +2576,34 @@ void SamplerEditor::buildBindings()
     add (keylayout::bankDown, KeyAction::BankDown, 0);
     add (keylayout::bankUp, KeyAction::BankUp, 0);
     add (keylayout::toggleKey, KeyAction::Toggle, 0);
+    add (keylayout::barLoopKey, KeyAction::BarLoop, 0);
+    add (keylayout::barLoopShorter, KeyAction::BarLoopShorter, 0);
+    add (keylayout::barLoopLonger, KeyAction::BarLoopLonger, 0);
+    add (keylayout::repeatSlower, KeyAction::RepeatSlower, 0);
+    add (keylayout::repeatFaster, KeyAction::RepeatFaster, 0);
+}
+
+void SamplerEditor::setLoopBars (int pad, int loopBars)
+{
+    loopBars = juce::jlimit (0, numLoopLengths - 1, loopBars);
+    auto p = proc.kit.getPad (pad);
+    p.loopBars = loopBars;
+    proc.kit.setPad (pad, p);
+    if (loopBars > 0)
+        lastLoopBars = loopBars;
+    if (pad == selectedPad)
+        loopBarsBox.setSelectedId (loopBars + 1, juce::dontSendNotification);
+    pads[pad % padsPerBank]->repaint();
+    showToast ("PAD " + String::charToString ((juce::juce_wchar) ('A' + pad / padsPerBank)) + String (pad % padsPerBank + 1)
+               + juce::String::fromUTF8 ("  \xc2\xb7  L\xe1\xba\xb6P \xc3\x94 ")
+               + (loopBars > 0 ? loopBarsName (loopBars) : juce::String::fromUTF8 ("T\xe1\xba\xaeT")));
+}
+
+void SamplerEditor::setRepeatStep (int step)
+{
+    proc.setRepeatStep (step);
+    updateKeyButtons();
+    showToast (juce::String::fromUTF8 ("L\xe1\xba\xb6P ") + NoteRepeat::stepNames[proc.getRepeatStep()]);
 }
 
 int SamplerEditor::screenRowOfPad (int indexInBank) const
@@ -2561,6 +2623,7 @@ void SamplerEditor::updateKeyButtons()
 {
     keysButton.setToggleState (proc.computerKeys.load(), juce::dontSendNotification);
     loopButton.setToggleState (proc.getRepeat(), juce::dontSendNotification);
+    repeatBox.setSelectedId (proc.getRepeatStep() + 1, juce::dontSendNotification);
     layoutButton.setButtonText (proc.padLayout.load() == (int) keylayout::PadLayout::Computer ? juce::String::fromUTF8 ("M\xc3\x81Y T\xc3\x8dNH") : juce::String::fromUTF8 ("PAD TH\xe1\xba\xacT"));
     for (auto* b : pads)
         b->repaint();
@@ -2654,6 +2717,21 @@ void SamplerEditor::keyDown (KeyBinding& b)
             releaseAllKeys();
             updateKeyButtons();
             break;
+        case KeyAction::BarLoop:
+            setLoopBars (selectedPad, proc.kit.getPad (selectedPad).loopBars > 0 ? 0 : lastLoopBars);
+            break;
+        case KeyAction::BarLoopShorter:
+        case KeyAction::BarLoopLonger:
+        {
+            // From off, either key switches it on at the last length.
+            const int now = proc.kit.getPad (selectedPad).loopBars;
+            const int next = now == 0 ? lastLoopBars : now + (b.action == KeyAction::BarLoopLonger ? 1 : -1);
+            setLoopBars (selectedPad, juce::jlimit (1, numLoopLengths - 1, next));
+            break;
+        }
+        // Slower = longer step (lower index), faster = shorter.
+        case KeyAction::RepeatSlower: setRepeatStep (proc.getRepeatStep() - 1); break;
+        case KeyAction::RepeatFaster: setRepeatStep (proc.getRepeatStep() + 1); break;
     }
 }
 

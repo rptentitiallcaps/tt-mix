@@ -77,6 +77,7 @@ struct PadSettings
     bool mono = false;                  // a new hit on this pad cuts the previous one
     bool oneShot = true;                // plays to the end, ignores note-off
     int output = 0;                     // 0 = main, 1..15 = extra outputs
+    int loopBars = 0;                   // Lap o: 0 = off, else loopLengthBars index (loops while held)
 
     // Co gian (stretch)
     int stretch = 0;                    // StretchMode
@@ -94,6 +95,21 @@ struct PadSettings
     // Layers whose range holds the velocity take turns (round robin).
     std::array<VelocityRange, maxLayers> layerVel {};
 };
+
+// Lap o: the pad's region repeats every N bars of the song while the pad is held. Index stored
+// in kits: never renumber. 0 = off.
+inline constexpr std::array<double, 6> loopLengthBars { 0.0, 0.25, 0.5, 1.0, 2.0, 4.0 };
+constexpr int numLoopLengths = (int) loopLengthBars.size();
+
+// Frames (at sampleRate) of one loop: bars at the tempo, beatsPerBar quarter notes in a bar.
+inline double loopPeriodFrames (int loopBars, double tempo, double beatsPerBar, double sampleRate) noexcept
+{
+    if (loopBars <= 0 || loopBars >= numLoopLengths)
+        return 0.0;
+    const double bpm = tempo > 0.0 ? tempo : 120.0;
+    const double beats = beatsPerBar > 0.0 ? beatsPerBar : 4.0;
+    return loopLengthBars[(size_t) loopBars] * beats * 60.0 / bpm * sampleRate;
+}
 
 // Range of each mod target at amount 1.
 constexpr float modPitchRange = 24.0f;    // semitones

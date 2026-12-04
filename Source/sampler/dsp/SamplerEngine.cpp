@@ -11,6 +11,7 @@ namespace
     constexpr float silence = 1.0e-5f;
     constexpr int endFadeFrames = 48;     // short fade at the end point, in source frames
     constexpr int diskChunk = 8192;       // frames read per voice per pass
+    constexpr double loopFadeSeconds = 0.006; // Lap o: crossfade where the loop starts again
 
     inline float coefFor (double sampleRate, float ms) noexcept
     {
@@ -191,7 +192,7 @@ void SamplerEngine::noteOn (int slot, float velocity) noexcept
         const bool samePad = v.slot == slot;
         const bool choked = pad.choke > 0 && ! samePad && v.slot >= 0
                             && snapshot->pads[(size_t) v.slot].choke == pad.choke;
-        if ((samePad && pad.mono) || choked)
+        if ((samePad && (pad.mono || pad.loopBars > 0)) || choked) // a loop hit again starts over
             killVoice (v);
     }
 
@@ -290,14 +291,21 @@ void SamplerEngine::startVoice (int index, int slot, float velocity, int keyNote
 
     sample->voiceRefs.fetch_add (1);
 
-    // Streamed part: tell the disk thread where to start (a little before the start point
+    seekStream (v, index);
+}
+
+void SamplerEngine::seekStream (Voice& v, int index) noexcept
+{
+    // Streamed part: tell the disk thread where to start (a little before the read position
     // for the interpolator) and bump the generation so stale reads are discarded.
+    auto* sample = v.sample;
     auto& st = streams[(size_t) index];
-    v.streamFrom = std::max (sample->preloadLength, v.startFrame - 2);
+    const auto from = (int64_t) v.pos;
+    v.streamFrom = std::max (sample->preloadLength, from - 2);
     if (! sample->fullyLoaded() && sample->stream != nullptr && v.endFrame > sample->preloadLength)
     {
         const uint64_t gen = ((st.state.load() >> stateShift) + 1) & 0xffffff;
-        st.readPos.store (v.startFrame);
+        st.readPos.store (from);
         st.state.store ((gen << stateShift) | ((uint64_t) v.streamFrom & filledMask));
         st.sample.store (sample);
     }
@@ -319,7 +327,8 @@ void SamplerEngine::noteOff (int slot) noexcept
 {
     if (snapshot == nullptr || slot < 0 || slot >= numSlots)
         return;
-    if (snapshot->pads[(size_t) slot].oneShot)
+    const auto& pad = snapshot->pads[(size_t) slot];
+    if (pad.oneShot && pad.loopBars <= 0) // a looping pad always stops when let go
         return;
     for (auto& v : voices)
         if (v.slot == slot && v.keyNote < 0 && v.stage != Stage::Off && v.stage != Stage::Kill && ! v.released)
@@ -569,7 +578,7 @@ void SamplerEngine::renderChunk (float* const* outs, int numPairs, int numSample
         const auto& pad = snapshot->pads[(size_t) v.slot];
         const auto* s = v.sample;
         auto& st = streams[(size_t) vi];
-        const int64_t filled = (int64_t) (st.state.load() & filledMask);
+        int64_t filled = (int64_t) (st.state.load() & filledMask);
         const bool stereo = s->numChannels > 1;
 
         int o = pad.output;
@@ -632,6 +641,23 @@ void SamplerEngine::renderChunk (float* const* outs, int numPairs, int numSample
         const float k = 2.0f - 1.9f * clampf (pad.resonance + v.resonanceMod, 0.0f, 1.0f);
         const float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
 
+        // Lap o: the loop's length at this block's tempo (0 = plays once).
+        const double loopPeriod = v.slot < numPads ? loopPeriodFrames (pad.loopBars, tempo, beatsPerBar, sampleRate) : 0.0;
+        const bool looping = loopPeriod >= 1.0;
+        auto endFade = [&] (double p) {
+            const double remaining = ((double) v.endFrame - p) / std::max (1.0e-9, v.inc);
+            return remaining <= 0.0 ? 0.0f : (remaining < endFadeFrames ? (float) (remaining / endFadeFrames) : 1.0f);
+        };
+        auto readAt = [&] (double p, float& l, float& r) {
+            const auto ip = (int64_t) p;
+            const auto t = (float) (p - (double) ip);
+            l = hermite (frameAt (v, vi, ip - 1, 0, filled), frameAt (v, vi, ip, 0, filled),
+                         frameAt (v, vi, ip + 1, 0, filled), frameAt (v, vi, ip + 2, 0, filled), t);
+            r = stereo ? hermite (frameAt (v, vi, ip - 1, 1, filled), frameAt (v, vi, ip, 1, filled),
+                                  frameAt (v, vi, ip + 1, 1, filled), frameAt (v, vi, ip + 2, 1, filled), t)
+                       : l;
+        };
+
         float voicePeak = 0.0f;
         for (int i = 0; i < numSamples; ++i)
         {
@@ -661,7 +687,7 @@ void SamplerEngine::renderChunk (float* const* outs, int numPairs, int numSample
 
             const bool finished = v.env <= silence && (v.stage == Stage::Release || v.stage == Stage::Kill
                                                        || (v.stage == Stage::Sustain && sustain <= silence));
-            if (finished || v.pos >= (double) v.endFrame)
+            if (finished || (! looping && v.pos >= (double) v.endFrame))
             {
                 const int pendingSlot = v.pendingSlot, pendingKey = v.pendingKey;
                 const float pendingVelocity = v.pendingVelocity, from = v.pendingFrom, to = v.pendingTo;
@@ -671,16 +697,44 @@ void SamplerEngine::renderChunk (float* const* outs, int numPairs, int numSample
                 break;
             }
 
-            // Read with 4-point interpolation.
+            // Lap o: the loop starts again from the start point, the old read head fading out.
+            if (looping && v.loopClock >= loopPeriod)
+            {
+                v.loopClock -= loopPeriod;
+                v.xfPos = v.pos;
+                v.xfLength = v.xfLeft = std::max (1, (int) std::min (loopFadeSeconds * sampleRate, loopPeriod * 0.25));
+                v.pos = (double) v.startFrame;
+            }
+            v.loopClock += 1.0;
+
+            // Read with 4-point interpolation (past the end point a loop is silent until it starts again).
             const auto ip = (int64_t) v.pos;
-            const auto t = (float) (v.pos - (double) ip);
-            float l = hermite (frameAt (v, vi, ip - 1, 0, filled), frameAt (v, vi, ip, 0, filled),
-                               frameAt (v, vi, ip + 1, 0, filled), frameAt (v, vi, ip + 2, 0, filled), t);
-            float r = stereo ? hermite (frameAt (v, vi, ip - 1, 1, filled), frameAt (v, vi, ip, 1, filled),
-                                        frameAt (v, vi, ip + 1, 1, filled), frameAt (v, vi, ip + 2, 1, filled), t)
-                             : l;
-            if (ip >= s->preloadLength && ip + 2 >= filled && ip + 2 < s->length && ip >= v.streamFrom)
+            float l = 0.0f, r = 0.0f;
+            float fade = endFade (v.pos);
+            if (fade > 0.0f)
+                readAt (v.pos, l, r);
+            if (fade > 0.0f && ip >= s->preloadLength && ip + 2 >= filled && ip + 2 < s->length && ip >= v.streamFrom)
                 underrunCount.fetch_add (1, std::memory_order_relaxed);
+            if (v.xfLeft > 0)
+            {
+                // Equal-power crossfade: new head in, old head out.
+                const float x = 1.0f - (float) v.xfLeft / (float) v.xfLength;
+                const float gin = std::sin (x * 1.5707963f), gout = std::cos (x * 1.5707963f);
+                float ol = 0.0f, orr = 0.0f;
+                const float oldFade = endFade (v.xfPos);
+                if (oldFade > 0.0f)
+                    readAt (v.xfPos, ol, orr);
+                l = l * fade * gin + ol * oldFade * gout;
+                r = r * fade * gin + orr * oldFade * gout;
+                fade = 1.0f;
+                v.xfPos += v.inc;
+                if (--v.xfLeft == 0)
+                {
+                    // The streamed part now follows the new read head.
+                    seekStream (v, vi);
+                    filled = (int64_t) (st.state.load() & filledMask);
+                }
+            }
 
             if (filterOn)
             {
@@ -695,10 +749,6 @@ void SamplerEngine::renderChunk (float* const* outs, int numPairs, int numSample
                     *in[c] = v2;
                 }
             }
-
-            // Fade at the end point so a cut sample never clicks.
-            const double remaining = ((double) v.endFrame - v.pos) / std::max (1.0e-9, v.inc);
-            const float fade = remaining < endFadeFrames ? (float) (remaining / endFadeFrames) : 1.0f;
 
             v.gainL += gainCoef * (targetL - v.gainL);
             v.gainR += gainCoef * (targetR - v.gainR);
