@@ -44,6 +44,11 @@ public:
     void setHostTempo (double bpm) noexcept { hostTempo = bpm; }
     // Quarter notes in a bar (host time signature; 4 when unknown). Lap o counts bars with it.
     void setBeatsPerBar (double beats) noexcept { beatsPerBar = beats > 0.0 ? beats : 4.0; }
+    // Position of the DAW at the first sample of the block, in quarter notes, and the start of
+    // the current bar (ppq < 0: transport stopped, the engine's own clock runs on). A Lap o pad
+    // with a launch (next beat / bar) waits for the next line of this grid.
+    void setTransport (double ppq, double barStartPpq) noexcept;
+    double getGridBeat() const noexcept { return gridBeat; }
 
     // Modulation sources from MIDI and the host (0..1).
     void setModWheel (float v) noexcept { modWheel = v; }
@@ -136,6 +141,10 @@ private:
     float nextRandom() noexcept; // -1..1
     void modValues (Voice&, const PadSettings&, double tempo, float* targets) noexcept;
     void startNote (int slot, float velocity, int keyNote, float fromSemis, float toSemis) noexcept;
+    void noteOnNow (int slot, float velocity) noexcept;
+    double nextLine (int mode, double from) const noexcept;   // next beat (1) or bar (2) line at or after `from`
+    double currentTempo() const noexcept;
+    void cancelPending (int slot) noexcept;
     int monoKeyVoice() const noexcept;
     void glideTo (Voice&, float semis) const noexcept;
     void stopVoice (Voice&, int index) noexcept;
@@ -157,6 +166,19 @@ private:
     float bend = 0.0f, bendSmoothed = 0.0f;
     double hostTempo = 0.0;
     double beatsPerBar = 4.0;
+
+    // Lap o hits waiting for their beat / bar line.
+    struct Pending
+    {
+        int slot = -1;           // -1 = free
+        int mode = 0;            // 1 = beat, 2 = bar
+        float velocity = 0.0f;
+        double target = 0.0;     // in quarter notes on the grid
+    };
+    static constexpr int maxPending = 16;
+    std::array<Pending, maxPending> pending {};
+    int numPending = 0;
+    double gridBeat = 0.0, gridBarStart = 0.0;
     float modWheel = 0.0f, aftertouch = 0.0f;
     std::array<float, numMacros> macros {};
     std::array<uint8_t, numSlots> roundRobin {};

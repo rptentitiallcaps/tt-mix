@@ -1868,6 +1868,98 @@ void testSamplerBarLoop()
     }
 }
 
+void testLoopLaunch()
+{
+    // 1 s sample with a 10 ms burst at its start; LAP O 1/4 bar = one beat (24000 frames at 120).
+    std::vector<float> burst (48000, 0.0f);
+    std::fill (burst.begin(), burst.begin() + 480, 0.5f);
+    auto s = makeSample (burst, 48000.0);
+    auto rigFor = [&] (EngineRig& rig, int start, int loopBars) {
+        rig.kit.samples[0] = s.get();
+        rig.kit.pads[0].velToVol = 0.0f;
+        rig.kit.pads[0].loopBars = loopBars;
+        rig.kit.pads[0].loopStart = start;
+        rig.engine.setHostTempo (120.0);
+    };
+    auto at = [] (EngineRig& rig, int i) { return std::abs (rig.out[0][(size_t) i]); };
+    {
+        EngineRig rig;
+        rigFor (rig, 1, 1);
+        rig.run (12000);
+        rig.engine.noteOn (0, 1.0f);
+        rig.run (14000);
+        // Pressed at beat 0.5 on the engine's own clock: the beat is 12000 frames later.
+        check (at (rig, 100) < 1.0e-3f && at (rig, 11900) < 1.0e-3f && at (rig, 12100) > 0.3f, "Launch: starts on the beat to the sample", at (rig, 12100));
+        check (rig.engine.activeVoices() == 1, "Launch: one voice once started", rig.engine.activeVoices());
+    }
+    {
+        // Next bar: pressed at beat 0.5, 4/4 -> beat 4 = 96000 frames on the clock.
+        EngineRig rig;
+        rigFor (rig, 2, 3);
+        rig.run (12000);
+        rig.engine.noteOn (0, 1.0f);
+        rig.run (90000);
+        check (at (rig, 83900) < 1.0e-3f && at (rig, 84100) > 0.3f, "Launch: waits for the next bar", at (rig, 84100));
+    }
+    {
+        // The DAW's grid: at 4.2 quarter notes in 3/4 (bar from 3.0) the next bar is at 6.0.
+        EngineRig rig;
+        rigFor (rig, 2, 3);
+        rig.engine.setBeatsPerBar (3.0);
+        rig.engine.setTransport (4.2, 3.0);
+        rig.engine.noteOn (0, 1.0f);
+        rig.run (50000);
+        check (at (rig, 43000) < 1.0e-3f && at (rig, 43300) > 0.3f, "Launch: follows the DAW's bar line (3/4)", at (rig, 43300));
+    }
+    {
+        // On the line: starts at once.
+        EngineRig rig;
+        rigFor (rig, 1, 1);
+        rig.engine.setTransport (2.0, 0.0);
+        rig.engine.noteOn (0, 1.0f);
+        rig.run (600);
+        check (at (rig, 100) > 0.3f, "Launch: a hit exactly on the line starts at once", at (rig, 100));
+    }
+    {
+        // Let go before the line: nothing starts.
+        EngineRig rig;
+        rigFor (rig, 1, 1);
+        rig.run (12000);
+        rig.engine.noteOn (0, 1.0f);
+        rig.run (6000);
+        rig.engine.noteOff (0);
+        rig.run (30000);
+        float peak = 0.0f;
+        for (float v : rig.out[0])
+            peak = std::max (peak, std::abs (v));
+        check (peak < 1.0e-3f && rig.engine.activeVoices() == 0, "Launch: let go before the line cancels it", peak);
+    }
+    {
+        // The DAW jumps while a hit waits: it waits for a line from the new place.
+        EngineRig rig;
+        rigFor (rig, 1, 1);
+        rig.engine.setTransport (0.5, 0.0);
+        rig.engine.noteOn (0, 1.0f);
+        rig.engine.setTransport (10.2, 0.0);
+        rig.run (24000);
+        check (at (rig, 19000) < 1.0e-3f && at (rig, 19300) > 0.3f, "Launch: re-aims after the DAW jumps", at (rig, 19300));
+    }
+    {
+        // Off (at once) or no Lap o: plays now.
+        EngineRig a;
+        rigFor (a, 0, 1);
+        a.run (12000);
+        a.engine.noteOn (0, 1.0f);
+        a.run (600);
+        EngineRig b;
+        rigFor (b, 2, 0);
+        b.run (12000);
+        b.engine.noteOn (0, 1.0f);
+        b.run (600);
+        check (at (a, 100) > 0.3f && at (b, 100) > 0.3f, "Launch: at once, and ignored without Lap o", at (a, 100));
+    }
+}
+
 void testNoteRepeat()
 {
     // Free (no transport): 1/16 at 120 BPM = 6000 samples from the press.
@@ -2140,7 +2232,7 @@ void testSamplerKeyboard()
         check (kl::noteFor (0, kl::defaultOctave) == 60, "Keyboard: A is C4", kl::noteFor (0, kl::defaultOctave));
         const char others[] = { kl::octaveDown, kl::octaveUp, kl::softer, kl::harder, kl::recordKey, kl::loopKey,
                                 kl::keepKey, kl::bankDown, kl::bankUp, kl::toggleKey, kl::barLoopKey, kl::barLoopShorter,
-                                kl::barLoopLonger, kl::repeatSlower, kl::repeatFaster };
+                                kl::barLoopLonger, kl::repeatSlower, kl::repeatFaster, kl::loopStartKey };
         bool clash = false;
         for (const auto& k : kl::pianoKeys)
             for (char c : others)
@@ -2949,6 +3041,7 @@ int main (int argc, char** argv)
     testChopSlicing();
     testSamplerTempo();
     testSamplerBarLoop();
+    testLoopLaunch();
     testNoteRepeat();
     testSamplerPhase4();
     testLibraryQuery();
