@@ -136,7 +136,10 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
         stExportBtn.onClick = [this] { exportStandaloneMix(); };
 
         for (auto* c : std::initializer_list<juce::Component*> { &stLoadBtn, &stPlayBtn, &stLoopBtn, &stSeek, &stInfoLabel, &stExportBtn })
+        {
+            c->setWantsKeyboardFocus (false);
             addAndMakeVisible (c);
+        }
     }
 
     strip.onSelect = [this] (int m) { selectModule (m); };
@@ -534,6 +537,22 @@ void TTMixEditor::showPitchView (bool show)
 
 bool TTMixEditor::keyPressed (const juce::KeyPress& key)
 {
+    if (key.getKeyCode() == juce::KeyPress::spaceKey)
+    {
+        if (dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) != nullptr)
+            return false;
+        if (pitchViewOpen)
+        {
+            zaiDieuPanel.togglePlay();
+            return true;
+        }
+        if (isStandalone && processor.hasStandaloneAudio())
+        {
+            processor.setStandalonePlaying (! processor.isStandalonePlaying());
+            return true;
+        }
+        return false; // in DAW VST3, let the DAW handle Spacebar transport
+    }
     if (key == juce::KeyPress ('z', juce::ModifierKeys::ctrlModifier, 0))
     {
         processor.getUndoManager().undo();
@@ -653,7 +672,7 @@ void TTMixEditor::timerCallback()
         const bool playing = processor.isStandalonePlaying();
         stPlayBtn.setEnabled (has);
         stExportBtn.setEnabled (has);
-        stPlayBtn.setButtonText (playing ? utf8 ("\xe2\x96\xa0 D\xe1\xbb\xaaNG") : utf8 ("\xe2\x96\xb6 PH\xc3\x81T"));
+        stPlayBtn.setButtonText (playing ? utf8 ("\xe2\x8f\xb8 T\xe1\xba\xa0M D\xe1\xbb\xaaNG") : utf8 ("\xe2\x96\xb6 PH\xc3\x81T"));
         if (has)
         {
             const double prog = processor.getStandaloneProgress();

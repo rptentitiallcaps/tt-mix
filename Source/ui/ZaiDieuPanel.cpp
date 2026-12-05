@@ -81,6 +81,9 @@ ZaiDieuPanel::ZaiDieuPanel (TTMixProcessor& p) : processor (p)
     addAndMakeVisible (toMixBtn);
 
     setWantsKeyboardFocus (true);
+    for (auto* b : { &autoPitchBtn, &lockScaleBtn, &splitBtn, &joinBtn, &resetBtn, &zoomOutBtn, &zoomInBtn,
+                     &hostSyncBtn, &toMixBtn, &recBtn, &playBtn, &loadBtn, &exportBtn })
+        b->setWantsKeyboardFocus (false);
 
     recBtn.setButtonText (utf8 ("\xe2\x97\x8f THU"));
     recBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xfff87171));
@@ -166,6 +169,10 @@ void ZaiDieuPanel::togglePlay()
 {
     if (processor.isZaiPlaying())
     {
+        // Pause: remember current playhead position so next Space/Play resumes cleanly.
+        const double sr = std::max (1.0, editor.getSampleRate());
+        const double totalSec = (double) editor.getNumSamples() / sr;
+        scrubSec = std::clamp ((double) processor.getZaiPlayPos() / sr, 0.0, totalSec);
         processor.stopZaiPreview();
         playBtn.setButtonText (utf8 ("\xe2\x96\xb6 NGHE"));
         repaint();
@@ -177,9 +184,12 @@ void ZaiDieuPanel::togglePlay()
     editor.render (rendered);
     if (rendered.empty())
         return;
-    const int startSamp = (int) std::clamp (scrubSec * editor.getSampleRate(), 0.0, (double) rendered.size() - 1.0);
+    const double sr = std::max (1.0, editor.getSampleRate());
+    if (scrubSec * sr >= (double) rendered.size() - 64.0)
+        scrubSec = 0.0;
+    const int startSamp = (int) std::clamp (scrubSec * sr, 0.0, (double) rendered.size() - 1.0);
     processor.startZaiPreview (rendered, startSamp);
-    playBtn.setButtonText (utf8 ("\xe2\x96\xa0 D\xe1\xbb\xaaNG"));
+    playBtn.setButtonText (utf8 ("\xe2\x8f\xb8 T\xe1\xba\xa0M D\xe1\xbb\xaaNG"));
     repaint();
 }
 
@@ -329,7 +339,7 @@ void ZaiDieuPanel::timerCallback()
     }
 
     const bool playing = processor.isZaiPlaying();
-    playBtn.setButtonText (playing ? utf8 ("\xe2\x96\xa0 D\xe1\xbb\xaaNG") : utf8 ("\xe2\x96\xb6 NGHE"));
+    playBtn.setButtonText (playing ? utf8 ("\xe2\x8f\xb8 T\xe1\xba\xa0M D\xe1\xbb\xaaNG") : utf8 ("\xe2\x96\xb6 NGHE"));
     if (playing || processor.isZaiHostSync())
         repaint();
 }

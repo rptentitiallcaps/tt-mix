@@ -29,12 +29,12 @@ public:
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     bool keyPressed (const juce::KeyPress&) override;
+    void togglePlay();
 
 private:
     void loadAudioFile();
     void exportAudioFile();
     void toggleRecord();
-    void togglePlay();
     void toggleHostSync();
     void splitSelected (int sampleOverride = -1);
     void joinSelected();
