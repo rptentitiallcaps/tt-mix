@@ -63,6 +63,9 @@ private:
     ui::LevelMeter inMeter { "IN" }, outMeter { "OUT" };
     ui::LoudnessDisplay loudness;
     ui::Knob inGain, outGain;
+    juce::TextButton gainLink { "LINK" };
+    bool linkingGain = false;
+    double lastInGain = 0.0, lastOutGain = 0.0;
     ui::Switch phase, mono;
     ui::InputLight inputLight;
     ui::LevelMatchControl levelMatch;

@@ -1,68 +1,80 @@
 #include "DeviceStyle.h"
 
+#include <cmath>
+
 namespace ttmix::ui
 {
 using namespace juce;
 
-namespace
-{
-const Colour hud { 0xff3fe0ff };
-}
-
 FamilyStyle styleOf (Family f)
 {
+    // Steampunk gunmetal-patina family tints: subtle, cohesive inside the Grading Tools CNC frame.
     switch (f)
     {
-        case Family::Dynamics: return { Colour (0xff2b2f33), Colour (0xfff0e6d2) };
-        case Family::Tone: return { Colour (0xff7a1f24), Colour (0xfffbe9dc) };
-        case Family::Space: return { Colour (0xff1f5a5e), Colour (0xffe3f6f4) };
-        case Family::Pitch: return { Colour (0xff3a2f6b), Colour (0xffece8ff) };
-        case Family::Rhythm: return { Colour (0xffb8902a), Colour (0xff1b1606) };
+        case Family::Dynamics: return { Colour (0xff1b1e24), Colour (0xffedf2f7) };
+        case Family::Tone: return { Colour (0xff2b1b1a), Colour (0xfffbe9dc) };
+        case Family::Space: return { Colour (0xff162426), Colour (0xffe3f6f4) };
+        case Family::Pitch: return { Colour (0xff211b2e), Colour (0xffece8ff) };
+        case Family::Rhythm: return { Colour (0xff292316), Colour (0xfff6e7c1) };
         case Family::Master: break;
     }
-    return { Colour (0xff8d949b), Colour (0xff111417) };
+    return { Colour (0xff20252d), Colour (0xffedf2f7) };
 }
 
 void drawFaceplate (Graphics& g, Rectangle<float> area, const FamilyStyle& s)
 {
-    // Drop shadow, painted metal with a light top edge, and four screws.
-    g.setColour (Colours::black.withAlpha (0.5f));
-    g.fillRoundedRectangle (area.translated (0.0f, 4.0f), 10.0f);
-    ColourGradient metal (s.face.interpolatedWith (Colours::white, 0.08f), area.getX(), area.getY(),
-                          s.face.interpolatedWith (Colours::black, 0.25f), area.getX(), area.getBottom(), false);
-    metal.addColour (0.3, s.face);
+    // Drop shadow + machined Steampunk mechanical bay with warm brass trim and 4 brass bolts.
+    g.setColour (Colours::black.withAlpha (0.55f));
+    g.fillRoundedRectangle (area.translated (0.0f, 3.0f), 10.0f);
+
+    ColourGradient metal (s.face.interpolatedWith (Colour (0xffc4943e), 0.08f), area.getX(), area.getY(),
+                          s.face.interpolatedWith (Colours::black, 0.28f), area.getX(), area.getBottom(), false);
+    metal.addColour (0.35, s.face);
     g.setGradientFill (metal);
     g.fillRoundedRectangle (area, 10.0f);
-    g.setColour (Colours::white.withAlpha (0.25f));
-    g.drawHorizontalLine ((int) area.getY() + 1, area.getX() + 8.0f, area.getRight() - 8.0f);
-    g.setColour (Colours::black.withAlpha (0.6f));
-    g.drawRoundedRectangle (area, 10.0f, 1.0f);
 
-    for (auto p : { Point<float> (area.getX() + 10.0f, area.getY() + 10.0f), Point<float> (area.getRight() - 10.0f, area.getY() + 10.0f),
-                    Point<float> (area.getX() + 10.0f, area.getBottom() - 10.0f), Point<float> (area.getRight() - 10.0f, area.getBottom() - 10.0f) })
+    // Top warm specular edge.
+    g.setColour (Colour (0xffffe0a0).withAlpha (0.16f));
+    g.drawHorizontalLine ((int) area.getY() + 1, area.getX() + 8.0f, area.getRight() - 8.0f);
+
+    // Brass rim border.
+    g.setColour (colours::brass.withAlpha (0.34f));
+    g.drawRoundedRectangle (area.reduced (0.5f), 10.0f, 1.0f);
+
+    for (auto p : { Point<float> (area.getX() + 10.0f, area.getY() + 10.0f),
+                    Point<float> (area.getRight() - 10.0f, area.getY() + 10.0f),
+                    Point<float> (area.getX() + 10.0f, area.getBottom() - 10.0f),
+                    Point<float> (area.getRight() - 10.0f, area.getBottom() - 10.0f) })
     {
-        const auto screw = Rectangle<float> (9.0f, 9.0f).withCentre (p);
-        g.setGradientFill (ColourGradient (Colour (0xffdddddd), screw.getX(), screw.getY(), Colour (0xff555555), screw.getRight(),
-                                           screw.getBottom(), false));
-        g.fillEllipse (screw);
-        g.setColour (Colours::black.withAlpha (0.55f));
-        g.drawLine (screw.getX() + 2.0f, screw.getCentreY(), screw.getRight() - 2.0f, screw.getCentreY(), 1.0f);
+        const auto bolt = Rectangle<float> (7.5f, 7.5f).withCentre (p);
+        g.setGradientFill (ColourGradient (Colour (0xffe4be73), bolt.getX(), bolt.getY(),
+                                           Colour (0xff5c4218), bolt.getRight(), bolt.getBottom(), true));
+        g.fillEllipse (bolt);
+        g.setColour (Colours::black.withAlpha (0.65f));
+        g.drawLine (bolt.getX() + 1.8f, bolt.getCentreY(), bolt.getRight() - 1.8f, bolt.getCentreY(), 0.9f);
     }
 }
 
 void drawGlass (Graphics& g, Rectangle<float> r)
 {
+    // Grading Tools recessed obsidian glass screen.
     g.setColour (Colours::black);
-    g.fillRoundedRectangle (r.expanded (2.0f), 8.0f);
-    g.setGradientFill (ColourGradient (Colour (0xff04161b), r.getX(), r.getY(), Colour (0xff020a0d), r.getX(), r.getBottom(), false));
-    g.fillRoundedRectangle (r, 7.0f);
-    g.setColour (hud.withAlpha (0.12f));
-    g.drawRoundedRectangle (r.reduced (1.0f), 7.0f, 1.0f);
-    g.setColour (Colours::white.withAlpha (0.18f));
-    g.drawHorizontalLine ((int) r.getBottom() + 2, r.getX() + 6.0f, r.getRight() - 6.0f);
+    g.fillRoundedRectangle (r.expanded (2.0f), 9.0f);
+
+    ColourGradient glass (Colour (0xff0c0e12), r.getCentreX(), r.getCentreY(),
+                          Colour (0xff030406), r.getX(), r.getY(), true);
+    g.setGradientFill (glass);
+    g.fillRoundedRectangle (r, 8.0f);
+
+    g.setColour (Colours::white.withAlpha (0.14f));
+    g.drawRoundedRectangle (r.reduced (0.5f), 8.0f, 1.0f);
+
+    // Subtle bottom specular reflection line (exact Grading Tools screen detail).
+    g.setColour (Colours::white.withAlpha (0.14f));
+    g.drawHorizontalLine ((int) r.getBottom() - 3, r.getX() + 12.0f, r.getRight() - 12.0f);
 }
 
-// ---- Knob ---------------------------------------------------------------------------
+// ---- Steampunk Knurled Knob ---------------------------------------------------------
 
 void DeviceLookAndFeel::drawRotarySlider (Graphics& g, int x, int y, int width, int height, float pos, float start,
                                           float end, Slider& slider)
@@ -75,8 +87,8 @@ void DeviceLookAndFeel::drawRotarySlider (Graphics& g, int x, int y, int width, 
 
     Path track;
     track.addCentredArc (c.x, c.y, arcR, arcR, 0.0f, start, end, true);
-    g.setColour (Colours::black.withAlpha (0.45f));
-    g.strokePath (track, PathStrokeType (4.0f, PathStrokeType::curved, PathStrokeType::rounded));
+    g.setColour (Colours::black.withAlpha (0.55f));
+    g.strokePath (track, PathStrokeType (3.5f, PathStrokeType::curved, PathStrokeType::rounded));
 
     const auto range = slider.getRange();
     const bool bipolar = range.getStart() < 0.0 && range.getEnd() > 0.0;
@@ -85,23 +97,34 @@ void DeviceLookAndFeel::drawRotarySlider (Graphics& g, int x, int y, int width, 
     {
         Path value;
         value.addCentredArc (c.x, c.y, arcR, arcR, 0.0f, jmin (from, angle), jmax (from, angle), true);
-        g.setColour (hud.withAlpha (slider.isEnabled() ? 1.0f : 0.4f));
-        g.strokePath (value, PathStrokeType (4.0f, PathStrokeType::curved, PathStrokeType::rounded));
+        g.setColour (colours::accent.withAlpha (slider.isEnabled() ? 1.0f : 0.4f));
+        g.strokePath (value, PathStrokeType (3.5f, PathStrokeType::curved, PathStrokeType::rounded));
     }
 
-    const float capR = arcR - 6.0f;
-    const auto cap = Rectangle<float> (capR * 2.0f, capR * 2.0f).withCentre (c);
-    g.setColour (Colours::black.withAlpha (0.45f));
-    g.fillEllipse (cap.translated (0.0f, 2.0f));
-    g.setGradientFill (ColourGradient (Colour (0xff5b6168), cap.getX() + capR * 0.6f, cap.getY() + capR * 0.5f, Colour (0xff15181b),
-                                       cap.getRight(), cap.getBottom(), true));
-    g.fillEllipse (cap);
-    g.setColour (Colours::black.withAlpha (0.7f));
-    g.drawEllipse (cap, 1.0f);
+    // Knurled brass outer ring.
+    const float ringR = arcR - 5.0f;
+    const auto ring = Rectangle<float> (ringR * 2.0f, ringR * 2.0f).withCentre (c);
+    g.setColour (Colours::black.withAlpha (0.65f));
+    g.fillEllipse (ring.translated (0.0f, 2.0f));
+    g.setGradientFill (ColourGradient (Colour (0xff4b3d28), ring.getX(), ring.getY(),
+                                       Colour (0xff1a1610), ring.getRight(), ring.getBottom(), false));
+    g.fillEllipse (ring);
+    g.setColour (colours::brass.withAlpha (slider.isEnabled() ? 0.9f : 0.35f));
+    g.drawEllipse (ring, 1.6f);
 
-    g.setColour (Colours::white);
-    g.drawLine (c.x + capR * 0.3f * std::sin (angle), c.y - capR * 0.3f * std::cos (angle), c.x + capR * 0.85f * std::sin (angle),
-                c.y - capR * 0.85f * std::cos (angle), 2.6f);
+    // Dark machined inner cap.
+    const float capR = ringR - 3.5f;
+    const auto cap = Rectangle<float> (capR * 2.0f, capR * 2.0f).withCentre (c);
+    g.setGradientFill (ColourGradient (Colour (0xff444852), cap.getX() + capR * 0.45f, cap.getY() + capR * 0.35f,
+                                       Colour (0xff14161b), cap.getRight(), cap.getBottom(), true));
+    g.fillEllipse (cap);
+    g.setColour (colours::brass.withAlpha (0.45f));
+    g.drawEllipse (cap, 0.9f);
+
+    // Warm Nixie amber pointer.
+    g.setColour (colours::accent);
+    g.drawLine (c.x + capR * 0.25f * std::sin (angle), c.y - capR * 0.25f * std::cos (angle),
+                c.x + capR * 0.85f * std::sin (angle), c.y - capR * 0.85f * std::cos (angle), 2.4f);
 }
 
 DeviceLookAndFeel& deviceLookAndFeel()
