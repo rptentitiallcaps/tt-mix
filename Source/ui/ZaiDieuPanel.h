@@ -33,6 +33,7 @@ public:
 
 private:
     void loadAudioFile();
+    void unloadAudioFile();
     void exportAudioFile();
     void toggleRecord();
     void toggleHostSync();
@@ -84,7 +85,7 @@ private:
 
     // Top bar
     juce::Label keyTag;
-    juce::TextButton autoPitchBtn, lockScaleBtn, splitBtn, joinBtn, resetBtn, zoomOutBtn, zoomInBtn, hostSyncBtn, toMixBtn, recBtn, playBtn, loadBtn, exportBtn;
+    juce::TextButton autoPitchBtn, lockScaleBtn, splitBtn, joinBtn, resetBtn, zoomOutBtn, zoomInBtn, hostSyncBtn, toMixBtn, recBtn, playBtn, loadBtn, unloadBtn, exportBtn;
 
     // Bottom bar: 3 style presets + 4 simplified Vietnamese sliders
     juce::TextButton guNatBtn, guFirmBtn, guRobBtn;

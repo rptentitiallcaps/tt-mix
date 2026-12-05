@@ -123,6 +123,7 @@ public:
     // Standalone Studio Player & Offline Mix Bounce (only used in Standalone mode).
     bool loadStandaloneAudio (const juce::File& file, juce::String& outName);
     bool loadStandaloneFromMono (const std::vector<float>& mono, double sr, const juce::String& name);
+    void clearStandaloneAudio();
     bool hasStandaloneAudio() const noexcept { return standaloneLen.load() > 0; }
     void setStandalonePlaying (bool on) noexcept;
     bool isStandalonePlaying() const noexcept { return standalonePlaying.load(); }
@@ -141,6 +142,7 @@ public:
     void commitZaiBuffer (const std::vector<float>& mono);
     void startZaiPreview (const std::vector<float>& mono, int startSample = 0);
     void stopZaiPreview();
+    void clearZaiBuffers();
     bool isZaiPlaying() const noexcept { return zaiPlaying.load(); }
     int getZaiPlayPos() const noexcept { return zaiPlayPos.load(); }
     void setZaiHostSync (bool on) noexcept { zaiHostSync.store (on); }

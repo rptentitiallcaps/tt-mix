@@ -137,7 +137,7 @@ TTLookAndFeel::TTLookAndFeel()
     setColour (TextButton::buttonColourId, colours::panelLight);
     setColour (TextButton::buttonOnColourId, colours::accent);
     setColour (TextButton::textColourOffId, colours::text);
-    setColour (TextButton::textColourOnId, colours::background);
+    setColour (TextButton::textColourOnId, colours::accent);
     setColour (ComboBox::backgroundColourId, Colour (0xff0c0f14));
     setColour (ComboBox::outlineColourId, colours::outline);
     setColour (ComboBox::textColourId, colours::text);
@@ -251,6 +251,28 @@ void TTLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& butto
     using namespace juce;
     const auto area = button.getLocalBounds().toFloat().reduced (0.5f);
     const bool on = button.getToggleState();
+    const bool enabled = button.isEnabled();
+
+    if (button.isColourSpecified (TextButton::buttonColourId))
+    {
+        auto base = button.findColour (TextButton::buttonColourId);
+        if (! enabled)
+            base = base.withMultipliedSaturation (0.25f).withMultipliedBrightness (0.45f);
+        else if (down)
+            base = base.darker (0.18f);
+        else if (highlighted)
+            base = base.brighter (0.14f);
+
+        ColourGradient grad (base.brighter (0.12f), area.getX(), area.getY(),
+                             base.darker (0.16f), area.getX(), area.getBottom(), false);
+        g.setGradientFill (grad);
+        g.fillRoundedRectangle (area, 6.0f);
+        g.setColour (Colours::white.withAlpha (enabled ? 0.25f : 0.06f));
+        g.drawHorizontalLine ((int) area.getY() + 1, area.getX() + 5.0f, area.getRight() - 5.0f);
+        g.setColour (base.brighter (0.35f).withAlpha (enabled ? 0.9f : 0.25f));
+        g.drawRoundedRectangle (area, 6.0f, 1.1f);
+        return;
+    }
 
     // Grading Tools machined slab button.
     ColourGradient grad (on ? Colour (0xff3a2f1e) : (highlighted ? Colour (0xff2d333e) : Colour (0xff252a33)),

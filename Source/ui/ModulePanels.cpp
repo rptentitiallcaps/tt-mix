@@ -140,6 +140,7 @@ EqPanel::EqPanel (TTMixProcessor& p) : processor (p), curve (p)
     addAndMakeVisible (curve);
     autoBtn.setColour (juce::TextButton::buttonColourId, colours::accent);
     autoBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff0b0d11));
+    autoBtn.setWantsKeyboardFocus (false);
     autoBtn.onClick = [this] { processor.autoTuneModule (dsp::moduleIndexForKey ("eq")); };
     addAndMakeVisible (autoBtn);
 
@@ -230,6 +231,7 @@ GenericPanel::GenericPanel (TTMixProcessor& p, int index) : processor (p), modul
 
     autoBtn.setColour (juce::TextButton::buttonColourId, colours::accent);
     autoBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff0b0d11));
+    autoBtn.setWantsKeyboardFocus (false);
     autoBtn.onClick = [this] { processor.autoTuneModule (moduleIndex); };
     addAndMakeVisible (autoBtn);
 

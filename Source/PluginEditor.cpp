@@ -93,16 +93,27 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
 
     for (auto* c : std::initializer_list<juce::Component*> { &prevPreset, &nextPreset, &savePreset, &profileBtn,
                                                               &abA, &abB, &undoButton, &redoButton, &bypass })
+    {
+        c->setWantsKeyboardFocus (false);
         addAndMakeVisible (c);
+    }
     for (auto* c : std::initializer_list<juce::Component*> { &autoUnmaskBtn, &targetYtBtn, &targetSpBtn, &targetClubBtn })
+    {
+        c->setWantsKeyboardFocus (false);
         addChildComponent (c);
+    }
 
     isStandalone = (p.wrapperType == juce::AudioProcessor::wrapperType_Standalone);
     if (isStandalone)
     {
-        stLoadBtn.setButtonText (utf8 ("N\xe1\xba\xa0P FILE"));
+        stLoadBtn.setButtonText (utf8 ("N\xe1\xba\xa0P"));
         stLoadBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff38bdf8));
         stLoadBtn.onClick = [this] { loadStandaloneFile(); };
+
+        stUnloadBtn.setButtonText (utf8 ("\xc3\x97"));
+        stUnloadBtn.setTooltip (utf8 ("G\xe1\xbb\xa1 file \xc4\x91\xc3\xa3 n\xe1\xba\xa1p"));
+        stUnloadBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xfff87171));
+        stUnloadBtn.onClick = [this] { processor.clearStandaloneAudio(); };
 
         stPlayBtn.setButtonText (utf8 ("\xe2\x96\xb6 PH\xc3\x81T"));
         stPlayBtn.setColour (juce::TextButton::textColourOffId, ui::colours::good);
@@ -126,16 +137,16 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
                 processor.seekStandaloneNorm (stSeek.getValue());
         };
 
-        stInfoLabel.setFont (ui::hudFont (11.0f, true));
+        stInfoLabel.setFont (ui::hudFont (10.5f, true));
         stInfoLabel.setColour (juce::Label::textColourId, ui::colours::textDim);
-        stInfoLabel.setJustificationType (juce::Justification::centredLeft);
+        stInfoLabel.setJustificationType (juce::Justification::centredRight);
 
-        stExportBtn.setButtonText (utf8 ("XU\xe1\xba\xa4T MIX"));
+        stExportBtn.setButtonText (utf8 ("XU\xe1\xba\xa4T"));
         stExportBtn.setColour (juce::TextButton::buttonColourId, ui::colours::accent);
         stExportBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff0b0d11));
         stExportBtn.onClick = [this] { exportStandaloneMix(); };
 
-        for (auto* c : std::initializer_list<juce::Component*> { &stLoadBtn, &stPlayBtn, &stLoopBtn, &stSeek, &stInfoLabel, &stExportBtn })
+        for (auto* c : std::initializer_list<juce::Component*> { &stLoadBtn, &stUnloadBtn, &stPlayBtn, &stLoopBtn, &stSeek, &stInfoLabel, &stExportBtn })
         {
             c->setWantsKeyboardFocus (false);
             addAndMakeVisible (c);
@@ -278,8 +289,41 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
 
 TTMixEditor::~TTMixEditor()
 {
+    if (topKeyTarget != nullptr)
+        topKeyTarget->removeKeyListener (this);
+    removeKeyListener (this);
     stopTimer();
     setLookAndFeel (nullptr);
+}
+
+void TTMixEditor::parentHierarchyChanged()
+{
+    if (topKeyTarget != nullptr)
+        topKeyTarget->removeKeyListener (this);
+    topKeyTarget = getTopLevelComponent();
+    if (topKeyTarget != nullptr)
+        topKeyTarget->addKeyListener (this);
+}
+
+bool TTMixEditor::keyPressed (const juce::KeyPress& key, juce::Component* originatingComponent)
+{
+    if (key.getKeyCode() == juce::KeyPress::spaceKey)
+    {
+        if (dynamic_cast<juce::TextEditor*> (originatingComponent) != nullptr)
+            return false;
+        if (pitchViewOpen)
+        {
+            zaiDieuPanel.togglePlay();
+            return true;
+        }
+        if (isStandalone && processor.hasStandaloneAudio())
+        {
+            processor.setStandalonePlaying (! processor.isStandalonePlaying());
+            return true;
+        }
+        return false;
+    }
+    return false;
 }
 
 void TTMixEditor::selectModule (int moduleIndex)
@@ -670,6 +714,7 @@ void TTMixEditor::timerCallback()
     {
         const bool has = processor.hasStandaloneAudio();
         const bool playing = processor.isStandalonePlaying();
+        stUnloadBtn.setEnabled (has);
         stPlayBtn.setEnabled (has);
         stExportBtn.setEnabled (has);
         stPlayBtn.setButtonText (playing ? utf8 ("\xe2\x8f\xb8 T\xe1\xba\xa0M D\xe1\xbb\xaaNG") : utf8 ("\xe2\x96\xb6 PH\xc3\x81T"));
@@ -682,10 +727,11 @@ void TTMixEditor::timerCallback()
             const int curS = (int) (prog * dur);
             const int totS = (int) dur;
             auto fmt = [] (int s) { return juce::String (s / 60) + ":" + juce::String (s % 60).paddedLeft ('0', 2); };
-            stInfoLabel.setText (processor.getStandaloneName() + "  " + fmt (curS) + " / " + fmt (totS), juce::dontSendNotification);
+            stInfoLabel.setText (processor.getStandaloneName() + " " + fmt (curS) + "/" + fmt (totS), juce::dontSendNotification);
         }
         else
         {
+            stSeek.setValue (0.0, juce::dontSendNotification);
             stInfoLabel.setText (utf8 ("Ch\xc6\xb0" "a n\xe1\xba\xa1p file"), juce::dontSendNotification);
         }
     }
@@ -913,21 +959,6 @@ void TTMixEditor::resized()
     auto area = getLocalBounds().reduced (10);
 
     auto header = area.removeFromTop (headerHeight).reduced (8, 9);
-    if (isStandalone)
-    {
-        auto stBar = area.removeFromTop (32).reduced (8, 3);
-        stLoadBtn.setBounds (stBar.removeFromLeft (74).reduced (1));
-        stBar.removeFromLeft (4);
-        stPlayBtn.setBounds (stBar.removeFromLeft (68).reduced (1));
-        stBar.removeFromLeft (4);
-        stLoopBtn.setBounds (stBar.removeFromLeft (48).reduced (1));
-        stBar.removeFromLeft (8);
-        stExportBtn.setBounds (stBar.removeFromRight (84).reduced (1));
-        stBar.removeFromRight (8);
-        stInfoLabel.setBounds (stBar.removeFromRight (210));
-        stBar.removeFromRight (6);
-        stSeek.setBounds (stBar);
-    }
     title.setBounds (header.removeFromLeft (148));
     roleBox.setBounds (header.removeFromLeft (138));
     header.removeFromLeft (6);
@@ -962,8 +993,13 @@ void TTMixEditor::resized()
     abB.setBounds (header.removeFromRight (28));
     header.removeFromRight (2);
     abA.setBounds (header.removeFromRight (28));
+    if (isStandalone)
+    {
+        header.removeFromRight (6);
+        stExportBtn.setBounds (header.removeFromRight (60));
+    }
 
-    // Right I/O Sidebar
+    // Right I/O Sidebar (carved out BEFORE Standalone Audio Bar so nothing ever overlaps!)
     auto side = area.removeFromRight (sidebarWidth).reduced (12, 12);
     auto meterRow = side.removeFromTop (juce::jmax (112, side.getHeight() / 5));
     inMeter.setBounds (meterRow.removeFromLeft (meterRow.getWidth() / 2));
@@ -990,6 +1026,23 @@ void TTMixEditor::resized()
     phase.setBounds (pillRow.removeFromLeft (pillRow.getWidth() / 2).reduced (2, 0));
     mono.setBounds (pillRow.reduced (2, 0));
 
+    // Compact Standalone Audio Bar inside left/center workspace only (zero overlap with sidebar!)
+    if (isStandalone)
+    {
+        auto stBar = area.removeFromTop (28).reduced (6, 2);
+        stLoadBtn.setBounds (stBar.removeFromLeft (48).reduced (1));
+        stBar.removeFromLeft (2);
+        stUnloadBtn.setBounds (stBar.removeFromLeft (24).reduced (1));
+        stBar.removeFromLeft (4);
+        stPlayBtn.setBounds (stBar.removeFromLeft (72).reduced (1));
+        stBar.removeFromLeft (3);
+        stLoopBtn.setBounds (stBar.removeFromLeft (44).reduced (1));
+        stBar.removeFromLeft (6);
+        stInfoLabel.setBounds (stBar.removeFromRight (156));
+        stBar.removeFromRight (4);
+        stSeek.setBounds (stBar);
+    }
+
     // Chain Strip + Always-On Mini Spectrum + Dual Bay Workspace
     strip.setBounds (area.removeFromTop (stripHeight).reduced (4, 6));
 
@@ -1014,13 +1067,13 @@ void TTMixEditor::resized()
     emptyHint.setBounds (panelBounds());
     frequencyMap.setBounds (area.reduced (6));
     zaiDieuPanel.setBounds (area.reduced (6));
-    overview.setBounds (getLocalBounds().reduced (10).withTrimmedTop (headerHeight + (isStandalone ? 32 : 0)).withTrimmedRight (sidebarWidth).reduced (6));
+    overview.setBounds (getLocalBounds().reduced (10).withTrimmedTop (headerHeight + (isStandalone ? 28 : 0)).withTrimmedRight (sidebarWidth).reduced (6));
 }
 
 juce::Rectangle<int> TTMixEditor::panelBounds() const
 {
     auto area = getLocalBounds().reduced (10);
-    area.removeFromTop (headerHeight + (isStandalone ? 32 : 0));
+    area.removeFromTop (headerHeight + (isStandalone ? 28 : 0));
     area.removeFromRight (sidebarWidth);
     area.removeFromTop (stripHeight);
     auto work = area.reduced (6, 4);

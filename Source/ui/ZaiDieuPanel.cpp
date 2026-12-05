@@ -82,7 +82,7 @@ ZaiDieuPanel::ZaiDieuPanel (TTMixProcessor& p) : processor (p)
 
     setWantsKeyboardFocus (true);
     for (auto* b : { &autoPitchBtn, &lockScaleBtn, &splitBtn, &joinBtn, &resetBtn, &zoomOutBtn, &zoomInBtn,
-                     &hostSyncBtn, &toMixBtn, &recBtn, &playBtn, &loadBtn, &exportBtn })
+                     &hostSyncBtn, &toMixBtn, &recBtn, &playBtn, &loadBtn, &unloadBtn, &exportBtn })
         b->setWantsKeyboardFocus (false);
 
     recBtn.setButtonText (utf8 ("\xe2\x97\x8f THU"));
@@ -100,8 +100,14 @@ ZaiDieuPanel::ZaiDieuPanel (TTMixProcessor& p) : processor (p)
     loadBtn.onClick = [this] { loadAudioFile(); };
     addAndMakeVisible (loadBtn);
 
+    unloadBtn.setButtonText (utf8 ("G\xe1\xbb\xa0"));
+    unloadBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xfff87171));
+    unloadBtn.onClick = [this] { unloadAudioFile(); };
+    addAndMakeVisible (unloadBtn);
+
     exportBtn.setButtonText (utf8 ("XU\xe1\xba\xa4T"));
-    exportBtn.setColour (juce::TextButton::textColourOffId, colours::accent);
+    exportBtn.setColour (juce::TextButton::buttonColourId, colours::accent);
+    exportBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff0b0d11));
     exportBtn.onClick = [this] { exportAudioFile(); };
     addAndMakeVisible (exportBtn);
 
@@ -338,6 +344,11 @@ void ZaiDieuPanel::timerCallback()
         repaint();
     }
 
+    const bool hasAudio = editor.getNumSamples() > 0;
+    unloadBtn.setEnabled (hasAudio);
+    exportBtn.setEnabled (hasAudio);
+    toMixBtn.setEnabled (hasAudio);
+    playBtn.setEnabled (hasAudio);
     const bool playing = processor.isZaiPlaying();
     playBtn.setButtonText (playing ? utf8 ("\xe2\x8f\xb8 T\xe1\xba\xa0M D\xe1\xbb\xaaNG") : utf8 ("\xe2\x96\xb6 NGHE"));
     if (playing || processor.isZaiHostSync())
@@ -429,6 +440,23 @@ void ZaiDieuPanel::loadAudioFile()
             viewStartSec = editor.getBlobs().empty() ? 0.0 : std::max (0.0, (double) editor.getBlobs().front().startSample / editor.getSampleRate() - 0.5);
             repaint();
         });
+}
+
+void ZaiDieuPanel::unloadAudioFile()
+{
+    processor.clearZaiBuffers();
+    editor.clear();
+    undoStack.clear();
+    redoStack.clear();
+    selectedBlobIdx = -1;
+    draggingBlobIdx = -1;
+    viewStartSec = 0.0;
+    viewDurSec = 12.0;
+    scrubSec = 0.0;
+    hostSyncBtn.setToggleState (false, juce::dontSendNotification);
+    recBtn.setButtonText (utf8 ("\xe2\x97\x8f THU"));
+    playBtn.setButtonText (utf8 ("\xe2\x96\xb6 NGHE"));
+    repaint();
 }
 
 void ZaiDieuPanel::exportAudioFile()
@@ -727,15 +755,17 @@ void ZaiDieuPanel::resized()
 
     exportBtn.setBounds (top.removeFromRight (46).reduced (1));
     top.removeFromRight (2);
-    loadBtn.setBounds (top.removeFromRight (42).reduced (1));
+    unloadBtn.setBounds (top.removeFromRight (32).reduced (1));
+    top.removeFromRight (2);
+    loadBtn.setBounds (top.removeFromRight (40).reduced (1));
     top.removeFromRight (3);
-    toMixBtn.setBounds (top.removeFromRight (48).reduced (1));
+    toMixBtn.setBounds (top.removeFromRight (46).reduced (1));
     top.removeFromRight (3);
     playBtn.setBounds (top.removeFromRight (56).reduced (1));
     top.removeFromRight (2);
-    recBtn.setBounds (top.removeFromRight (52).reduced (1));
+    recBtn.setBounds (top.removeFromRight (50).reduced (1));
     top.removeFromRight (3);
-    hostSyncBtn.setBounds (top.removeFromRight (68).reduced (1));
+    hostSyncBtn.setBounds (top.removeFromRight (64).reduced (1));
 
     auto bot = getLocalBounds().reduced (10, 8).removeFromBottom (54);
     auto guArea = bot.removeFromLeft (210).reduced (2, 12);

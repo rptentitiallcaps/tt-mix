@@ -125,6 +125,14 @@ float VocalPitchEditor::estimateYinF0 (const float* x, int winSize, double sampl
     return (float) (sampleRate / std::max (1.0f, refinedTau));
 }
 
+void VocalPitchEditor::clear() noexcept
+{
+    source.clear();
+    frames.clear();
+    blobs.clear();
+    sr = 48000.0;
+}
+
 void VocalPitchEditor::analyze (const float* monoAudio, int numSamples, double sampleRate)
 {
     sr = sampleRate;

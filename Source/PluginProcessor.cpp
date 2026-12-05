@@ -976,6 +976,19 @@ void TTMixProcessor::stopZaiPreview()
     zaiPlaying.store (false);
 }
 
+void TTMixProcessor::clearZaiBuffers()
+{
+    zaiPlaying.store (false);
+    zaiCapturing.store (false);
+    zaiHostSync.store (false);
+    const juce::SpinLock::ScopedLockType lock (zaiLock);
+    zaiCaptureReady.store (false);
+    zaiCaptureLen.store (0);
+    zaiPlayLen.store (0);
+    zaiPlayPos.store (0);
+    zaiCaptureOriginSample.store (0);
+}
+
 // ---- Standalone Studio Player & Offline Mix Bounce --------------------------------------
 
 void TTMixProcessor::analyzeBufferForAuto (const juce::AudioBuffer<float>& buf, double sr)
@@ -1095,6 +1108,22 @@ bool TTMixProcessor::loadStandaloneFromMono (const std::vector<float>& mono, dou
         standalonePos.store (0);
     }
     return true;
+}
+
+void TTMixProcessor::clearStandaloneAudio()
+{
+    standalonePlaying.store (false);
+    {
+        const juce::SpinLock::ScopedLockType lock (standaloneLock);
+        standaloneLen.store (0);
+        standalonePos.store (0);
+        standaloneFileName.clear();
+        standaloneBuf.setSize (0, 0);
+    }
+    offlineLufs.store (-100.0f);
+    offlinePeakDb.store (-100.0f);
+    for (auto& b : offlineBands)
+        b.store (-100.0f);
 }
 
 void TTMixProcessor::setStandalonePlaying (bool on) noexcept
@@ -1397,7 +1426,79 @@ void TTMixProcessor::autoTuneModule (int moduleIndex)
     }
     else if (key == "imager")
     {
-        setP ("imager_width", isMaster ? 112.0f : 120.0f);
+        setP ("imager_width", isMaster ? 112.0f : (isVocal ? 105.0f : 122.0f));
+    }
+    else if (key == "breath")
+    {
+        setP ("breath_amount", isTrapOrRap ? 55.0f : (isBalladOrAcoustic ? 35.0f : 45.0f));
+    }
+    else if (key == "throw")
+    {
+        setP ("throw_wet", isTrapOrRap ? 22.0f : 18.0f);
+        setP ("throw_feedback", isBalladOrAcoustic ? 35.0f : 25.0f);
+        setP ("throw_duck", 75.0f);
+    }
+    else if (key == "doubler")
+    {
+        setP ("doubler_amount", isTrapOrRap ? 20.0f : (isVocal ? 30.0f : 25.0f));
+        setP ("doubler_width", 70.0f);
+    }
+    else if (key == "transient")
+    {
+        const bool isDrum = (role == (int) Role::Instrument && (inst == (int) dsp::rules::Instrument::Kick
+                                                                || inst == (int) dsp::rules::Instrument::Snare
+                                                                || inst == (int) dsp::rules::Instrument::HiHat));
+        setP ("trans_attack", isDrum ? 28.0f : (crestDb < 8.0f ? 18.0f : 6.0f));
+        setP ("trans_sustain", isDrum ? -10.0f : 0.0f);
+    }
+    else if (key == "parallel")
+    {
+        setP ("para_threshold", std::clamp (lufs - 10.0f, -40.0f, -14.0f));
+        setP ("para_amount", isTrapOrRap ? 28.0f : (isVocal ? 22.0f : 18.0f));
+    }
+    else if (key == "multiband")
+    {
+        setP ("mb_depth", isMaster ? 35.0f : 45.0f);
+        setP ("mb_low_thr", std::clamp (lufs + (mudExcess > 2.0f ? -4.0f : 0.0f), -32.0f, -8.0f));
+        setP ("mb_mid_thr", std::clamp (lufs + (harshExcess > 2.0f ? -3.0f : 1.0f), -32.0f, -8.0f));
+        setP ("mb_high_thr", std::clamp (lufs + (sibExcess > 2.0f ? -3.0f : 2.0f), -32.0f, -8.0f));
+    }
+    else if (key == "mseq")
+    {
+        setP ("mseq_side_hp", isMaster ? 120.0f : 160.0f);
+        setP ("mseq_side_high", isMaster ? 1.5f : 2.0f);
+        setP ("mseq_mid_low", mudExcess > 2.0f ? -1.2f : 0.0f);
+    }
+    else if (key == "denoise")
+    {
+        setP ("denoise_amount", lufs < -24.0f ? 55.0f : 35.0f);
+    }
+    else if (key == "harmony")
+    {
+        const auto sync = SharedSync::get().readSong();
+        if (sync.valid)
+        {
+            setP ("harm_key", (float) sync.keyTonic);
+            setP ("harm_scale", sync.isMinor ? 2.0f : 1.0f);
+        }
+        setP ("harm_wet", isBalladOrAcoustic ? 32.0f : 22.0f);
+    }
+    else if (key == "formant")
+    {
+        setP ("formant_shift", 0.0f);
+        setP ("formant_mix", 100.0f);
+    }
+    else if (key == "trackeq")
+    {
+        setP ("trackeq_gain", mudExcess > 2.0f ? -2.0f : 1.5f);
+    }
+    else if (key == "duck")
+    {
+        setP ("duck_depth", isTrapOrRap ? 40.0f : 28.0f);
+    }
+    else if (key == "dither")
+    {
+        setP ("dither_bits", 1.0f); // 24-bit mastering default
     }
 }
 

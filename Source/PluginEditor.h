@@ -12,7 +12,8 @@ namespace ttmix
 {
 class TTMixEditor : public juce::AudioProcessorEditor,
                     public juce::DragAndDropContainer,
-                    private juce::Timer
+                    private juce::Timer,
+                    private juce::KeyListener
 {
 public:
     explicit TTMixEditor (TTMixProcessor&);
@@ -20,7 +21,9 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void parentHierarchyChanged() override;
     bool keyPressed (const juce::KeyPress&) override;
+    bool keyPressed (const juce::KeyPress&, juce::Component* originatingComponent) override;
 
 private:
     void timerCallback() override;
@@ -57,9 +60,10 @@ private:
     std::unique_ptr<juce::FileChooser> profileChooser;
     uint32_t lastSharedSyncSeq = 0;
 
-    // Standalone-only Studio Bar (Import -> Play/Loop/Seek -> Export 24-bit WAV Mix)
+    // Standalone-only Studio Bar (Import -> Unload -> Play/Loop/Seek -> Export 24-bit WAV Mix)
     bool isStandalone = false;
-    juce::TextButton stLoadBtn, stPlayBtn, stLoopBtn, stExportBtn;
+    juce::Component::SafePointer<juce::Component> topKeyTarget;
+    juce::TextButton stLoadBtn, stUnloadBtn, stPlayBtn, stLoopBtn, stExportBtn;
     juce::Slider stSeek;
     juce::Label stInfoLabel;
     bool stSeeking = false;

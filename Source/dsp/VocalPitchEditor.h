@@ -52,6 +52,7 @@ public:
     enum class Scale : int { Chromatic = 0, Major, Minor, Pentatonic };
 
     void analyze (const float* monoAudio, int numSamples, double sampleRate);
+    void clear() noexcept;
 
     // Snap every blob's targetMidi to the nearest note in the chosen key/scale.
     void snapAllToScale (int keyTonic, Scale scale) noexcept;
