@@ -221,8 +221,30 @@ void SamplerEngine::noteOn (int slot, float velocity) noexcept
     if (snapshot == nullptr || slot < 0 || slot >= numSlots || snapshot->samples[(size_t) slot] == nullptr)
         return;
 
-    // Lap o with a launch: wait for the next beat or bar line.
+    // Lap o: on a ONE-SHOT pad, tapping toggles Latch (tap 1 = start/queue loop, tap 2 = stop/cancel).
     const auto& pad = snapshot->pads[(size_t) slot];
+    if (slot < numPads && pad.loopBars > 0 && pad.oneShot)
+    {
+        // If already queued for next beat/bar, 2nd tap cancels the queued launch.
+        for (const auto& p : pending)
+            if (p.slot == slot)
+            {
+                cancelPending (slot);
+                return;
+            }
+        // If already looping on this pad, 2nd tap stops it cleanly (3 ms fade).
+        bool stoppedExisting = false;
+        for (auto& v : voices)
+            if (v.slot == slot && v.keyNote < 0 && v.stage != Stage::Off && v.stage != Stage::Kill && ! v.released)
+            {
+                killVoice (v);
+                stoppedExisting = true;
+            }
+        if (stoppedExisting)
+            return;
+    }
+
+    // Lap o with a launch: wait for the next beat or bar line.
     if (slot < numPads && pad.loopBars > 0 && pad.loopStart > 0)
     {
         const int mode = std::clamp (pad.loopStart, 1, 2);
@@ -389,10 +411,12 @@ void SamplerEngine::noteOff (int slot) noexcept
 {
     if (snapshot == nullptr || slot < 0 || slot >= numSlots)
         return;
-    cancelPending (slot); // let go before its line: it never starts
     const auto& pad = snapshot->pads[(size_t) slot];
-    if (pad.oneShot && pad.loopBars <= 0) // a looping pad always stops when let go
+    // ONE-SHOT pads ignore note-off (both plain hits and Latch-mode bar loops).
+    // GATE pads (oneShot == false) stop or cancel queued launches on note-off.
+    if (pad.oneShot)
         return;
+    cancelPending (slot);
     for (auto& v : voices)
         if (v.slot == slot && v.keyNote < 0 && v.stage != Stage::Off && v.stage != Stage::Kill && ! v.released)
         {

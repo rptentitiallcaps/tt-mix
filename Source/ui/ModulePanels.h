@@ -52,6 +52,8 @@ private:
 
     EqCurve curve;
     std::array<BandColumn, dsp::EqModule::numBands> bands;
+    std::unique_ptr<ChoiceBox> hpfSlope;
+    std::unique_ptr<Knob> dyn1, dyn2;
 };
 
 // Built from the module's parameter list: knobs, switches and drop-downs, grouped in rows

@@ -107,7 +107,7 @@ std::vector<ChainWarning> checkChain (const std::vector<std::string>& keys)
     const int lim = indexOf (keys, "lim");
     if (lim >= 0)
         for (int i = lim + 1; i < n; ++i)
-            if (keys[(size_t) i] != "dither")
+            if (! isOneOf (keys[(size_t) i], { "dither", "delay", "throw", "reverb" }))
                 out.push_back ({ keys[(size_t) i], "\xc4\x90\xe1\xbb\xa9ng sau Limiter n\xc3\xaan c\xc3\xb3 th\xe1\xbb\x83 v\xc6\xb0\xe1\xbb\xa3t tr\xe1\xba\xa7n. Chuy\xe1\xbb\x83n l\xc3\xaan tr\xc6\xb0\xe1\xbb\x9b" "c Limiter." });
 
     const int dither = indexOf (keys, "dither");
@@ -134,6 +134,27 @@ std::vector<ChainWarning> checkChain (const std::vector<std::string>& keys)
             out.push_back ({ "tune", "N\xc3\xaan \xc4\x91\xe1\xbb\xa9ng tr\xc6\xb0\xe1\xbb\x9b" "c Harmony v\xc3\xa0 hi\xe1\xbb\x87u \xe1\xbb\xa9ng kh\xc3\xb4ng gian \xc4\x91\xe1\xbb\x83 b\xe1\xba\xaft cao \xc4\x91\xe1\xbb\x99 chu\xe1\xba\xa9n." });
     }
     return out;
+}
+
+std::string routingHint (int role, int instrument, const std::vector<std::string>& keys,
+                         bool projectHasVocal, bool projectHasBus)
+{
+    auto has = [&] (const char* k) { return indexOf (keys, k) >= 0; };
+
+    // 808 / Bass without Duck or Unmask -> remind Kick sidechain
+    if (role == 1 && (instrument == Bass808 || instrument == Bass) && ! has ("duck") && ! has ("unmask"))
+        return "G\xe1\xbb\xa3i \xc3\xbd Sidechain: th\xc3\xaam Duck (SC Kick) \xc4\x91\xe1\xbb\x83 808/Bass g\xe1\xbb\x8dn v\xe1\xbb\x9bi Kick";
+
+    // Beat / Pad / Bus when a Vocal exists in the project -> remind Unmask
+    if (projectHasVocal && ! has ("unmask")
+        && (role == 2 || (role == 1 && (instrument == Pad || instrument == Keys || instrument == SynthLead || instrument == General))))
+        return "G\xe1\xbb\xa3i \xc3\xbd Bus/SC: th\xc3\xaam Unmask \xc4\x91\xe1\xbb\x83 nh\xe1\xba\xa1" "c n\xe1\xbb\x81n t\xe1\xbb\xb1 nh\xc6\xb0\xe1\xbb\x9dng Vocal";
+
+    // Instrument / Vocal tracks when no Bus channel exists in project -> remind Bus grouping
+    if ((role == 0 || role == 1) && ! projectHasBus && keys.size() >= 3)
+        return "G\xe1\xbb\xa3i \xc3\xbd Bus: gom nh\xc3\xb3m qua k\xc3\xaanh Bus (Tr\xe1\xbb\x91ng/Beat) \xc4\x91\xe1\xbb\x83 keo d\xc3\xadnh h\xc6\xa1n";
+
+    return {};
 }
 
 const std::array<Zone, numZones>& zones()

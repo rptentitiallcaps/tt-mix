@@ -2298,7 +2298,37 @@ juce::Rectangle<int> SamplerEditor::panelArea() const
 void SamplerEditor::paint (juce::Graphics& g)
 {
     g.fillAll (colours::background);
-    drawHudBackground (g, getLocalBounds().toFloat());
+    const auto full = getLocalBounds().toFloat();
+    drawHudBackground (g, full);
+
+    // Outer Grading Tools CNC anodized bevel shell (.gt-shell) + inner obsidian plate (.gt-plate)
+    auto shell = full.reduced (2.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff323741), shell.getX(), shell.getY(),
+                                             juce::Colour (0xff0e1014), shell.getRight(), shell.getBottom(), false));
+    g.fillRoundedRectangle (shell, 14.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.20f));
+    g.drawRoundedRectangle (shell, 14.0f, 1.0f);
+
+    auto plate = shell.reduced (4.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff14171d), plate.getX(), plate.getY(),
+                                             juce::Colour (0xff0d0f14), plate.getX(), plate.getBottom(), false));
+    g.fillRoundedRectangle (plate, 10.0f);
+    g.setColour (juce::Colours::black.withAlpha (0.85f));
+    g.drawRoundedRectangle (plate, 10.0f, 1.0f);
+
+    for (auto pt : std::initializer_list<juce::Point<float>> {
+             { plate.getX() + 9.0f, plate.getY() + 9.0f },
+             { plate.getRight() - 9.0f, plate.getY() + 9.0f },
+             { plate.getX() + 9.0f, plate.getBottom() - 9.0f },
+             { plate.getRight() - 9.0f, plate.getBottom() - 9.0f } })
+    {
+        const auto rr = juce::Rectangle<float> (7.5f, 7.5f).withCentre (pt);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff464c59), rr.getX() + 2.0f, rr.getY() + 2.0f,
+                                                 juce::Colour (0xff101318), rr.getRight(), rr.getBottom(), true));
+        g.fillEllipse (rr);
+        g.setColour (juce::Colours::black);
+        g.drawEllipse (rr, 0.9f);
+    }
 
     // Grading Tools raised CNC title bar capsule.
     const auto bar = juce::Rectangle<float> (10.0f, 8.0f, (float) getWidth() - 20.0f, 44.0f);
@@ -2314,17 +2344,24 @@ void SamplerEditor::paint (juce::Graphics& g)
     g.setFont (hudFont (15.0f, true));
     g.drawText (juce::String::fromUTF8 ("B\xe1\xba\xbeP ANH TRUNG 2"), 42, 8, 240, 44, juce::Justification::centredLeft);
 
-    // Library panel.
+    // Library panel (.bay brass-trimmed frame).
     const auto lib = juce::Rectangle<float> (8.0f, 64.0f, 246.0f, (float) getHeight() - 74.0f);
-    drawHudPanel (g, lib, false, 8.0f);
+    drawHudPanel (g, lib, false, 9.0f);
+    g.setColour (colours::brass.withAlpha (0.35f));
+    g.drawRoundedRectangle (lib, 9.0f, 1.0f);
     g.setFont (hudFont (10.5f, true));
-    g.setColour (colours::textDim);
+    g.setColour (colours::accent);
     g.drawText (juce::String::fromUTF8 ("TH\xc6\xaf VI\xe1\xbb\x86N"), 20, 72, 200, 16, juce::Justification::centredLeft);
+    g.setColour (colours::textDim);
     g.drawText ("FOLDER PACK", 20, addFolderButton.getY(), 120, addFolderButton.getHeight(), juce::Justification::centredLeft);
 
-    g.setColour (colours::textDim.withAlpha (0.6f));
-    g.setFont (hudFont (10.0f));
-    g.drawText ("by ENTITI", getWidth() - 90, getHeight() - 18, 76, 14, juce::Justification::centredRight);
+    // Subtle ruby & amber jewel glow indicators on XÁO KIT / CHIA OUT slabs.
+    if (shuffleKitButton.isVisible())
+        drawJewelLed (g, juce::Rectangle<float> (8.0f, 8.0f).withCentre ({ (float) shuffleKitButton.getX() - 4.0f, (float) shuffleKitButton.getBounds().getCentreY() }), juce::Colour (0xffef4444));
+    if (splitOutButton.isVisible())
+        drawJewelLed (g, juce::Rectangle<float> (8.0f, 8.0f).withCentre ({ (float) splitOutButton.getRight() + 5.0f, (float) splitOutButton.getBounds().getCentreY() }), colours::accent);
+
+    // Minimalist header & clean footer (no cluttered text notes).
 
     // Pad device (tab PAD only).
     const auto panel = panelArea().toFloat();
@@ -2720,12 +2757,44 @@ bool SamplerEditor::typingInText() const
 
 bool SamplerEditor::keyPressed (const juce::KeyPress& key)
 {
-    if (key.isKeyCode (juce::KeyPress::escapeKey))
+    if (key.isKeyCode (juce::KeyPress::escapeKey) || (! typingInText() && key.isKeyCode (juce::KeyPress::spaceKey)))
     {
         proc.stopPreview();
+        proc.engine.allNotesOff();
+        showToast (juce::String::fromUTF8 ("D\xe1\xbb\xaaNG T\xe1\xba\xa4T C\xe1\xba\xa2 LOOP"));
         return true;
     }
-    if (typingInText() || key.getModifiers().isCommandDown() || key.getModifiers().isAltDown()
+    if (typingInText())
+        return false;
+
+    // Dedicated loop shortcuts (always active outside text inputs, zero clash with piano keys):
+    // Ctrl+L = toggle LAP O, [ / ] = shorter / longer loop bars, Shift+L = cycle launch mode.
+    if (key == juce::KeyPress ('l', juce::ModifierKeys::ctrlModifier, 0))
+    {
+        const int cur = proc.kit.getPad (selectedPad).loopBars;
+        setLoopBars (selectedPad, cur > 0 ? 0 : lastLoopBars);
+        if (cur > 0)
+            proc.triggerPad (selectedPad, true); // stop latched loop if turning off
+        return true;
+    }
+    if (key == juce::KeyPress ('l', juce::ModifierKeys::shiftModifier, 0))
+    {
+        setLoopStart (selectedPad, (proc.kit.getPad (selectedPad).loopStart + 1) % numLoopStarts);
+        return true;
+    }
+    if (! key.getModifiers().isCommandDown() && ! key.getModifiers().isCtrlDown() && ! key.getModifiers().isAltDown())
+    {
+        const auto ch = key.getTextCharacter();
+        if (ch == '[' || ch == ']')
+        {
+            const int now = proc.kit.getPad (selectedPad).loopBars;
+            const int next = now == 0 ? lastLoopBars : now + (ch == ']' ? 1 : -1);
+            setLoopBars (selectedPad, juce::jlimit (1, numLoopLengths - 1, next));
+            return true;
+        }
+    }
+
+    if (key.getModifiers().isCommandDown() || key.getModifiers().isAltDown()
         || key.getModifiers().isCtrlDown())
         return false;
     // Our keys are handled on up / down (keyStateChanged); here they are only swallowed so the

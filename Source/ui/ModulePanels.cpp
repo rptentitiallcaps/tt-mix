@@ -159,6 +159,13 @@ EqPanel::EqPanel (TTMixProcessor& p) : curve (p)
         addAndMakeVisible (*col.q);
     }
 
+    hpfSlope = std::make_unique<ChoiceBox> (state, "eq_hpf_slope", "HPF Slope");
+    dyn1 = std::make_unique<Knob> (state, "eq_dyn1", "Dyn 250Hz");
+    dyn2 = std::make_unique<Knob> (state, "eq_dyn2", "Dyn 3kHz");
+    addAndMakeVisible (*hpfSlope);
+    addAndMakeVisible (*dyn1);
+    addAndMakeVisible (*dyn2);
+
     setLookAndFeel (&deviceLookAndFeel());
     applyInk (*this, styleOf (Family::Master).ink);
 }
@@ -181,8 +188,16 @@ void EqPanel::paint (juce::Graphics& g)
 void EqPanel::resized()
 {
     auto area = getLocalBounds().reduced (18, 12);
-    area.removeFromTop (28);
-    curve.setBounds (area.removeFromTop ((int) (area.getHeight() * 0.40f)).reduced (4));
+    auto topBar = area.removeFromTop (38);
+    topBar.removeFromLeft (64); // "EQ" title
+    if (hpfSlope != nullptr)
+        hpfSlope->setBounds (topBar.removeFromLeft (112).reduced (2));
+    if (dyn1 != nullptr)
+        dyn1->setBounds (topBar.removeFromRight (74).reduced (1));
+    if (dyn2 != nullptr)
+        dyn2->setBounds (topBar.removeFromRight (74).reduced (1));
+
+    curve.setBounds (area.removeFromTop ((int) (area.getHeight() * 0.36f)).reduced (4));
     area.removeFromTop (6);
 
     const int colW = area.getWidth() / dsp::EqModule::numBands;

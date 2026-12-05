@@ -32,6 +32,9 @@ void PitchDetector::reset() noexcept
     lp1 = lp2 = 0.0f;
     voiced = false;
     hz = period = confidence = 0.0f;
+    medPeriods.fill (0.0f);
+    medVoiced.fill (false);
+    medPos = 0;
 }
 
 bool PitchDetector::push (float x) noexcept
@@ -68,8 +71,11 @@ void PitchDetector::analyse() noexcept
     }
 
     const double rms = std::sqrt (energy / window);
-    if (rms < 0.001) // about -60 dBFS: treat as silence
+    if (rms < 0.004) // about -48 dBFS: ignore room noise and reverb tails
     {
+        medVoiced[(size_t) medPos] = false;
+        medPeriods[(size_t) medPos] = 0.0f;
+        medPos = (medPos + 1) % 3;
         voiced = false;
         confidence = 1.0f;
         return;
@@ -92,7 +98,7 @@ void PitchDetector::analyse() noexcept
         diff[(size_t) tau] = running > 0.0 ? (float) (d * tau / running) : 1.0f;
     }
 
-    const float threshold = voiced ? 0.2f : 0.15f;
+    const float threshold = voiced ? 0.16f : 0.12f;
     int best = -1;
     for (int tau = tauMin; tau < tauMax; ++tau)
     {
@@ -107,6 +113,9 @@ void PitchDetector::analyse() noexcept
 
     if (best < 0)
     {
+        medVoiced[(size_t) medPos] = false;
+        medPeriods[(size_t) medPos] = 0.0f;
+        medPos = (medPos + 1) % 3;
         voiced = false;
         confidence = 1.0f;
         return;
@@ -122,9 +131,32 @@ void PitchDetector::analyse() noexcept
             refined += clampf (0.5f * (s0 - s2) / den, -0.5f, 0.5f);
     }
 
+    const float rawPeriod = refined * 2.0f;
+    medVoiced[(size_t) medPos] = true;
+    medPeriods[(size_t) medPos] = rawPeriod;
+    medPos = (medPos + 1) % 3;
+
+    // 3-hop median filter rejects isolated single-hop YIN octave jumps.
+    float vals[3];
+    int vCount = 0;
+    for (int i = 0; i < 3; ++i)
+        if (medVoiced[(size_t) i] && medPeriods[(size_t) i] > 4.0f)
+            vals[vCount++] = medPeriods[(size_t) i];
+
+    if (vCount == 3)
+    {
+        if (vals[0] > vals[1]) std::swap (vals[0], vals[1]);
+        if (vals[1] > vals[2]) std::swap (vals[1], vals[2]);
+        if (vals[0] > vals[1]) std::swap (vals[0], vals[1]);
+        period = vals[1];
+    }
+    else
+    {
+        period = rawPeriod;
+    }
+
     voiced = true;
     confidence = diff[(size_t) best];
-    period = refined * 2.0f;
     hz = (float) (sampleRate / period);
 }
 
@@ -148,6 +180,8 @@ void PsolaEngine::prepare (double sr, int sourceChannels, int numVoices)
     for (int c = 0; c < 2; ++c)
         src[(size_t) c].assign ((size_t) (c < channels ? size : 1), 0.0f);
     monoRing.assign ((size_t) size, 0.0f);
+    lpRing.assign ((size_t) size, 0.0f);
+    markLpCoef = 1.0f - std::exp (-kTwoPi * 750.0f / (float) sr);
 
     window.resize (1025);
     for (size_t i = 0; i < window.size(); ++i)
@@ -174,6 +208,8 @@ void PsolaEngine::reset() noexcept
     for (auto& s : src)
         std::fill (s.begin(), s.end(), 0.0f);
     std::fill (monoRing.begin(), monoRing.end(), 0.0f);
+    std::fill (lpRing.begin(), lpRing.end(), 0.0f);
+    markLp1 = markLp2 = 0.0f;
     periodHist.fill (0.0f);
     voicedHist.fill (false);
     markCount = 0;
@@ -226,6 +262,9 @@ bool PsolaEngine::push (const float* frame) noexcept
     }
     mono /= (float) channels;
     monoRing[idx] = mono;
+    markLp1 += markLpCoef * (mono - markLp1);
+    markLp2 += markLpCoef * (markLp1 - markLp2);
+    lpRing[idx] = markLp2;
 
     const bool estimate = det.push (mono);
     if (estimate)
@@ -302,7 +341,7 @@ void PsolaEngine::placeMarks() noexcept
             float best = -1.0e9f;
             for (long long p = from; p <= pendingMark + search; ++p)
             {
-                const float s = monoRing[(size_t) (p & mask)];
+                const float s = lpRing[(size_t) (p & mask)];
                 if (s > best)
                 {
                     best = s;

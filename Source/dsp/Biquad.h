@@ -202,6 +202,8 @@ struct BiquadState
         const double y = c.b0 * x + z1;
         z1 = c.b1 * x - c.a1 * y + z2;
         z2 = c.b2 * x - c.a2 * y;
+        if (std::abs (z1) < 1.0e-18) z1 = 0.0;
+        if (std::abs (z2) < 1.0e-18) z2 = 0.0;
         return (float) y;
     }
 

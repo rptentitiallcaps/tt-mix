@@ -28,6 +28,7 @@ public:
         correction = 0.0f;
         average = -1.0f;
         previous = -1.0f;
+        lockedTarget = -1;
         mixS.snap (-1.0f);
     }
     int getLatencySamples() const noexcept override { return engine.getLatencySamples(); }
@@ -68,7 +69,12 @@ private:
         {
             average = -1.0f;
             previous = -1.0f;
-            return; // hold the last correction through consonants
+            lockedTarget = -1;
+            // Relax correction smoothly toward 0 during unvoiced/silence to prevent pitch pops on next note.
+            correction *= 0.85f;
+            if (std::abs (correction) < 0.005f)
+                correction = 0.0f;
+            return;
         }
 
         const float pitch = hzToMidi (det.getHz());
@@ -86,7 +92,8 @@ private:
         const float reference = m == 2 ? average : pitch;
 
         int target = nearestScaleNote (reference, k, maskBits);
-        if (isOn (v[midi]) && ctx.heldNotes != nullptr)
+        const bool midiMode = isOn (v[midi]) && ctx.heldNotes != nullptr;
+        if (midiMode)
         {
             float best = 1.0e9f;
             for (int note = 0; note < 128; ++note)
@@ -95,9 +102,31 @@ private:
                     best = std::abs ((float) note - reference);
                     target = note;
                 }
+            lockedTarget = target;
+        }
+        else
+        {
+            // Antares-style Note Hysteresis: prevent rapid note-boundary flutter/warble.
+            const float hyst = m == 1 ? 0.10f : 0.18f;
+            if (lockedTarget >= 0 && ((maskBits >> (((lockedTarget - k) % 12 + 12) % 12)) & 1) != 0)
+            {
+                const float distLocked = std::abs ((float) lockedTarget - reference);
+                const float distNew = std::abs ((float) target - reference);
+                if (distLocked <= distNew + hyst)
+                    target = lockedTarget;
+            }
+            lockedTarget = target;
         }
 
         float wanted = (float) target - reference;
+
+        // Antares-style Flex-Tune in Natural mode: preserve gentle natural vibrato near note center.
+        if (m == 0 && ! midiMode)
+        {
+            const float absW = std::abs (wanted);
+            if (absW < 0.18f)
+                wanted *= (absW / 0.18f) * (absW / 0.18f);
+        }
 
         // Humanize: let fast pitch movement (slides, scoops) through untouched.
         if (previous >= 0.0f)
@@ -110,7 +139,8 @@ private:
         const float ms = m == 1 ? 0.0f : v[speed];
         const float coef = ms <= 0.5f ? 1.0f : 1.0f - std::exp (-hopSeconds * 1000.0f / ms);
         correction += coef * (wanted - correction);
-        correction = clampf (correction, -6.0f, 6.0f);
+        const float maxCorr = (m == 0 && ! midiMode) ? 2.0f : 6.0f;
+        correction = clampf (correction, -maxCorr, maxCorr);
     }
 
     double sampleRate = 44100.0;
@@ -118,6 +148,7 @@ private:
     PsolaEngine engine;
     Smooth mixS;
     float correction = 0.0f, average = -1.0f, previous = -1.0f;
+    int lockedTarget = -1;
 };
 
 // ---- Formant shift (pitch + formant, like a voice changer) --------------------------

@@ -42,6 +42,9 @@ private:
 
     bool voiced = false;
     float hz = 0.0f, period = 0.0f, confidence = 0.0f;
+    std::array<float, 3> medPeriods {};
+    std::array<bool, 3> medVoiced {};
+    int medPos = 0;
 };
 
 // Pitch-synchronous overlap-add (TD-PSOLA) pitch and formant shifter with several voices
@@ -107,6 +110,8 @@ private:
 
     std::array<std::vector<float>, 2> src;
     std::vector<float> monoRing;
+    std::vector<float> lpRing; // < 750 Hz filtered mono purely for jitter-free glottal peak marks
+    float markLp1 = 0.0f, markLp2 = 0.0f, markLpCoef = 0.1f;
     std::vector<float> window; // Hann table
     PitchDetector det;
     int hopIndex = 0;

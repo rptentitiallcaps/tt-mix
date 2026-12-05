@@ -5,6 +5,7 @@
 #include "ui/ModulePanels.h"
 #include "ui/ExtraPanels.h"
 #include "ui/GuidePanels.h"
+#include "ui/ZaiDieuPanel.h"
 #include "ui/Widgets.h"
 
 namespace ttmix
@@ -19,6 +20,7 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
 
 private:
     void timerCallback() override;
@@ -33,6 +35,7 @@ private:
     void updateABButtons();
     void showOverview (bool show);
     void showFrequencyMap (bool show);
+    void showPitchView (bool show);
 
     TTMixProcessor& processor;
     ui::TTLookAndFeel lookAndFeel;
@@ -55,9 +58,17 @@ private:
     ui::MixOverview overview;
     juce::TextButton overviewButton { "OVERVIEW" };
     ui::FrequencyMap frequencyMap;
+    ui::ZaiDieuPanel zaiDieuPanel;
     juce::TextButton frequencyButton;
+    juce::TextButton pitchButton;
+    bool pitchViewOpen = false;
     int selectedModule = -1;
     int shownChainVersion = -1;
+
+    // Pinned Bay 2: TUBE & AIR hardware quick bay (linked to APVTS by fixed IDs)
+    ui::Knob tubeDrive, tubeAir, tubeDeess;
+    juce::Rectangle<int> miniSpecBounds, tubeBayBounds, ioBayBounds, matchSlabBounds;
+    float lastOutPeakVis = 0.0f;
 
     // Side bar
     ui::LevelMeter inMeter { "IN" }, outMeter { "OUT" };

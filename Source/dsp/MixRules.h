@@ -28,6 +28,11 @@ struct ChainWarning
 // Only clear mistakes are reported, not every difference from the standard order.
 std::vector<ChainWarning> checkChain (const std::vector<std::string>& keys);
 
+// Concise Bus / Sidechain reminder when the user's current role/chain would benefit from routing.
+// Returns an empty string when nothing is missing (keeps the UI minimalist).
+std::string routingHint (int role, int instrument, const std::vector<std::string>& keys,
+                         bool projectHasVocal, bool projectHasBus);
+
 // ---- Instrument type (role Instrument) ----------------------------------------------
 
 // Refines the Instrument role. Index 0 = generic. The list order is saved in projects:

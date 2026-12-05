@@ -145,7 +145,9 @@ target_sources(TTMix PRIVATE
     Source/ui/GuidePanels.cpp
     Source/ui/Device.h
     Source/ui/Device.cpp
-    Source/ui/GuidePanels.h)
+    Source/ui/GuidePanels.h
+    Source/ui/ZaiDieuPanel.h
+    Source/ui/ZaiDieuPanel.cpp)
 
 target_include_directories(TTMix PRIVATE Source)
 

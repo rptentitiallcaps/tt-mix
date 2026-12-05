@@ -156,19 +156,58 @@ void VocalPitchEditor::analyze (const float* monoAudio, int numSamples, double s
         f.rmsDb = 20.0f * std::log10 (std::max (rms, 1.0e-6f));
         f.zcr = (float) zc / (float) windowSize;
 
-        if (f.rmsDb > -48.0f)
+        if (f.rmsDb > -42.0f)
         {
             f.f0Hz = estimateYinF0 (source.data() + pos, windowSize, sr, f.voicingProb);
-            f.sibilant = (f.zcr > 0.22f && f.voicingProb < 0.50f);
-            f.voiced = (f.f0Hz > 0.0f && ! f.sibilant && f.voicingProb >= 0.65f);
+            f.sibilant = (f.zcr > 0.20f && f.voicingProb < 0.55f);
+            f.voiced = (f.f0Hz >= 75.0f && f.f0Hz <= 950.0f && ! f.sibilant && f.voicingProb >= 0.72f);
             if (f.voiced)
                 f.midiNote = hzToMidi (f.f0Hz);
         }
         frames.push_back (f);
     }
 
+    // Step 1b: 5-frame median filter on voiced MIDI contour to eliminate YIN octave jumps.
+    {
+        std::vector<float> smoothed (frames.size(), 0.0f);
+        std::vector<bool> keepVoiced (frames.size(), false);
+        for (size_t k = 0; k < frames.size(); ++k)
+        {
+            if (! frames[k].voiced)
+                continue;
+            float win[5];
+            int cnt = 0;
+            for (int d = -2; d <= 2; ++d)
+            {
+                const int idx = (int) k + d;
+                if (idx >= 0 && idx < (int) frames.size() && frames[(size_t) idx].voiced)
+                    win[cnt++] = frames[(size_t) idx].midiNote;
+            }
+            if (cnt >= 3)
+            {
+                std::sort (win, win + cnt);
+                smoothed[k] = win[cnt / 2];
+                keepVoiced[k] = true;
+            }
+        }
+        for (size_t k = 0; k < frames.size(); ++k)
+        {
+            frames[k].voiced = keepVoiced[k];
+            if (keepVoiced[k])
+            {
+                frames[k].midiNote = smoothed[k];
+                frames[k].f0Hz = midiToHz (smoothed[k]);
+            }
+            else
+            {
+                frames[k].midiNote = 0.0f;
+                frames[k].f0Hz = 0.0f;
+            }
+        }
+    }
+
     // Step 2: Segment contiguous voiced frames into NoteBlobs.
-    const int minBlobFrames = std::max (3, (int) std::lround (0.035 * sr / hopSize)); // >= 35 ms
+    const int minBlobFrames = std::max (4, (int) std::lround (0.055 * sr / hopSize)); // >= 55 ms
     int nextId = 1;
     int i = 0;
     while (i < (int) frames.size())
@@ -184,7 +223,7 @@ void VocalPitchEditor::analyze (const float* monoAudio, int numSamples, double s
         while (i < (int) frames.size() && frames[(size_t) i].voiced)
         {
             const float cur = frames[(size_t) i].midiNote;
-            if (std::abs (cur - refMidi) > 0.70f)
+            if (std::abs (cur - refMidi) > 0.85f)
                 break;
             refMidi = 0.85f * refMidi + 0.15f * cur;
             ++i;
@@ -210,6 +249,17 @@ void VocalPitchEditor::analyze (const float* monoAudio, int numSamples, double s
             blobs.push_back (b);
         }
     }
+
+    // Prevent adjacent blobs from overlapping and overwriting each other's fade tails.
+    for (size_t k = 1; k < blobs.size(); ++k)
+    {
+        if (blobs[k - 1].endSample > blobs[k].startSample)
+        {
+            const int mid = (blobs[k - 1].endSample + blobs[k].startSample) / 2;
+            blobs[k - 1].endSample = mid;
+            blobs[k].startSample = mid;
+        }
+    }
 }
 
 void VocalPitchEditor::snapAllToScale (int keyTonic, Scale scale) noexcept
@@ -222,28 +272,76 @@ std::vector<int> VocalPitchEditor::findPitchMarks (const float* x, int start, in
                                                    const std::vector<PitchFrame>& fr, int hop, double sampleRate)
 {
     std::vector<int> marks;
-    int pos = start;
+    const int len = end - start;
+    if (len <= 32)
+        return marks;
+
+    // Low-pass filter (< 800 Hz, zero-phase forward+backward) purely for clean glottal-peak detection,
+    // plus consistent polarity so consecutive TD-PSOLA grains never flip 180 deg and cancel phase.
+    std::vector<float> lp ((size_t) len, 0.0f);
+    const float alpha = 1.0f - std::exp (-2.0f * kPi * 800.0f / (float) sampleRate);
+    float s = 0.0f;
+    for (int i = 0; i < len; ++i)
+    {
+        s += alpha * (x[start + i] - s);
+        lp[(size_t) i] = s;
+    }
+    s = 0.0f;
+    float posMax = 0.0f, negMax = 0.0f;
+    for (int i = len - 1; i >= 0; --i)
+    {
+        s += alpha * (lp[(size_t) i] - s);
+        lp[(size_t) i] = s;
+        if (s > posMax) posMax = s;
+        if (-s > negMax) negMax = -s;
+    }
+    const float polarity = posMax >= negMax ? 1.0f : -1.0f;
+
+    // Anchor first mark at the dominant polarity peak in the initial period.
+    const int fi0 = std::clamp (start / std::max (1, hop), 0, (int) fr.size() - 1);
+    const float f0Init = fr[(size_t) fi0].f0Hz > 50.0f ? fr[(size_t) fi0].f0Hz : 200.0f;
+    const int initPeriod = std::clamp ((int) std::lround (sampleRate / f0Init), 16, len - 1);
+    int bestStart = 0;
+    float bestStartVal = -1.0e9f;
+    for (int k = 0; k < initPeriod; ++k)
+    {
+        const float v = lp[(size_t) k] * polarity;
+        if (v > bestStartVal)
+        {
+            bestStartVal = v;
+            bestStart = k;
+        }
+    }
+
+    int pos = start + bestStart;
+    marks.push_back (pos);
+
     while (pos < end)
     {
         const int fi = std::clamp (pos / std::max (1, hop), 0, (int) fr.size() - 1);
-        const float f0 = fr[(size_t) fi].f0Hz > 40.0f ? fr[(size_t) fi].f0Hz : 200.0f;
+        const float f0 = fr[(size_t) fi].f0Hz > 50.0f ? fr[(size_t) fi].f0Hz : f0Init;
         const int period = std::max (16, (int) std::lround (sampleRate / f0));
 
-        const int searchLo = std::max (start, pos - period / 4);
-        const int searchHi = std::min (end - 1, pos + period / 4);
-        int bestIdx = pos;
-        float bestVal = -1.0f;
+        const int expected = pos + period;
+        if (expected >= end)
+            break;
+
+        const int searchRadius = std::max (4, period / 5);
+        const int searchLo = std::max (pos + period / 2, expected - searchRadius);
+        const int searchHi = std::min (end - 1, expected + searchRadius);
+        int bestIdx = expected;
+        float bestVal = -1.0e9f;
         for (int k = searchLo; k <= searchHi; ++k)
         {
-            const float a = std::abs (x[k]);
-            if (a > bestVal)
+            const float v = lp[(size_t) (k - start)] * polarity;
+            if (v > bestVal)
             {
-                bestVal = a;
+                bestVal = v;
                 bestIdx = k;
             }
         }
         marks.push_back (bestIdx);
-        pos = bestIdx + period;
+        pos = bestIdx;
     }
     return marks;
 }
@@ -256,12 +354,12 @@ void VocalPitchEditor::render (std::vector<float>& output) const
         return;
 
     const int nTotal = (int) source.size();
-    const int fadeSamples = std::max (32, (int) std::lround (sr * 0.008)); // 8 ms smooth crossfade
+    const int fadeSamples = std::max (64, (int) std::lround (sr * 0.015)); // 15 ms smooth Hann crossfade
 
     for (const auto& b : blobs)
     {
         const float shiftSemis = (b.targetMidi - b.medianMidi) * std::clamp (b.pitchCenter, 0.0f, 1.0f);
-        const bool needsPitch = std::abs (shiftSemis) > 0.01f || std::abs (b.vibratoScale - 1.0f) > 0.01f || b.pitchDrift > 0.01f;
+        const bool needsPitch = std::abs (shiftSemis) > 0.08f || std::abs (b.vibratoScale - 1.0f) > 0.02f || b.pitchDrift > 0.05f;
         const float blobGain = std::pow (10.0f, b.gainDb / 20.0f);
 
         if (! needsPitch)
@@ -272,10 +370,10 @@ void VocalPitchEditor::render (std::vector<float>& output) const
                 {
                     float w = 1.0f;
                     if (i - b.startSample < fadeSamples)
-                        w = (float) (i - b.startSample) / (float) fadeSamples;
+                        w = 0.5f * (1.0f - std::cos (kPi * (float) (i - b.startSample) / (float) fadeSamples));
                     else if (b.endSample - 1 - i < fadeSamples)
-                        w = (float) (b.endSample - 1 - i) / (float) fadeSamples;
-                    output[(size_t) i] = source[(size_t) i] * (1.0f + (blobGain - 1.0f) * w);
+                        w = 0.5f * (1.0f - std::cos (kPi * (float) (b.endSample - 1 - i) / (float) fadeSamples));
+                    output[(size_t) i] = output[(size_t) i] * (1.0f + (blobGain - 1.0f) * w);
                 }
             }
             continue;
@@ -285,7 +383,11 @@ void VocalPitchEditor::render (std::vector<float>& output) const
         if (len <= 64)
             continue;
 
-        const auto srcMarks = findPitchMarks (source.data(), b.startSample, b.endSample, frames, hopSize, sr);
+        // Pad pitch-mark search by ~1 period on both ends so edge grains never repeat boundary marks.
+        const int markPad = std::min (windowSize, (int) std::lround (sr / 80.0));
+        const int markStart = std::max (0, b.startSample - markPad);
+        const int markEnd = std::min (nTotal, b.endSample + markPad);
+        const auto srcMarks = findPitchMarks (source.data(), markStart, markEnd, frames, hopSize, sr);
         if (srcMarks.size() < 3)
             continue;
 
@@ -306,12 +408,19 @@ void VocalPitchEditor::render (std::vector<float>& output) const
             const float targetF0 = std::clamp (midiToHz (targetMidi), 55.0f, 1200.0f);
             const double targetPeriod = sr / (double) targetF0;
 
+            const float origF0 = std::clamp (midiToHz (origMidi), 55.0f, 1200.0f);
+            const int localPeriod = std::clamp ((int) std::lround (sr / (double) origF0), 16, windowSize);
+
             // Find nearest source pitch mark to synPos.
             auto it = std::lower_bound (srcMarks.begin(), srcMarks.end(), curSample);
             int mIdx = (int) std::distance (srcMarks.begin(), it);
-            mIdx = std::clamp (mIdx, 1, (int) srcMarks.size() - 2);
+            if (mIdx > 0 && (mIdx >= (int) srcMarks.size()
+                             || std::abs (srcMarks[(size_t) (mIdx - 1)] - curSample)
+                                    < std::abs (srcMarks[(size_t) mIdx] - curSample)))
+                --mIdx;
+            mIdx = std::clamp (mIdx, 0, (int) srcMarks.size() - 1);
             const int m = srcMarks[(size_t) mIdx];
-            const int halfWin = std::clamp ((srcMarks[(size_t) (mIdx + 1)] - srcMarks[(size_t) (mIdx - 1)]) / 2, 16, windowSize);
+            const int halfWin = localPeriod;
 
             for (int k = -halfWin; k <= halfWin; ++k)
             {
@@ -327,19 +436,39 @@ void VocalPitchEditor::render (std::vector<float>& output) const
             synPos += targetPeriod;
         }
 
-        // Blend TD-PSOLA result back into output with smooth boundary crossfades.
+        // Preserve original blob RMS energy so pitch-shifted vocal stays full and round.
+        double origSq = 0.0, synSq = 0.0;
         for (int j = 0; j < len && (b.startSample + j) < nTotal; ++j)
         {
-            const float y = norm[(size_t) j] > 1.0e-4f ? (synth[(size_t) j] / norm[(size_t) j]) * blobGain
-                                                       : source[(size_t) (b.startSample + j)] * blobGain;
-            float w = 1.0f;
-            if (j < fadeSamples)
-                w = 0.5f * (1.0f - std::cos (kPi * (float) j / (float) fadeSamples));
-            else if (len - 1 - j < fadeSamples)
-                w = 0.5f * (1.0f - std::cos (kPi * (float) (len - 1 - j) / (float) fadeSamples));
+            const float o = source[(size_t) (b.startSample + j)];
+            const float nv = norm[(size_t) j];
+            const float alpha = std::clamp ((nv - 0.10f) / 0.35f, 0.0f, 1.0f);
+            const float s = o * (1.0f - alpha) + (synth[(size_t) j] / std::max (nv, 0.25f)) * alpha;
+            origSq += (double) o * (double) o;
+            synSq += (double) s * (double) s;
+        }
+        const float rmsMatch = (synSq > 1.0e-9 && origSq > 1.0e-9)
+                                   ? std::clamp ((float) std::sqrt (origSq / synSq), 0.72f, 1.38f)
+                                   : 1.0f;
 
+        // Smooth norm-blended TD-PSOLA mix (eliminates 1-sample threshold clicks).
+        const int effFade = std::min (fadeSamples, len / 2);
+        for (int j = 0; j < len && (b.startSample + j) < nTotal; ++j)
+        {
             const int outIdx = b.startSample + j;
-            output[(size_t) outIdx] = source[(size_t) outIdx] * (1.0f - w) + y * w;
+            const float dry = source[(size_t) outIdx];
+            const float nv = norm[(size_t) j];
+            const float alpha = std::clamp ((nv - 0.10f) / 0.35f, 0.0f, 1.0f);
+            const float wet = (synth[(size_t) j] / std::max (nv, 0.25f)) * rmsMatch;
+            const float y = (dry * (1.0f - alpha) + wet * alpha) * blobGain;
+
+            float w = 1.0f;
+            if (effFade > 0 && j < effFade)
+                w = 0.5f * (1.0f - std::cos (kPi * (float) j / (float) effFade));
+            else if (effFade > 0 && len - 1 - j < effFade)
+                w = 0.5f * (1.0f - std::cos (kPi * (float) (len - 1 - j) / (float) effFade));
+
+            output[(size_t) outIdx] = output[(size_t) outIdx] * (1.0f - w) + y * w;
         }
     }
 }

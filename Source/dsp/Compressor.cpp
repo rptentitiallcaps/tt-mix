@@ -53,10 +53,11 @@ void Compressor::setParams (const Params& p) noexcept
     params = p;
     if (p.fetMode)
     {
-        // Map attack knob (0.1..100 ms) into classic FET microsecond range (0.02..0.8 ms).
+        // Map attack knob (0.1..100 ms) into clean FET range (0.4..4.0 ms) so peak detection
+        // catches vocal transients without waveform-rate IMD buzzing.
         const float norm = std::clamp ((p.attackMs - 0.1f) / 99.9f, 0.0f, 1.0f);
-        const float fetAttackMs = 0.02f + norm * 0.78f;
-        const float fetReleaseMs = std::clamp (p.releaseMs, 50.0f, 1100.0f);
+        const float fetAttackMs = 0.4f + norm * 3.6f;
+        const float fetReleaseMs = std::clamp (p.releaseMs, 60.0f, 1100.0f);
         attackCoef = timeCoef (sampleRate, fetAttackMs);
         releaseCoef = timeCoef (sampleRate, fetReleaseMs);
     }
@@ -94,12 +95,7 @@ void Compressor::process (float* const* channels, int numChannels, int numSample
         const float gain = 1.0f + (wetGain - 1.0f) * mixCur;
 
         for (int ch = 0; ch < numChannels; ++ch)
-        {
-            float y = channels[ch][i] * gain;
-            if (params.fetMode)
-                y = std::tanh (y * 1.05f) / 1.05f;
-            channels[ch][i] = y;
-        }
+            channels[ch][i] *= gain;
 
         maxGr = std::max (maxGr, envDb);
     }

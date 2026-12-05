@@ -18,6 +18,9 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
       strip (p),
       overview (p),
       frequencyMap (p),
+      tubeDrive (p.getApvts(), "sat_drive", "DRIVE"),
+      tubeAir (p.getApvts(), "air_gain", "AIR"),
+      tubeDeess (p.getApvts(), "deess_threshold", "DE-ESS"),
       inGain (p.getApvts(), ids::inGain, "Input"),
       outGain (p.getApvts(), ids::outGain, "Output"),
       phase (p.getApvts(), ids::phaseInvert, utf8 ("\xc4\x90\xe1\xba\xa2O PHA")),
@@ -100,6 +103,20 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
     frequencyButton.setTooltip (utf8 ("B\xe1\xba\xa3n \xc4\x91\xe1\xbb\x93 t\xe1\xba\xa7n s\xe1\xbb\x91: v\xc3\xb9ng n\xc3\xa0o \xc4\x91" "ang th\xe1\xbb\xab" "a so v\xe1\xbb\x9bi vai tr\xc3\xb2 c\xe1\xbb\xa7" "a k\xc3\xaanh"));
     frequencyButton.onClick = [this] { showFrequencyMap (frequencyButton.getToggleState()); };
     addAndMakeVisible (frequencyButton);
+
+    pitchButton.setButtonText (utf8 ("ZAI \xc4\x90I\xe1\xbb\x86U"));
+    pitchButton.setClickingTogglesState (true);
+    pitchButton.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff38bdf8));
+    pitchButton.setColour (juce::TextButton::textColourOnId, juce::Colour (0xfffde68a));
+    pitchButton.setTooltip (utf8 ("ZAI \xc4\x90I\xe1\xbb\x86U"));
+    pitchButton.onClick = [this] { showPitchView (pitchButton.getToggleState()); };
+    addAndMakeVisible (pitchButton);
+    addChildComponent (zaiDieuPanel);
+
+    for (auto* c : std::initializer_list<juce::Component*> { &tubeDrive, &tubeAir, &tubeDeess })
+        addAndMakeVisible (c);
+
+    setWantsKeyboardFocus (true);
 
     loudness.onReset = [this] { processor.getLoudness().requestReset(); };
     gainLink.setClickingTogglesState (true);
@@ -187,8 +204,8 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
         strip.toggleSortMode();
 
     setResizable (true, true);
-    setResizeLimits (1000, 600, 1800, 1150);
-    setSize (1040, 640);
+    setResizeLimits (1040, 620, 1800, 1150);
+    setSize (1180, 680);
 
     startTimerHz (30);
 }
@@ -218,7 +235,7 @@ void TTMixEditor::selectModule (int moduleIndex)
     if (panel != nullptr)
     {
         addChildComponent (*panel);
-        panel->setVisible (! overview.isVisible() && ! frequencyMap.isVisible());
+        panel->setVisible (! overview.isVisible() && ! frequencyMap.isVisible() && ! pitchViewOpen);
         panel->setBounds (panelBounds());
     }
 }
@@ -289,6 +306,9 @@ void TTMixEditor::applyRoleBox()
     const int role = isInstrument ? (int) Role::Instrument : id - roleIdBase;
     const int instrument = isInstrument ? id - instrumentIdBase : processor.getInstrument();
 
+    auto& undo = processor.getUndoManager();
+    undo.beginNewTransaction ("Change Role & Default Chain");
+
     auto& apvts = processor.getApvts();
     for (const auto& [paramId, value] : { std::pair<juce::String, int> { ids::role, role }, { ids::instrument, instrument } })
     {
@@ -299,6 +319,12 @@ void TTMixEditor::applyRoleBox()
             param->endChangeGesture();
         }
     }
+
+    // Auto-load the verified industry-standard module chain for the chosen role / instrument.
+    processor.getPresetManager().loadDefaultForRole (role, instrument);
+    shownChainVersion = processor.getChainVersion();
+    const auto chain = processor.getChain();
+    selectModule (chain.empty() ? -1 : chain.front());
     refreshPresetList();
 }
 
@@ -374,13 +400,23 @@ void TTMixEditor::showOverview (bool show)
         frequencyMap.setVisible (false);
         frequencyMap.setActive (false);
     }
+    if (show && pitchViewOpen)
+    {
+        pitchButton.setToggleState (false, juce::dontSendNotification);
+        pitchViewOpen = false;
+        zaiDieuPanel.setVisible (false);
+    }
     overview.setVisible (show);
     strip.setVisible (! show);
+    const bool deviceVis = ! show && ! frequencyMap.isVisible() && ! pitchViewOpen;
     if (panel != nullptr)
-        panel->setVisible (! show);
-    emptyHint.setVisible (! show && processor.getChain().empty());
+        panel->setVisible (deviceVis);
+    for (auto* k : std::initializer_list<juce::Component*> { &tubeDrive, &tubeAir, &tubeDeess })
+        k->setVisible (deviceVis);
+    emptyHint.setVisible (deviceVis && processor.getChain().empty());
     if (show)
         overview.refresh();
+    repaint();
 }
 
 void TTMixEditor::showFrequencyMap (bool show)
@@ -390,12 +426,95 @@ void TTMixEditor::showFrequencyMap (bool show)
         overviewButton.setToggleState (false, juce::dontSendNotification);
         overview.setVisible (false);
     }
+    if (show && pitchViewOpen)
+    {
+        pitchButton.setToggleState (false, juce::dontSendNotification);
+        pitchViewOpen = false;
+        zaiDieuPanel.setVisible (false);
+    }
     frequencyMap.setVisible (show);
     frequencyMap.setActive (show);
     strip.setVisible (true);
+    const bool deviceVis = ! show && ! overview.isVisible() && ! pitchViewOpen;
     if (panel != nullptr)
-        panel->setVisible (! show);
-    emptyHint.setVisible (! show && processor.getChain().empty());
+        panel->setVisible (deviceVis);
+    for (auto* k : std::initializer_list<juce::Component*> { &tubeDrive, &tubeAir, &tubeDeess })
+        k->setVisible (deviceVis);
+    emptyHint.setVisible (deviceVis && processor.getChain().empty());
+    repaint();
+}
+
+void TTMixEditor::showPitchView (bool show)
+{
+    if (show && overview.isVisible())
+    {
+        overviewButton.setToggleState (false, juce::dontSendNotification);
+        overview.setVisible (false);
+    }
+    if (show && frequencyMap.isVisible())
+    {
+        frequencyButton.setToggleState (false, juce::dontSendNotification);
+        frequencyMap.setVisible (false);
+        frequencyMap.setActive (false);
+    }
+    pitchViewOpen = show;
+    zaiDieuPanel.setVisible (show);
+    strip.setVisible (true);
+    const bool deviceVis = ! show && ! overview.isVisible() && ! frequencyMap.isVisible();
+    if (panel != nullptr)
+        panel->setVisible (deviceVis);
+    for (auto* k : std::initializer_list<juce::Component*> { &tubeDrive, &tubeAir, &tubeDeess })
+        k->setVisible (deviceVis);
+    emptyHint.setVisible (deviceVis && processor.getChain().empty());
+    repaint();
+}
+
+bool TTMixEditor::keyPressed (const juce::KeyPress& key)
+{
+    if (key == juce::KeyPress ('z', juce::ModifierKeys::ctrlModifier, 0))
+    {
+        processor.getUndoManager().undo();
+        return true;
+    }
+    if (key == juce::KeyPress ('y', juce::ModifierKeys::ctrlModifier, 0)
+        || key == juce::KeyPress ('z', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::shiftModifier, 0))
+    {
+        processor.getUndoManager().redo();
+        return true;
+    }
+    const auto c = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
+    if (c == 'a')
+    {
+        processor.selectAB (processor.getActiveAB() == 0 ? 1 : 0);
+        updateABButtons();
+        refreshPresetList();
+        return true;
+    }
+    if (c == 'b')
+    {
+        if (auto* p = processor.getApvts().getParameter (ids::bypass))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->getValue() > 0.5f ? 0.0f : 1.0f);
+            p->endChangeGesture();
+        }
+        return true;
+    }
+    if (c == 'f')
+    {
+        frequencyButton.setToggleState (! frequencyButton.getToggleState(), juce::dontSendNotification);
+        showFrequencyMap (frequencyButton.getToggleState());
+        return true;
+    }
+    if (c == 'o')
+    {
+        overviewButton.setToggleState (! overviewButton.getToggleState(), juce::dontSendNotification);
+        showOverview (overviewButton.getToggleState());
+        return true;
+    }
+    if (key.isKeyCode (juce::KeyPress::leftKey))  { stepPreset (-1); return true; }
+    if (key.isKeyCode (juce::KeyPress::rightKey)) { stepPreset (1);  return true; }
+    return false;
 }
 
 void TTMixEditor::updateABButtons()
@@ -407,8 +526,16 @@ void TTMixEditor::updateABButtons()
 void TTMixEditor::timerCallback()
 {
     auto& meters = processor.getMeters();
-    inMeter.setLevel (meters.inPeak.exchange (0.0f));
-    outMeter.setLevel (meters.outPeak.exchange (0.0f));
+    const float inPk = meters.inPeak.exchange (0.0f);
+    const float outPk = meters.outPeak.exchange (0.0f);
+    inMeter.setLevel (inPk);
+    outMeter.setLevel (outPk);
+    lastOutPeakVis = 0.78f * lastOutPeakVis + 0.22f * outPk;
+    if (! overview.isVisible() && ! frequencyMap.isVisible())
+    {
+        repaint (miniSpecBounds);
+        repaint (tubeBayBounds);
+    }
 
     auto& l = processor.getLoudness();
     loudness.setValues (l.getMomentaryLufs(), l.getShortTermLufs(), l.getIntegratedLufs(), l.getTruePeakDb());
@@ -448,101 +575,314 @@ void TTMixEditor::timerCallback()
 void TTMixEditor::paint (juce::Graphics& g)
 {
     using namespace ui;
-    drawHudBackground (g, getLocalBounds().toFloat());
+    const auto full = getLocalBounds().toFloat();
+    drawHudBackground (g, full);
 
-    auto area = getLocalBounds();
-    auto header = area.removeFromTop (headerHeight).reduced (10, 6).toFloat();
+    // Outer Grading Tools CNC anodized bevel shell (.gt-shell) + inner obsidian plate (.gt-plate)
+    auto shell = full.reduced (4.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff323741), shell.getX(), shell.getY(),
+                                             juce::Colour (0xff0e1014), shell.getRight(), shell.getBottom(), false));
+    g.fillRoundedRectangle (shell, 14.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.20f));
+    g.drawRoundedRectangle (shell, 14.0f, 1.0f);
 
-    // Grading Tools raised CNC title bar capsule.
-    juce::ColourGradient barGrad (juce::Colour (0xff252a33), header.getX(), header.getY(),
-                                  juce::Colour (0xff14171d), header.getX(), header.getBottom(), false);
-    g.setGradientFill (barGrad);
+    auto plate = shell.reduced (5.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff14171d), plate.getX(), plate.getY(),
+                                             juce::Colour (0xff0d0f14), plate.getX(), plate.getBottom(), false));
+    g.fillRoundedRectangle (plate, 10.0f);
+    g.setColour (juce::Colours::black.withAlpha (0.85f));
+    g.drawRoundedRectangle (plate, 10.0f, 1.0f);
+
+    // 4 machined corner rivets (.rivet)
+    const float rv = 8.0f;
+    for (auto pt : std::initializer_list<juce::Point<float>> {
+             { plate.getX() + 10.0f, plate.getY() + 10.0f },
+             { plate.getRight() - 10.0f, plate.getY() + 10.0f },
+             { plate.getX() + 10.0f, plate.getBottom() - 10.0f },
+             { plate.getRight() - 10.0f, plate.getBottom() - 10.0f } })
+    {
+        const auto rr = juce::Rectangle<float> (rv, rv).withCentre (pt);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff464c59), rr.getX() + 2.0f, rr.getY() + 2.0f,
+                                                 juce::Colour (0xff101318), rr.getRight(), rr.getBottom(), true));
+        g.fillEllipse (rr);
+        g.setColour (juce::Colours::black);
+        g.drawEllipse (rr, 0.9f);
+    }
+
+    auto area = getLocalBounds().reduced (10);
+    auto header = area.removeFromTop (headerHeight).reduced (4, 5).toFloat();
+
+    // Grading Tools raised CNC title bar capsule (.gt-title)
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff252a33), header.getX(), header.getY(),
+                                             juce::Colour (0xff14171d), header.getX(), header.getBottom(), false));
     g.fillRoundedRectangle (header, 9.0f);
     g.setColour (juce::Colours::white.withAlpha (0.12f));
     g.drawRoundedRectangle (header, 9.0f, 1.0f);
 
-    // Glowing emerald jewel LED + SemiBold wordmark.
+    // Glowing emerald jewel LED + SemiBold wordmark
     const auto logo = title.getBounds().toFloat();
-    drawJewelLed (g, juce::Rectangle<float> (10.0f, 10.0f).withCentre ({ logo.getX() + 14.0f, logo.getCentreY() }), colours::good);
+    drawJewelLed (g, juce::Rectangle<float> (10.0f, 10.0f).withCentre ({ logo.getX() + 12.0f, logo.getCentreY() }), colours::good);
 
     g.setColour (colours::text);
-    g.setFont (hudFont (14.0f, true));
-    g.drawText (utf8 ("B\xe1\xba\xbeP ANH TRUNG"), logo.withTrimmedLeft (28.0f), juce::Justification::centredLeft);
+    g.setFont (hudFont (13.5f, true));
+    g.drawText (utf8 ("B\xe1\xba\xbeP ANH TRUNG"), logo.withTrimmedLeft (24.0f), juce::Justification::centredLeft);
 
+    // Right I/O sidebar panels (.bay for IN/OUT + .slab for CÂN ÂM LƯỢNG)
     auto side = area.removeFromRight (sidebarWidth);
-    drawHudPanel (g, side.reduced (6, 8).toFloat(), false, 10.0f);
+    drawHudPanel (g, side.reduced (4, 6).toFloat(), false, 10.0f);
 
-    area.removeFromTop (stripHeight);
-    drawHudPanel (g, area.reduced (10).toFloat(), false, 10.0f);
+    if (! ioBayBounds.isEmpty())
+    {
+        const auto r = ioBayBounds.toFloat();
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1b1e24), r.getX(), r.getY(),
+                                                 juce::Colour (0xff12151b), r.getX(), r.getBottom(), false));
+        g.fillRoundedRectangle (r, 9.0f);
+        g.setColour (colours::brass.withAlpha (0.38f));
+        g.drawRoundedRectangle (r, 9.0f, 1.0f);
+        g.setColour (colours::accent);
+        g.setFont (hudFont (10.5f, true));
+        g.drawText ("IN / OUT", r.reduced (8.0f, 4.0f).removeFromTop (14.0f), juce::Justification::centredLeft);
+    }
 
-    // Subtle Grading Tools signature.
-    g.setColour (colours::textDim.withAlpha (0.6f));
-    g.setFont (hudFont (10.0f));
-    g.drawText ("by ENTITI", getWidth() - 90, getHeight() - 18, 76, 14, juce::Justification::centredRight);
+    if (! matchSlabBounds.isEmpty())
+    {
+        const auto r = matchSlabBounds.toFloat();
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2d323c), r.getX(), r.getY(),
+                                                 juce::Colour (0xff171a21), r.getX(), r.getBottom(), false));
+        g.fillRoundedRectangle (r, 9.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.14f));
+        g.drawRoundedRectangle (r, 9.0f, 1.0f);
+        drawJewelLed (g, juce::Rectangle<float> (12.0f, 12.0f).withCentre ({ r.getX() + 16.0f, r.getCentreY() }), colours::accent);
+    }
+
+    // Always-On Obsidian 7-Zone + Nixie LUFS screen (when in Device view)
+    const bool showDevice = ! overview.isVisible() && ! frequencyMap.isVisible() && ! pitchViewOpen;
+    if (showDevice && ! miniSpecBounds.isEmpty())
+    {
+        const auto sr = miniSpecBounds.toFloat();
+        g.setColour (juce::Colour (0xff06080c));
+        g.fillRoundedRectangle (sr, 9.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.14f));
+        g.drawRoundedRectangle (sr, 9.0f, 1.0f);
+
+        auto rightNixie = sr.reduced (8.0f).removeFromRight (138.0f);
+        auto leftZones = sr.reduced (10.0f).withTrimmedRight (146.0f);
+
+        // 7-Zone labels + subtle frequency bars
+        static const char* zNames[7] = { "TR\xe1\xba\xa6M", "\xe1\xba\xa4M", "\xc4\x90\xe1\xbb\xa4" "C", "R\xc3\x95", "CH\xc3\x93I", "X\xc3\x8c", "S\xc3\x81NG" };
+        const float zw = leftZones.getWidth() / 7.0f;
+        const float energy = juce::jlimit (0.08f, 1.0f, lastOutPeakVis * 1.4f + 0.12f);
+        for (int z = 0; z < 7; ++z)
+        {
+            auto cell = juce::Rectangle<float> (leftZones.getX() + zw * z, leftZones.getY(), zw - 4.0f, leftZones.getHeight());
+            auto barArea = cell.withTrimmedBottom (16.0f);
+            g.setColour (juce::Colour (0xff12161f));
+            g.fillRoundedRectangle (barArea, 4.0f);
+            const float hFrac = juce::jlimit (0.12f, 0.92f, energy * (0.65f + 0.35f * std::sin (z * 0.9f + 0.5f)));
+            auto fill = barArea.removeFromBottom (barArea.getHeight() * hFrac).reduced (2.0f, 1.0f);
+            g.setColour (z == 4 || z == 5 ? colours::accent.withAlpha (0.65f) : juce::Colour (0xff38bdf8).withAlpha (0.55f));
+            g.fillRoundedRectangle (fill, 3.0f);
+            g.setColour (colours::textDim);
+            g.setFont (hudFont (9.5f, true));
+            g.drawText (utf8 (zNames[z]), cell.removeFromBottom (14.0f), juce::Justification::centred);
+        }
+
+        // Right divider + Big Nixie LUFS readout
+        g.setColour (juce::Colours::white.withAlpha (0.10f));
+        g.drawVerticalLine ((int) rightNixie.getX() - 4, sr.getY() + 8.0f, sr.getBottom() - 8.0f);
+
+        const float lufsVal = processor.getLoudness().getShortTermLufs();
+        const juce::String lufsTxt = lufsVal > -70.0f ? juce::String (lufsVal, 1) : "-inf";
+        g.setColour (colours::accent);
+        g.setFont (hudFont (24.0f, true));
+        g.drawText (lufsTxt, rightNixie.removeFromTop (28.0f), juce::Justification::centred);
+        g.setColour (colours::textDim);
+        g.setFont (hudFont (9.5f, true));
+        g.drawText ("LUFS", rightNixie.removeFromTop (14.0f), juce::Justification::centred);
+        g.setColour (colours::good);
+        g.setFont (hudFont (10.0f, true));
+        g.drawText (processor.getApvts().getRawParameterValue (ids::bypass)->load() > 0.5f ? "BYPASS" : "READY",
+                    rightNixie, juce::Justification::centred);
+    }
+
+    // Pinned Bay 2: TUBE & AIR Steampunk Hardware Bay
+    if (showDevice && ! tubeBayBounds.isEmpty())
+    {
+        const auto tb = tubeBayBounds.toFloat();
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1b1e24), tb.getX(), tb.getY(),
+                                                 juce::Colour (0xff14161b), tb.getX(), tb.getBottom(), false));
+        g.fillRoundedRectangle (tb, 10.0f);
+        g.setColour (colours::brass.withAlpha (0.42f));
+        g.drawRoundedRectangle (tb, 10.0f, 1.2f);
+
+        auto topRow = tb.reduced (10.0f, 8.0f).removeFromTop (18.0f);
+        g.setColour (colours::brass);
+        g.fillEllipse (topRow.getX(), topRow.getCentreY() - 3.5f, 7.0f, 7.0f);
+        g.setColour (colours::accent);
+        g.setFont (hudFont (11.5f, true));
+        g.drawText ("TUBE & AIR", topRow.withTrimmedLeft (12.0f), juce::Justification::centredLeft);
+        g.setColour (juce::Colour (0xff38bdf8));
+        g.setFont (hudFont (10.0f, true));
+        g.drawText ("OS 4X", topRow, juce::Justification::centredRight);
+
+        // Obsidian glass window with 2 glowing vacuum tubes + AIR dB Nixie
+        auto glass = tb.reduced (10.0f, 8.0f).withTrimmedTop (24.0f).removeFromTop (tb.getHeight() * 0.42f);
+        g.setColour (juce::Colour (0xff050608));
+        g.fillRoundedRectangle (glass, 8.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.14f));
+        g.drawRoundedRectangle (glass, 8.0f, 1.0f);
+
+        const float satDrv = processor.getApvts().getRawParameterValue ("sat_drive") != nullptr
+                                 ? processor.getApvts().getRawParameterValue ("sat_drive")->load() : 0.0f;
+        const float airDb = processor.getApvts().getRawParameterValue ("air_gain") != nullptr
+                                ? processor.getApvts().getRawParameterValue ("air_gain")->load() : 0.0f;
+        const float glowAlpha = juce::jlimit (0.35f, 0.95f, 0.35f + satDrv / 24.0f + lastOutPeakVis * 0.35f);
+
+        auto drawTube = [&] (float cx)
+        {
+            const auto tr = juce::Rectangle<float> (28.0f, glass.getHeight() - 16.0f).withCentre ({ cx, glass.getCentreY() });
+            g.setColour (juce::Colours::white.withAlpha (0.09f));
+            g.fillRoundedRectangle (tr, 12.0f);
+            g.setColour (colours::brass.withAlpha (0.35f));
+            g.drawRoundedRectangle (tr, 12.0f, 1.0f);
+            auto core = tr.reduced (5.0f, 8.0f);
+            g.setGradientFill (juce::ColourGradient (juce::Colour (0xffffea9e).withAlpha (glowAlpha), core.getCentreX(), core.getCentreY(),
+                                                     juce::Colour (0xffea580c).withAlpha (0.0f), core.getX(), core.getY(), true));
+            g.fillEllipse (core);
+        };
+        drawTube (glass.getX() + glass.getWidth() * 0.22f);
+        drawTube (glass.getRight() - glass.getWidth() * 0.22f);
+
+        g.setColour (colours::accent);
+        g.setFont (hudFont (18.0f, true));
+        g.drawText ((airDb >= 0.0f ? "+" : "") + juce::String (airDb, 1),
+                    glass.withTrimmedBottom (16.0f), juce::Justification::centred);
+        g.setColour (colours::textDim);
+        g.setFont (hudFont (9.5f, true));
+        g.drawText ("AIR dB", glass.withTrimmedTop (glass.getHeight() * 0.56f), juce::Justification::centred);
+    }
+
+    // Minimalist single-line Bus / Sidechain reminder (only shown when relevant)
+    {
+        std::vector<std::string> keys;
+        for (int idx : processor.getChain())
+            if (juce::isPositiveAndBelow (idx, numModules()))
+                keys.emplace_back (modules()[(size_t) idx].key);
+
+        bool hasVocal = false, hasBus = false;
+        auto& hub = InstanceHub::get();
+        for (int i = 0; i < InstanceHub::maxSlots; ++i)
+        {
+            const auto& sl = hub.at (i);
+            if (! sl.used.load()) continue;
+            const int r = sl.role.load();
+            if (r == (int) Role::Vocal) hasVocal = true;
+            if (r == (int) Role::Bus)   hasBus = true;
+        }
+        const auto hint = dsp::rules::routingHint (processor.getRole(), processor.getInstrument(), keys, hasVocal, hasBus);
+        if (! hint.empty())
+        {
+            g.setColour (colours::accent.withAlpha (0.85f));
+            g.setFont (hudFont (10.5f, true));
+            g.drawText (utf8 (hint.c_str()), 18, getHeight() - 22, getWidth() - 120, 14, juce::Justification::centredLeft);
+        }
+    }
 }
 
 void TTMixEditor::resized()
 {
-    auto area = getLocalBounds();
+    auto area = getLocalBounds().reduced (10);
 
-    auto header = area.removeFromTop (headerHeight).reduced (10, 10);
-    title.setBounds (header.removeFromLeft (150));
-    roleBox.setBounds (header.removeFromLeft (140));
-    header.removeFromLeft (8);
+    auto header = area.removeFromTop (headerHeight).reduced (8, 9);
+    title.setBounds (header.removeFromLeft (148));
+    roleBox.setBounds (header.removeFromLeft (138));
+    header.removeFromLeft (6);
     prevPreset.setBounds (header.removeFromLeft (24));
-    presetBox.setBounds (header.removeFromLeft (150).reduced (4, 0));
+    presetBox.setBounds (header.removeFromLeft (148).reduced (3, 0));
     nextPreset.setBounds (header.removeFromLeft (24));
     header.removeFromLeft (6);
-    savePreset.setBounds (header.removeFromLeft (48));
+    savePreset.setBounds (header.removeFromLeft (46));
 
-    bypass.setBounds (header.removeFromRight (90));
-    header.removeFromRight (10);
-    redoButton.setBounds (header.removeFromRight (56));
+    bypass.setBounds (header.removeFromRight (78));
+    header.removeFromRight (6);
+    redoButton.setBounds (header.removeFromRight (48));
+    header.removeFromRight (3);
+    undoButton.setBounds (header.removeFromRight (48));
+    header.removeFromRight (8);
+    pitchButton.setBounds (header.removeFromRight (84));
     header.removeFromRight (4);
-    undoButton.setBounds (header.removeFromRight (56));
-    header.removeFromRight (14);
-    overviewButton.setBounds (header.removeFromRight (86));
+    overviewButton.setBounds (header.removeFromRight (78));
     header.removeFromRight (4);
-    frequencyButton.setBounds (header.removeFromRight (74));
-    header.removeFromRight (10);
-    abB.setBounds (header.removeFromRight (32));
+    frequencyButton.setBounds (header.removeFromRight (66));
+    header.removeFromRight (6);
+    abB.setBounds (header.removeFromRight (28));
     header.removeFromRight (2);
-    abA.setBounds (header.removeFromRight (32));
+    abA.setBounds (header.removeFromRight (28));
 
-    auto side = area.removeFromRight (sidebarWidth).reduced (16, 18);
-    auto meterRow = side.removeFromTop (juce::jmax (120, side.getHeight() / 5));
+    // Right I/O Sidebar
+    auto side = area.removeFromRight (sidebarWidth).reduced (12, 12);
+    auto meterRow = side.removeFromTop (juce::jmax (112, side.getHeight() / 5));
     inMeter.setBounds (meterRow.removeFromLeft (meterRow.getWidth() / 2));
     outMeter.setBounds (meterRow);
-    side.removeFromTop (10);
-    loudness.setBounds (side.removeFromTop (juce::jmax (200, side.getHeight() - 214)));
-    side.removeFromTop (8);
-    auto knobs = side.removeFromTop (92);
-    inGain.setBounds (knobs.removeFromLeft (knobs.getWidth() / 2));
-    outGain.setBounds (knobs);
-    gainLink.setBounds (inGain.getRight() - 22, inGain.getY() + 2, 44, 18);
+    side.removeFromTop (6);
+    loudness.setBounds (side.removeFromTop (juce::jmax (168, side.getHeight() - 246)));
     side.removeFromTop (4);
-    inputLight.setBounds (side.removeFromTop (22));
-    side.removeFromTop (4);
-    phase.setBounds (side.removeFromTop (26));
-    mono.setBounds (side.removeFromTop (26));
-    side.removeFromTop (2);
-    levelMatch.setBounds (side.removeFromTop (26));
+    inputLight.setBounds (side.removeFromTop (20));
+    side.removeFromTop (6);
 
-    strip.setBounds (area.removeFromTop (stripHeight).reduced (0, 6));
+    ioBayBounds = side.removeFromTop (112);
+    auto ioInner = ioBayBounds.reduced (6, 4);
+    auto ioTop = ioInner.removeFromTop (20);
+    gainLink.setBounds (ioTop.removeFromRight (52).reduced (0, 1));
+    inGain.setBounds (ioInner.removeFromLeft (ioInner.getWidth() / 2));
+    outGain.setBounds (ioInner);
+    side.removeFromTop (6);
+
+    matchSlabBounds = side.removeFromTop (36);
+    levelMatch.setBounds (matchSlabBounds.withTrimmedLeft (26).reduced (4, 3));
+    side.removeFromTop (6);
+
+    auto pillRow = side.removeFromTop (28);
+    phase.setBounds (pillRow.removeFromLeft (pillRow.getWidth() / 2).reduced (2, 0));
+    mono.setBounds (pillRow.reduced (2, 0));
+
+    // Chain Strip + Always-On Mini Spectrum + Dual Bay Workspace
+    strip.setBounds (area.removeFromTop (stripHeight).reduced (4, 6));
+
+    auto work = area.reduced (6, 4);
+    miniSpecBounds = work.removeFromTop (76);
+    work.removeFromTop (6);
+
+    const int tubeW = juce::jlimit (210, 260, (int) (work.getWidth() * 0.31f));
+    tubeBayBounds = work.removeFromRight (tubeW);
+    work.removeFromRight (8);
+
+    // Position the 3 TUBE & AIR knobs at the bottom of Bay 2
+    auto tbKnobs = tubeBayBounds.reduced (8, 8);
+    tbKnobs.removeFromTop ((int) (tubeBayBounds.getHeight() * 0.52f) + 12);
+    const int kw = tbKnobs.getWidth() / 3;
+    tubeDrive.setBounds (tbKnobs.removeFromLeft (kw).reduced (2));
+    tubeAir.setBounds (tbKnobs.removeFromLeft (kw).reduced (2));
+    tubeDeess.setBounds (tbKnobs.reduced (2));
 
     if (panel != nullptr)
         panel->setBounds (panelBounds());
     emptyHint.setBounds (panelBounds());
-    frequencyMap.setBounds (panelBounds().expanded (8));
-    overview.setBounds (getLocalBounds().withTrimmedTop (headerHeight).withTrimmedRight (sidebarWidth).reduced (10));
+    frequencyMap.setBounds (area.reduced (6));
+    zaiDieuPanel.setBounds (area.reduced (6));
+    overview.setBounds (getLocalBounds().reduced (10).withTrimmedTop (headerHeight).withTrimmedRight (sidebarWidth).reduced (6));
 }
 
 juce::Rectangle<int> TTMixEditor::panelBounds() const
 {
-    auto area = getLocalBounds();
+    auto area = getLocalBounds().reduced (10);
     area.removeFromTop (headerHeight);
     area.removeFromRight (sidebarWidth);
     area.removeFromTop (stripHeight);
-    return area.reduced (18);
+    auto work = area.reduced (6, 4);
+    work.removeFromTop (76 + 6);
+    const int tubeW = juce::jlimit (210, 260, (int) (work.getWidth() * 0.31f));
+    work.removeFromRight (tubeW + 8);
+    return work;
 }
 } // namespace ttmix

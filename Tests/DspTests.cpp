@@ -1795,17 +1795,21 @@ void testSamplerBarLoop()
         check (at (12000) < 1.0e-3f && at (60000) < 1.0e-3f, "Bar loop: silent between (past the sample's sound)", at (60000));
         check (rig.engine.activeVoices() == 1, "Bar loop: the voice keeps looping while held", rig.engine.activeVoices());
 
-        // A one-shot pad that loops still stops when let go.
+        // ONE-SHOT pad with bar loop uses Latch: note-off keeps looping, 2nd hit stops it cleanly.
+        rig.engine.noteOff (0);
+        rig.run (4800);
+        check (rig.engine.activeVoices() == 1, "Bar loop: ONE-SHOT latch keeps looping after note-off", rig.engine.activeVoices());
+        rig.engine.noteOn (0, 1.0f);
+        rig.run (4800);
+        check (rig.engine.activeVoices() == 0, "Bar loop: 2nd hit toggles ONE-SHOT latch off", rig.engine.activeVoices());
+
+        // GATE pad (oneShot == false) uses Hold-to-loop: stops when let go.
+        rig.kit.pads[0].oneShot = false;
+        rig.engine.noteOn (0, 1.0f);
+        rig.run (4800);
         rig.engine.noteOff (0);
         rig.run (48000);
-        check (rig.engine.activeVoices() == 0, "Bar loop: let go stops the loop (even on a one-shot pad)", rig.engine.activeVoices());
-
-        // Hit again while looping: starts over, never two loops on top of each other.
-        rig.engine.noteOn (0, 1.0f);
-        rig.run (4800);
-        rig.engine.noteOn (0, 1.0f);
-        rig.run (4800);
-        check (rig.engine.activeVoices() == 1, "Bar loop: a new hit replaces the running loop", rig.engine.activeVoices());
+        check (rig.engine.activeVoices() == 0, "Bar loop: GATE pad stops when let go", rig.engine.activeVoices());
     }
     {
         // The loop follows the tempo (60 BPM: 1/4 bar = 48000) and the bar (3/4: 1 bar = 3 beats).
@@ -1924,9 +1928,10 @@ void testLoopLaunch()
         check (at (rig, 100) > 0.3f, "Launch: a hit exactly on the line starts at once", at (rig, 100));
     }
     {
-        // Let go before the line: nothing starts.
+        // GATE pad let go before the line: nothing starts.
         EngineRig rig;
         rigFor (rig, 1, 1);
+        rig.kit.pads[0].oneShot = false;
         rig.run (12000);
         rig.engine.noteOn (0, 1.0f);
         rig.run (6000);
@@ -1935,7 +1940,7 @@ void testLoopLaunch()
         float peak = 0.0f;
         for (float v : rig.out[0])
             peak = std::max (peak, std::abs (v));
-        check (peak < 1.0e-3f && rig.engine.activeVoices() == 0, "Launch: let go before the line cancels it", peak);
+        check (peak < 1.0e-3f && rig.engine.activeVoices() == 0, "Launch: GATE let go before the line cancels it", peak);
     }
     {
         // The DAW jumps while a hit waits: it waits for a line from the new place.

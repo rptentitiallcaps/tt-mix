@@ -8,17 +8,17 @@ using namespace juce;
 
 FamilyStyle styleOf (Family f)
 {
-    // Steampunk gunmetal-patina family tints: subtle, cohesive inside the Grading Tools CNC frame.
+    // Steampunk gunmetal-patina family tints: clearly distinguishable by module family inside the CNC frame.
     switch (f)
     {
-        case Family::Dynamics: return { Colour (0xff1b1e24), Colour (0xffedf2f7) };
-        case Family::Tone: return { Colour (0xff2b1b1a), Colour (0xfffbe9dc) };
-        case Family::Space: return { Colour (0xff162426), Colour (0xffe3f6f4) };
-        case Family::Pitch: return { Colour (0xff211b2e), Colour (0xffece8ff) };
-        case Family::Rhythm: return { Colour (0xff292316), Colour (0xfff6e7c1) };
+        case Family::Dynamics: return { Colour (0xff232830), Colour (0xffedf2f7) };
+        case Family::Tone:     return { Colour (0xff4a1d1f), Colour (0xfffbe9dc) };
+        case Family::Space:    return { Colour (0xff193c40), Colour (0xffe3f6f4) };
+        case Family::Pitch:    return { Colour (0xff2d244a), Colour (0xffece8ff) };
+        case Family::Rhythm:   return { Colour (0xff4a3b18), Colour (0xfff6e7c1) };
         case Family::Master: break;
     }
-    return { Colour (0xff20252d), Colour (0xffedf2f7) };
+    return { Colour (0xff2c333d), Colour (0xffedf2f7) };
 }
 
 void drawFaceplate (Graphics& g, Rectangle<float> area, const FamilyStyle& s)

@@ -30,6 +30,7 @@ public:
     // own presets and the generic ones; the generic type lists them all.
     juce::Array<Entry> getPresets (int role, int instrument = 0) const;
     bool load (const Entry& entry);
+    bool loadDefaultForRole (int role, int instrument);
     bool saveUserPreset (const juce::String& name);
 
     juce::String getCurrentName() const { return currentName; }
