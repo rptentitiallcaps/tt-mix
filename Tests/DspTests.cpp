@@ -10,6 +10,7 @@
 #include "dsp/Pitch.h"
 #include "dsp/Modules.h"
 #include "dsp/ModulePresets.h"
+#include "dsp/VocalPitchEditor.h"
 #include "sampler/dsp/SamplerEngine.h"
 #include "sampler/dsp/NoteRepeat.h"
 #include "sampler/dsp/Scales.h"
@@ -3051,6 +3052,51 @@ void testStageABCD()
     check (v <= 0.95f, "limiter auto release", v);
 }
 
+void testVocalPitchEditor()
+{
+    using namespace ttmix::dsp;
+    const double sr = 48000.0;
+    const int n = 24000; // 0.5 s
+    std::vector<float> audio ((size_t) n, 0.0f);
+    // First 0.35s: clean 220 Hz voiced vowel (A3 = MIDI 57) with harmonics; last 0.15s: unvoiced sibilance.
+    const int voicedEnd = 16800;
+    for (int i = 0; i < voicedEnd; ++i)
+    {
+        const double ph = 2.0 * 3.14159265358979323846 * 220.0 * (double) i / sr;
+        audio[(size_t) i] = (float) (0.5 * std::sin (ph) + 0.25 * std::sin (2.0 * ph) + 0.12 * std::sin (3.0 * ph));
+    }
+    std::mt19937 rng (42);
+    std::uniform_real_distribution<float> dist (-0.15f, 0.15f);
+    for (int i = voicedEnd + 1000; i < n; ++i)
+        audio[(size_t) i] = dist (rng);
+
+    VocalPitchEditor ed;
+    ed.analyze (audio.data(), n, sr);
+    check (! ed.getBlobs().empty(), "vocal pitch detected blob", (double) ed.getBlobs().size());
+    if (! ed.getBlobs().empty())
+    {
+        const float med = ed.getBlobs()[0].medianMidi;
+        check (std::abs (med - 57.0f) < 0.25f, "vocal pitch A3 = MIDI 57", (double) med);
+        ed.getBlobs()[0].targetMidi = 60.0f; // shift up +3 semitones to C4
+    }
+    std::vector<float> out;
+    ed.render (out);
+    check ((int) out.size() == n, "vocal pitch render length", (double) out.size());
+
+    // Re-analyze rendered voiced section to confirm TD-PSOLA shifted pitch close to C4 (MIDI 60).
+    VocalPitchEditor verify;
+    verify.analyze (out.data(), voicedEnd, sr);
+    check (! verify.getBlobs().empty(), "vocal pitch shifted blob exists", (double) verify.getBlobs().size());
+    if (! verify.getBlobs().empty())
+        check (std::abs (verify.getBlobs()[0].medianMidi - 60.0f) < 0.5f, "vocal pitch shifted to C4", (double) verify.getBlobs()[0].medianMidi);
+
+    // Confirm unvoiced sibilance tail is 100% untouched (exact sample equality).
+    float maxDiff = 0.0f;
+    for (int i = voicedEnd + 2000; i < n; ++i)
+        maxDiff = std::max (maxDiff, std::abs (out[(size_t) i] - audio[(size_t) i]));
+    check (maxDiff < 1.0e-6f, "vocal pitch unvoiced sibilance untouched", (double) maxDiff);
+}
+
 int main (int argc, char** argv)
 {
     if (argc > 1 && std::strcmp (argv[1], "--dump") == 0)
@@ -3123,6 +3169,7 @@ int main (int argc, char** argv)
     testSampleAnalysis();
     testStretch();
     testStageABCD();
+    testVocalPitchEditor();
 
     std::printf (failures == 0 ? "All DSP tests passed\n" : "%d DSP test(s) failed\n", failures);
     return failures == 0 ? 0 : 1;
