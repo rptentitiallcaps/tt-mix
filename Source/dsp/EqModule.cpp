@@ -185,6 +185,7 @@ void EqModule::process (float* const* channels, int numChannels, int numSamples)
             }
 
             const int extraHpfStages = (b == 0 ? (hpfSlope == 2 ? 3 : (hpfSlope == 1 ? 1 : 0)) : 0);
+            const BiquadCoeffs cExtra = extraHpfStages > 0 ? BiquadCoeffs::highPass (sampleRate, band.freq, 0.707) : c;
 
             for (int ch = 0; ch < numChannels; ++ch)
             {
@@ -194,7 +195,7 @@ void EqModule::process (float* const* channels, int numChannels, int numSamples)
                 {
                     float y = st.process (data[i], c);
                     for (int s = 0; s < extraHpfStages; ++s)
-                        y = hpfExtra[(size_t) s][(size_t) ch].process (y, c);
+                        y = hpfExtra[(size_t) s][(size_t) ch].process (y, cExtra);
                     data[i] = y;
                 }
             }

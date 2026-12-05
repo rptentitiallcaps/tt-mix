@@ -719,7 +719,7 @@ ModuleInfo makeRiderInfo()
 
 ModuleInfo makeOptoInfo()
 {
-    return { "opto", "Opto Comp", "Opto", "N\xc3\xa9n quang h\xe1\xbb\x8dc (ki\xe1\xbb\x83u LA-2A): san m\xe1\xbb\xa9" "c m\xc6\xb0\xe1\xbb\xa3t, release 2 t\xe1\xba\xa7ng",
+    return { "opto", "Opto Comp", "Opto", "N\xc3\xa9n quang h\xe1\xbb\x8d" "c (ki\xe1\xbb\x83u LA-2A): san m\xe1\xbb\xa9" "c m\xc6\xb0\xe1\xbb\xa3t, release 2 t\xe1\xba\xa7ng",
              Category::Dynamics, "opto_on", true,
              {
                  P::pct ("opto_peak", "Opto Peak Red", "Peak Red", 0.0f, 100.0f, 40.0f),

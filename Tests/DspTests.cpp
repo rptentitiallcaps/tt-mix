@@ -3006,15 +3006,17 @@ void testStageABCD()
                 vals[i] = it->second;
         }
         std::vector<float> L (512), R (512);
-        for (int i = 0; i < 512; ++i)
-        {
-            const float s = 0.5f * std::sin (2.0f * 3.14159265f * 1000.0f * (float) i / (float) sr);
-            L[(size_t) i] = R[(size_t) i] = s;
-        }
         float* ch[2] = { L.data(), R.data() };
         ProcessContext ctx {};
         for (int b = 0; b < 6; ++b)
+        {
+            for (int i = 0; i < 512; ++i)
+            {
+                const float s = 0.5f * std::sin (2.0f * 3.14159265f * 1000.0f * (float) (b * 512 + i) / (float) sr);
+                L[(size_t) i] = R[(size_t) i] = s;
+            }
             dsp->process (vals.data(), ctx, ch, 2, 512);
+        }
         float peak = 0.0f;
         bool allFinite = true;
         for (float x : L)
