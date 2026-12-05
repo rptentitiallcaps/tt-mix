@@ -30,8 +30,8 @@ BiquadCoeffs EqModule::makeCoeffs (int band, const BandParams& p, double sr) noe
         case BandType::HighPass:  return p.on ? BiquadCoeffs::highPass (sr, p.freq, p.q) : BiquadCoeffs {};
         case BandType::LowPass:   return p.on ? BiquadCoeffs::lowPass (sr, p.freq, p.q) : BiquadCoeffs {};
         case BandType::LowShelf:  return BiquadCoeffs::lowShelf (sr, p.freq, p.q, gain);
-        case BandType::HighShelf: return BiquadCoeffs::highShelf (sr, p.freq, p.q, gain);
-        case BandType::Peak:      return BiquadCoeffs::peak (sr, p.freq, p.q, gain);
+        case BandType::HighShelf: return BiquadCoeffs::highShelfMatched (sr, p.freq, p.q, gain);
+        case BandType::Peak:      return BiquadCoeffs::peakMatched (sr, p.freq, p.q, gain);
     }
     return {};
 }
@@ -62,16 +62,17 @@ void EqModule::reset() noexcept
             st.reset();
 }
 
-void EqModule::advanceSmoothing() noexcept
+bool EqModule::advanceSmoothing() noexcept
 {
     if (needsSnap)
     {
         current = target;
         needsSnap = false;
-        return;
+        return true;
     }
 
     const double k = smoothCoef;
+    bool changed = false;
     for (size_t b = 0; b < (size_t) numBands; ++b)
     {
         auto& c = current[b];
@@ -82,8 +83,13 @@ void EqModule::advanceSmoothing() noexcept
         {
             const float tGain = t.on ? t.gainDb : 0.0f;
             const float cGain = c.on ? c.gainDb : 0.0f;
-            c.gainDb = cGain + (float) ((tGain - cGain) * k);
-            c.on = true;
+            const float nextGain = std::abs (tGain - cGain) < 1.0e-4f ? tGain : cGain + (float) ((tGain - cGain) * k);
+            if (nextGain != c.gainDb || ! c.on)
+            {
+                c.gainDb = nextGain;
+                c.on = true;
+                changed = true;
+            }
         }
         else
         {
@@ -91,14 +97,38 @@ void EqModule::advanceSmoothing() noexcept
             if (t.on && ! c.on)
                 for (auto& st : states[b])
                     st.reset();
-            c.on = t.on;
+            if (c.on != t.on)
+            {
+                c.on = t.on;
+                changed = true;
+            }
             c.gainDb = 0.0f;
         }
 
-        const double logF = std::log (c.freq) + (std::log (t.freq) - std::log (c.freq)) * k;
-        c.freq = (float) std::exp (logF);
-        c.q = c.q + (float) ((t.q - c.q) * k);
+        if (std::abs (t.freq - c.freq) > 1.0e-3f)
+        {
+            const double logF = std::log (c.freq) + (std::log (t.freq) - std::log (c.freq)) * k;
+            c.freq = (float) std::exp (logF);
+            changed = true;
+        }
+        else if (c.freq != t.freq)
+        {
+            c.freq = t.freq;
+            changed = true;
+        }
+
+        if (std::abs (t.q - c.q) > 1.0e-4f)
+        {
+            c.q = c.q + (float) ((t.q - c.q) * k);
+            changed = true;
+        }
+        else if (c.q != t.q)
+        {
+            c.q = t.q;
+            changed = true;
+        }
     }
+    return changed;
 }
 
 void EqModule::updateCoeffs() noexcept
@@ -114,8 +144,8 @@ void EqModule::process (float* const* channels, int numChannels, int numSamples)
     for (int start = 0; start < numSamples; start += chunk)
     {
         const int n = std::min (chunk, numSamples - start);
-        advanceSmoothing();
-        updateCoeffs();
+        if (advanceSmoothing())
+            updateCoeffs();
 
         for (int b = 0; b < numBands; ++b)
         {

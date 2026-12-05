@@ -60,5 +60,16 @@ private:
     std::vector<FactoryPreset> factory;
     juce::String currentName;
     std::map<int, juce::String> moduleNames;
+
+    // Cached user preset scans to avoid repeated disk I/O during UI refresh.
+    struct UserChainEntry
+    {
+        juce::String name;
+        int role = -1, instrument = -1;
+        juce::File file;
+    };
+    mutable bool chainCacheValid = false;
+    mutable std::vector<UserChainEntry> userChainCache;
+    mutable std::map<int, juce::Array<Entry>> userModuleCache;
 };
 } // namespace ttmix

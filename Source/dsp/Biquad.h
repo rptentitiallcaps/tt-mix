@@ -33,6 +33,97 @@ struct BiquadCoeffs
                           1.0 + alpha / A, -2.0 * c, 1.0 - alpha / A);
     }
 
+    // Vicanek matched peaking filter: avoids frequency cramping near Nyquist.
+    static BiquadCoeffs peakMatched (double sr, double freq, double q, double gainDb) noexcept
+    {
+        if (std::abs (gainDb) < 1.0e-5)
+            return {};
+        const double G = std::pow (10.0, gainDb / 20.0);
+        const double f0 = clampFreq (sr, freq);
+        const double w0 = 2.0 * pi * f0 / sr;
+        const double qEff = std::max (0.1, q);
+        const double d = 1.0 / (2.0 * qEff * std::sqrt (G));
+        const double expDw = std::exp (-d * w0);
+        const double a1 = d <= 1.0 ? -2.0 * expDw * std::cos (std::sqrt (std::max (0.0, 1.0 - d * d)) * w0)
+                                   : -2.0 * expDw * std::cosh (std::sqrt (std::max (0.0, d * d - 1.0)) * w0);
+        const double a2 = std::exp (-2.0 * d * w0);
+
+        const double A0 = (1.0 + a1 + a2) * (1.0 + a1 + a2);
+        const double A1 = (1.0 - a1 + a2) * (1.0 - a1 + a2);
+        const double A2 = -4.0 * a2;
+
+        const double s = std::sin (0.5 * w0);
+        const double phi1 = s * s;
+        const double phi0 = 1.0 - phi1;
+        const double phi2 = 4.0 * phi0 * phi1;
+        if (phi2 < 1.0e-12)
+            return peak (sr, freq, q, gainDb);
+
+        const double B0 = A0;
+        const double B1 = A1;
+        const double B2 = (G * G * (A0 * phi0 + A1 * phi1 + A2 * phi2) - B0 * phi0 - B1 * phi1) / phi2;
+
+        const double s0 = std::sqrt (std::max (0.0, B0));
+        const double s1 = std::sqrt (std::max (0.0, B1));
+        const double W = 0.5 * (s0 + s1);
+        const double b1 = 0.5 * (s0 - s1);
+        const double disc = std::max (0.0, W * W + B2);
+        const double b0 = 0.5 * (W + std::sqrt (disc));
+        const double b2 = W - b0;
+        return { b0, b1, b2, a1, a2 };
+    }
+
+    // Vicanek matched high-shelf: stays smooth up to & above Nyquist (works for 2.5..40 kHz Air EQ too).
+    static BiquadCoeffs highShelfMatched (double sr, double freq, double q, double gainDb) noexcept
+    {
+        if (std::abs (gainDb) < 1.0e-5)
+            return {};
+        const double G = std::pow (10.0, gainDb / 20.0);
+        const double fc = std::max (20.0, freq);
+        const double fPole = clampFreq (sr, fc);
+        const double wPole = 2.0 * pi * fPole / sr;
+        const double d = 1.0 / (2.0 * std::max (0.25, q));
+        const double expDw = std::exp (-d * wPole);
+        const double a1 = d <= 1.0 ? -2.0 * expDw * std::cos (std::sqrt (std::max (0.0, 1.0 - d * d)) * wPole)
+                                   : -2.0 * expDw * std::cosh (std::sqrt (std::max (0.0, d * d - 1.0)) * wPole);
+        const double a2 = std::exp (-2.0 * d * wPole);
+
+        const double A0 = (1.0 + a1 + a2) * (1.0 + a1 + a2);
+        const double A1 = (1.0 - a1 + a2) * (1.0 - a1 + a2);
+        const double A2 = -4.0 * a2;
+
+        const double fNyq = sr * 0.5;
+        const double rNyq = fNyq / fc;
+        const double rNyq4 = rNyq * rNyq * rNyq * rNyq;
+        const double gNyq2 = (1.0 + G * G * rNyq4) / (1.0 + rNyq4);
+
+        const double fMid = std::min (fc, sr * 0.35);
+        const double wMid = 2.0 * pi * fMid / sr;
+        const double rMid = fMid / fc;
+        const double rMid4 = rMid * rMid * rMid * rMid;
+        const double gMid2 = (1.0 + G * G * rMid4) / (1.0 + rMid4);
+
+        const double s = std::sin (0.5 * wMid);
+        const double phi1 = s * s;
+        const double phi0 = 1.0 - phi1;
+        const double phi2 = 4.0 * phi0 * phi1;
+        if (phi2 < 1.0e-12)
+            return highShelf (sr, freq, q, gainDb);
+
+        const double B0 = A0;
+        const double B1 = A1 * gNyq2;
+        const double B2 = (gMid2 * (A0 * phi0 + A1 * phi1 + A2 * phi2) - B0 * phi0 - B1 * phi1) / phi2;
+
+        const double s0 = std::sqrt (std::max (0.0, B0));
+        const double s1 = std::sqrt (std::max (0.0, B1));
+        const double W = 0.5 * (s0 + s1);
+        const double b1 = 0.5 * (s0 - s1);
+        const double disc = std::max (0.0, W * W + B2);
+        const double b0 = 0.5 * (W + std::sqrt (disc));
+        const double b2 = W - b0;
+        return { b0, b1, b2, a1, a2 };
+    }
+
     static BiquadCoeffs lowShelf (double sr, double freq, double q, double gainDb) noexcept
     {
         const double A = std::pow (10.0, gainDb / 40.0);

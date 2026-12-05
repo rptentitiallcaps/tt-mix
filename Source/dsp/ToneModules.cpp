@@ -80,6 +80,8 @@ public:
         outS.setTime (sr, 20.0);
         for (auto& d : dc)
             d.prepare (sr);
+        for (auto& c : hfComp)
+            c.set (BiquadCoeffs::highShelfMatched (sr, 9500.0, 0.707, 1.8));
         reset();
     }
     void reset() noexcept override
@@ -92,6 +94,8 @@ public:
             f.reset();
         for (auto& f : high)
             f.reset();
+        for (auto& c : hfComp)
+            c.reset();
         driveS.snap (-1.0f);
         lastTone = -1000.0f;
     }
@@ -139,6 +143,8 @@ public:
                 float y = adaa[(size_t) c].process (shape, x * g * pre) * comp;
                 if (needsDc)
                     y = dc[(size_t) c].process (y);
+                // Compensate ADAA high-frequency sinc roll-off so treble stays open.
+                y = hfComp[(size_t) c].process (y);
                 y = high[(size_t) c].process (low[(size_t) c].process (y));
                 ch[c][i] = (x + (y - x) * m) * o;
             }
@@ -150,7 +156,7 @@ private:
     Shape shape = Shape::Tape;
     std::array<Adaa, 2> adaa;
     std::array<DcBlocker, 2> dc;
-    std::array<Biquad, 2> low, high;
+    std::array<Biquad, 2> low, high, hfComp;
     Smooth driveS, mixS, outS;
     float lastTone = -1000.0f;
 };

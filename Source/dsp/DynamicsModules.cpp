@@ -84,12 +84,15 @@ private:
 class DeEsser final : public ModuleDsp
 {
 public:
-    enum { frequency, threshold, range, mode };
+    enum { frequency, threshold, range, mode, scMode, listen, relative };
 
     void prepare (double sr, int, int) override
     {
         sampleRate = sr;
         env.setTimes (sr, 0.3, 40.0);
+        broadEnv.setTimes (sr, 5.0, 60.0);
+        grAtt = onePoleCoef (sr, 0.4);
+        grRel = onePoleCoef (sr, 20.0);
         freq.setTime (sr, 30.0);
         reset();
     }
@@ -99,6 +102,7 @@ public:
             f.reset();
         detect.reset();
         env.env = 0.0f;
+        broadEnv.env = 0.0f;
         gr = 0.0f;
         freq.snap (-1.0f);
     }
@@ -108,6 +112,9 @@ public:
             freq.snap (v[frequency]);
         freq.set (v[frequency]);
         const bool wide = choiceIndex (v[mode], 2) == 1;
+        const bool bp = choiceIndex (v[scMode], 2) == 1;
+        const bool listenSc = isOn (v[listen]);
+        const bool relMode = isOn (v[relative]);
         float maxGr = 0.0f;
 
         for (int start = 0; start < n; start += 32)
@@ -117,26 +124,34 @@ public:
             const auto lp = BiquadCoeffs::lowPass (sampleRate, f, 0.707);
             for (auto& s : split)
                 s.set (lp);
-            detect.set (BiquadCoeffs::highPass (sampleRate, f, 0.707));
+            detect.set (bp ? BiquadCoeffs::bandPass (sampleRate, f, 1.4) : BiquadCoeffs::highPass (sampleRate, f, 0.707));
 
             for (int i = start; i < end; ++i)
             {
                 const float mono = nch > 1 ? 0.5f * (ch[0][i] + ch[1][i]) : ch[0][i];
-                const float levelDb = gainToDb (env.process (detect.process (mono)));
-                const float target = clampf ((levelDb - v[threshold]) * 0.75f, 0.0f, v[range]);
-                gr += (target > gr ? 0.5f : 0.02f) * (target - gr);
+                const float sc = detect.process (mono);
+                const float scDb = gainToDb (env.process (sc));
+                const float refDb = relMode ? gainToDb (broadEnv.process (mono)) : 0.0f;
+                const float effectiveDb = relMode ? (scDb - refDb) : scDb;
+                const float thresh = relMode ? (v[threshold] * 0.5f) : v[threshold];
+                const float target = clampf ((effectiveDb - thresh) * 0.75f, 0.0f, v[range]);
+                gr += (target > gr ? grAtt : grRel) * (target - gr);
                 const float g = dbToGain (-gr);
 
                 for (int c = 0; c < nch && c < 2; ++c)
                 {
-                    const float x = ch[c][i];
-                    if (wide)
+                    if (listenSc)
                     {
-                        ch[c][i] = x * g;
+                        ch[c][i] = sc;
+                    }
+                    else if (wide)
+                    {
+                        ch[c][i] = ch[c][i] * g;
                     }
                     else
                     {
                         // Complementary split: low + high == input when g == 1.
+                        const float x = ch[c][i];
                         const float low = split[(size_t) c].process (x);
                         ch[c][i] = low + (x - low) * g;
                     }
@@ -151,8 +166,9 @@ private:
     double sampleRate = 44100.0;
     std::array<Biquad, 2> split;
     Biquad detect;
-    EnvFollower env;
+    EnvFollower env, broadEnv;
     Smooth freq;
+    float grAtt = 0.1f, grRel = 0.01f;
     float gr = 0.0f;
 };
 
@@ -466,6 +482,9 @@ ModuleInfo makeDeEsserInfo()
                  P::db ("deess_threshold", "DeEsser Threshold", "Threshold", -60.0f, 0.0f, -30.0f),
                  P::db ("deess_range", "DeEsser Range", "Range", 0.0f, 24.0f, 10.0f),
                  P::choice ("deess_mode", "DeEsser Mode", "Mode", "Split|Wide", 0),
+                 P::choice ("deess_sc", "DeEsser Sidechain", "Detect", "HP|BP", 0),
+                 P::toggle ("deess_listen", "DeEsser Listen", "Nghe x\xc3\xac", false),
+                 P::toggle ("deess_rel", "DeEsser Relative", "T\xc6\xb0\xc6\xa1ng \xc4\x91\xe1\xbb\x91i", false),
              },
              [] { return std::make_unique<DeEsser>(); }, MeterKind::GainReduction };
 }

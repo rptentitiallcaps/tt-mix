@@ -40,7 +40,7 @@ public:
 private:
     static constexpr int chunk = 32;
 
-    void advanceSmoothing() noexcept;
+    bool advanceSmoothing() noexcept;
     void updateCoeffs() noexcept;
 
     double sampleRate = 44100.0;
