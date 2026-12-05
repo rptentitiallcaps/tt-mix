@@ -472,4 +472,95 @@ void VocalPitchEditor::render (std::vector<float>& output) const
         }
     }
 }
+
+bool VocalPitchEditor::splitBlobAt (int blobIndex, int samplePos)
+{
+    if (blobIndex < 0 || blobIndex >= (int) blobs.size() || frames.empty())
+        return false;
+    const auto orig = blobs[(size_t) blobIndex];
+    const int minHalf = std::max (64, (int) std::lround (sr * 0.020)); // >= 20 ms each half
+    if (samplePos - orig.startSample < minHalf || orig.endSample - samplePos < minHalf)
+        return false;
+
+    auto recomputeMedian = [this] (NoteBlob& nb) {
+        nb.firstFrame = std::clamp (nb.startSample / std::max (1, hopSize), 0, (int) frames.size() - 1);
+        nb.lastFrame = std::clamp (nb.endSample / std::max (1, hopSize), nb.firstFrame, (int) frames.size() - 1);
+        std::vector<float> notes;
+        for (int i = nb.firstFrame; i <= nb.lastFrame; ++i)
+            if (frames[(size_t) i].voiced)
+                notes.push_back (frames[(size_t) i].midiNote);
+        if (! notes.empty())
+        {
+            std::nth_element (notes.begin(), notes.begin() + (ptrdiff_t) (notes.size() / 2), notes.end());
+            nb.medianMidi = notes[notes.size() / 2];
+        }
+    };
+
+    NoteBlob left = orig;
+    left.endSample = samplePos;
+    recomputeMedian (left);
+
+    NoteBlob right = orig;
+    right.startSample = samplePos;
+    recomputeMedian (right);
+
+    blobs[(size_t) blobIndex] = left;
+    blobs.insert (blobs.begin() + (ptrdiff_t) (blobIndex + 1), right);
+    for (size_t i = 0; i < blobs.size(); ++i)
+        blobs[i].id = (int) i;
+    return true;
+}
+
+bool VocalPitchEditor::joinBlobs (int firstBlobIndex)
+{
+    if (firstBlobIndex < 0 || firstBlobIndex + 1 >= (int) blobs.size() || frames.empty())
+        return false;
+    NoteBlob& a = blobs[(size_t) firstBlobIndex];
+    const NoteBlob& b = blobs[(size_t) (firstBlobIndex + 1)];
+    a.endSample = std::max (a.endSample, b.endSample);
+    a.firstFrame = std::clamp (a.startSample / std::max (1, hopSize), 0, (int) frames.size() - 1);
+    a.lastFrame = std::clamp (a.endSample / std::max (1, hopSize), a.firstFrame, (int) frames.size() - 1);
+    std::vector<float> notes;
+    for (int i = a.firstFrame; i <= a.lastFrame; ++i)
+        if (frames[(size_t) i].voiced)
+            notes.push_back (frames[(size_t) i].midiNote);
+    if (! notes.empty())
+    {
+        std::nth_element (notes.begin(), notes.begin() + (ptrdiff_t) (notes.size() / 2), notes.end());
+        a.medianMidi = notes[notes.size() / 2];
+    }
+    blobs.erase (blobs.begin() + (ptrdiff_t) (firstBlobIndex + 1));
+    for (size_t i = 0; i < blobs.size(); ++i)
+        blobs[i].id = (int) i;
+    return true;
+}
+
+void VocalPitchEditor::renderBlobAudition (int blobIndex, std::vector<float>& output) const
+{
+    output.clear();
+    if (blobIndex < 0 || blobIndex >= (int) blobs.size() || source.empty())
+        return;
+    const auto& b = blobs[(size_t) blobIndex];
+    const int nTotal = (int) source.size();
+    const int maxLen = std::max (512, (int) std::lround (sr * 0.35)); // ~350 ms crisp preview
+    const int s0 = std::clamp (b.startSample, 0, nTotal - 1);
+    const int s1 = std::min (nTotal, std::min (b.endSample, s0 + maxLen));
+    const int len = s1 - s0;
+    if (len <= 64)
+        return;
+
+    std::vector<float> full;
+    render (full);
+    if ((int) full.size() < s1)
+        return;
+    output.assign (full.begin() + s0, full.begin() + s1);
+    // Short 8 ms fade in/out so audition snippet never clicks.
+    const int fade = std::min (len / 4, std::max (32, (int) std::lround (sr * 0.008)));
+    for (int i = 0; i < fade; ++i)
+    {
+        const float w = 0.5f * (1.0f - std::cos (kPi * (float) i / (float) fade));
+        output[(size_t) i] *= w;
+        output[(size_t) (len - 1 - i)] *= w;
+    }
+}
 } // namespace ttmix::dsp

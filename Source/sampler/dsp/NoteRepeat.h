@@ -58,6 +58,7 @@ public:
     void start (int offset) noexcept
     {
         active = true;
+        stepCounter = 0;
         if (grid)
         {
             const double at = blockPpq + offset / samplesPerBeat;
@@ -72,17 +73,22 @@ public:
     void stop() noexcept { active = false; }
     bool isActive() const noexcept { return active; }
 
+    void setSwing (float s) noexcept { swing = std::clamp (s, 0.0f, 0.75f); }
+    float getSwing() const noexcept { return swing; }
+
     // Samples from `offset` in this block to the next repeat (0 = now).
     int samplesToNext (int offset) const noexcept
     {
-        const double d = grid ? (nextBeat - blockPpq) * samplesPerBeat - offset
-                              : nextSample - (double) (blockStart + offset);
+        const double swingBeats = (swing > 0.0f && isOddNext()) ? (double) swing * 0.5 * beats() : 0.0;
+        const double d = grid ? ((nextBeat + swingBeats) - blockPpq) * samplesPerBeat - offset
+                              : (nextSample + swingBeats * samplesPerBeat) - (double) (blockStart + offset);
         return d <= 0.0 ? 0 : (int) std::min (1.0e9, std::ceil (d - 1.0e-6));
     }
 
     // The repeat due at this point played: schedules the next.
     void fired() noexcept
     {
+        ++stepCounter;
         if (grid)
             nextBeat += beats();
         else
@@ -90,10 +96,22 @@ public:
     }
 
 private:
+    bool isOddNext() const noexcept
+    {
+        if (grid)
+        {
+            const int64_t idx = (int64_t) std::llround (nextBeat / beats());
+            return (idx & 1) != 0;
+        }
+        return (stepCounter & 1) == 0;
+    }
+
     int step = defaultStep;
+    float swing = 0.0f;
+    int64_t stepCounter = 0;
     bool active = false, grid = false;
-    int64_t blockStart = 0;
     double samplesPerBeat = 22050.0, blockPpq = 0.0;
+    int64_t blockStart = 0;
     double nextBeat = 0.0, nextSample = 0.0;
 };
 } // namespace ttmix::sampler

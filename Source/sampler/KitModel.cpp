@@ -1,4 +1,5 @@
 #include "KitModel.h"
+#include "SharedSync.h"
 #include "dsp/KeyZones.h"
 #include "SampleLoader.h"
 #include "Recipes.h"
@@ -404,6 +405,7 @@ void KitModel::setSong (const SongSettings& sg)
     song = sg;
     song.tempo = juce::jlimit (40.0, 240.0, song.tempo);
     song.key = juce::jlimit (-1, 11, song.key);
+    ttmix::SharedSync::get().publishSong (song.key, song.minor, currentTempo());
     publish();
 }
 

@@ -36,6 +36,10 @@ private:
     void showOverview (bool show);
     void showFrequencyMap (bool show);
     void showPitchView (bool show);
+    void toggleAutoUnmask();
+    void applyMasterTarget (int targetIdx);
+    void showProfileMenu();
+    void updateContextualButtons();
 
     TTMixProcessor& processor;
     ui::TTLookAndFeel lookAndFeel;
@@ -46,7 +50,10 @@ private:
     juce::Label title;
     juce::ComboBox roleBox;
     juce::ComboBox presetBox;
-    juce::TextButton prevPreset { "<" }, nextPreset { ">" }, savePreset;
+    juce::TextButton prevPreset { "<" }, nextPreset { ">" }, savePreset, profileBtn;
+    juce::TextButton autoUnmaskBtn, targetYtBtn, targetSpBtn, targetClubBtn;
+    std::unique_ptr<juce::FileChooser> profileChooser;
+    uint32_t lastSharedSyncSeq = 0;
     juce::TextButton abA { "A" }, abB { "B" };
     juce::TextButton undoButton, redoButton;
     ui::Switch bypass;

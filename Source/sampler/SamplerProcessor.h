@@ -72,6 +72,8 @@ public:
     bool getRepeat() const noexcept { return repeat.load(); }
     void setRepeatStep (int i) { repeatStep.store (juce::jlimit (0, NoteRepeat::numSteps - 1, i)); }
     int getRepeatStep() const noexcept { return repeatStep.load(); }
+    void setRepeatSwing (float s) { repeatSwing.store (juce::jlimit (0.0f, 0.75f, s)); }
+    float getRepeatSwing() const noexcept { return repeatSwing.load(); }
     // The keys' own sound: the root note follows the sample once it is analysed. Message thread.
     void assignKeysSound (const juce::File&, Tag);
     // Several sounds on the keys (a folder dropped on them): each on the note in its name
@@ -175,6 +177,7 @@ private:
     std::array<int, 128> keyEvents {};
     std::atomic<bool> repeat { false };
     std::atomic<int> repeatStep { NoteRepeat::defaultStep };
+    std::atomic<float> repeatSwing { 0.0f };
     std::array<float, numPads> uiHeld {};   // audio thread: velocity of pads held in the UI (0 = up)
     std::array<float, numPads> midiHeld {}; // audio thread: velocity of pads held by MIDI notes
     int numHeld = 0;                        // pads held by either

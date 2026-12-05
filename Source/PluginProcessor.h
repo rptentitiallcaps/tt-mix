@@ -117,15 +117,20 @@ public:
 
   float readParam(const char *id) const noexcept;
 
-    // ZAI DIEU (Melodyne) lock-free live capture & audition playback (zero audio-thread alloc).
+    // ZAI DIEU (Melodyne) lock-free live capture, audition & DAW host-sync playback.
     void startZaiCapture();
     void stopZaiCapture();
     bool isZaiCapturing() const noexcept { return zaiCapturing.load(); }
     bool consumeZaiCapture (std::vector<float>& outMono, double& outSampleRate);
+    void commitZaiBuffer (const std::vector<float>& mono);
     void startZaiPreview (const std::vector<float>& mono, int startSample = 0);
     void stopZaiPreview();
     bool isZaiPlaying() const noexcept { return zaiPlaying.load(); }
     int getZaiPlayPos() const noexcept { return zaiPlayPos.load(); }
+    void setZaiHostSync (bool on) noexcept { zaiHostSync.store (on); }
+    bool isZaiHostSync() const noexcept { return zaiHostSync.load(); }
+    void setZaiRouteThruChain (bool on) noexcept { zaiRouteThruChain.store (on); }
+    bool isZaiRouteThruChain() const noexcept { return zaiRouteThruChain.load(); }
 
 private:
   static constexpr const char *orderProperty = "moduleOrder";
@@ -216,7 +221,9 @@ private:
     std::vector<float> zaiCaptureBuf, zaiPlayBuf;
     juce::SpinLock zaiLock;
     std::atomic<bool> zaiCapturing { false }, zaiCaptureReady { false }, zaiPlaying { false };
+    std::atomic<bool> zaiHostSync { false }, zaiRouteThruChain { true };
     std::atomic<int> zaiCaptureLen { 0 }, zaiPlayPos { 0 }, zaiPlayLen { 0 };
+    std::atomic<int64_t> zaiCaptureOriginSample { 0 };
     float linkCoef = 0.0f;
     juce::String trackName;
 

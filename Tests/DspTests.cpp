@@ -11,6 +11,8 @@
 #include "dsp/Modules.h"
 #include "dsp/ModulePresets.h"
 #include "dsp/VocalPitchEditor.h"
+#include "SharedSync.h"
+#include "sampler/dsp/NoteRepeat.h"
 #include "sampler/dsp/SamplerEngine.h"
 #include "sampler/dsp/NoteRepeat.h"
 #include "sampler/dsp/Scales.h"
@@ -3177,6 +3179,46 @@ int main (int argc, char** argv)
     testStretch();
     testStageABCD();
     testVocalPitchEditor();
+
+    // Full-upgrade verification: NoteRepeat Swing, VocalPitchEditor split/join, SharedSync.
+    {
+        ttmix::sampler::NoteRepeat nr;
+        nr.setStep (3); // 1/16 = 0.25 beats
+        nr.setSwing (0.50f);
+        nr.beginBlock (0, 120.0, 48000.0, 0.0); // 24000 samples/beat -> 6000 samples per 1/16
+        nr.start (0);
+        const int s1 = nr.samplesToNext (0); // odd step 1 -> delayed by 0.5*0.5*6000 = +1500 => 7500
+        nr.fired();
+        const int s2 = nr.samplesToNext (0); // even step 2 -> straight => 12000
+        check (s1 > 7000 && s1 < 8000, "NoteRepeat Swing delays odd step", (double) s1);
+        check (s2 > 11800 && s2 < 12200, "NoteRepeat Swing keeps even step on grid", (double) s2);
+    }
+    {
+        // Split & Join on a 1.0 s 220 Hz sine
+        const double sr = 48000.0;
+        std::vector<float> sine ((size_t) sr, 0.0f);
+        for (size_t i = 0; i < sine.size(); ++i)
+            sine[i] = 0.5f * std::sin (2.0 * 3.14159265358979323846 * 220.0 * (double) i / sr);
+        ttmix::dsp::VocalPitchEditor vpe;
+        vpe.analyze (sine.data(), (int) sine.size(), sr);
+        const int before = (int) vpe.getBlobs().size();
+        const bool didSplit = before >= 1 && vpe.splitBlobAt (0, (vpe.getBlobs()[0].startSample + vpe.getBlobs()[0].endSample) / 2);
+        const int afterSplit = (int) vpe.getBlobs().size();
+        const bool didJoin = didSplit && vpe.joinBlobs (0);
+        const int afterJoin = (int) vpe.getBlobs().size();
+        check (didSplit && afterSplit == before + 1, "VocalPitchEditor splitBlobAt splits blob", (double) afterSplit);
+        check (didJoin && afterJoin == before, "VocalPitchEditor joinBlobs rejoins blob", (double) afterJoin);
+        std::vector<float> aud;
+        vpe.renderBlobAudition (0, aud);
+        check (! aud.empty() && aud.size() <= (size_t) (sr * 0.4), "VocalPitchEditor renderBlobAudition produces snippet", (double) aud.size());
+    }
+    {
+        auto& sync = ttmix::SharedSync::get();
+        sync.publishSong (2, true, 128.0);
+        const auto snap = sync.readSong();
+        check (snap.valid && snap.keyTonic == 2 && snap.isMinor && std::abs (snap.bpm - 128.0) < 0.1,
+               "SharedSync cross-plugin song key/BPM round-trip", snap.bpm);
+    }
 
     std::printf (failures == 0 ? "All DSP tests passed\n" : "%d DSP test(s) failed\n", failures);
     return failures == 0 ? 0 : 1;

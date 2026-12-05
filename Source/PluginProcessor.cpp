@@ -393,6 +393,7 @@ void TTMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
 
     // Host context for tempo-synced and sidechain modules.
     dsp::ProcessContext ctx;
+    int64_t hostSamplePos = -1;
     if (auto* head = getPlayHead())
     {
         if (auto pos = head->getPosition())
@@ -404,6 +405,8 @@ void TTMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
                 ctx.ppqAtStart = *ppq;
                 ctx.hasPosition = true;
             }
+            if (auto tis = pos->getTimeInSamples())
+                hostSamplePos = *tis;
             ctx.playing = pos->getIsPlaying();
         }
     }
@@ -468,6 +471,8 @@ void TTMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         if (lock.isLocked())
         {
             int pos = zaiCaptureLen.load (std::memory_order_relaxed);
+            if (pos == 0 && hostSamplePos >= 0)
+                zaiCaptureOriginSample.store (hostSamplePos, std::memory_order_relaxed);
             const int cap = (int) zaiCaptureBuf.size();
             for (int i = 0; i < numSamples && pos < cap; ++i)
                 zaiCaptureBuf[(size_t) pos++] = numChannels > 1 ? 0.5f * (channels[0][i] + channels[1][i]) : channels[0][i];
@@ -477,6 +482,50 @@ void TTMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
                 zaiCapturing.store (false, std::memory_order_release);
                 zaiCaptureReady.store (true, std::memory_order_release);
             }
+        }
+    }
+    else if (zaiHostSync.load (std::memory_order_acquire) && ctx.playing && hostSamplePos >= 0)
+    {
+        // DAW Host-Sync playback: inject tuned ZAI DIEU buffer BEFORE the mix chain so it flows
+        // through EQ / Comp / DeEss / Delay / Reverb locked to the DAW timeline.
+        const juce::SpinLock::ScopedTryLockType lock (zaiLock);
+        if (lock.isLocked())
+        {
+            const int len = juce::jmin (zaiPlayLen.load (std::memory_order_relaxed), (int) zaiPlayBuf.size());
+            const int64_t rel = hostSamplePos - zaiCaptureOriginSample.load (std::memory_order_relaxed);
+            if (len > 0 && rel < (int64_t) len && rel + numSamples > 0)
+            {
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    const int64_t idx = rel + i;
+                    if (idx >= 0 && idx < len)
+                    {
+                        const float s = zaiPlayBuf[(size_t) idx];
+                        for (int ch = 0; ch < numChannels; ++ch)
+                            channels[ch][i] = s;
+                    }
+                }
+                zaiPlayPos.store ((int) std::clamp<int64_t> (rel + numSamples, 0, len), std::memory_order_release);
+            }
+        }
+    }
+    else if (zaiPlaying.load (std::memory_order_acquire) && zaiRouteThruChain.load (std::memory_order_acquire))
+    {
+        // Manual audition routed through the mix chain.
+        const juce::SpinLock::ScopedTryLockType lock (zaiLock);
+        if (lock.isLocked())
+        {
+            int pos = zaiPlayPos.load (std::memory_order_relaxed);
+            const int len = juce::jmin (zaiPlayLen.load (std::memory_order_relaxed), (int) zaiPlayBuf.size());
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const float s = pos < len ? zaiPlayBuf[(size_t) pos++] : 0.0f;
+                for (int ch = 0; ch < numChannels; ++ch)
+                    channels[ch][i] = s;
+            }
+            zaiPlayPos.store (pos, std::memory_order_release);
+            if (pos >= len)
+                zaiPlaying.store (false, std::memory_order_release);
         }
     }
     const double blockCoef = std::exp (-(double) numSamples / (2.0 * currentSampleRate)); // ~2 s average
@@ -526,8 +575,8 @@ void TTMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
             if (! std::isfinite (channels[ch][i]))
                 channels[ch][i] = 0.0f;
 
-    // ZAI DIEU audition playback (replaces output cleanly when user clicks NGHE in ZAI DIEU tab).
-    if (zaiPlaying.load (std::memory_order_acquire))
+    // ZAI DIEU dry audition playback (only when not routing through mix chain).
+    if (zaiPlaying.load (std::memory_order_acquire) && ! zaiRouteThruChain.load (std::memory_order_acquire))
     {
         const juce::SpinLock::ScopedTryLockType lock (zaiLock);
         if (lock.isLocked())
@@ -852,6 +901,18 @@ bool TTMixProcessor::consumeZaiCapture (std::vector<float>& outMono, double& out
     outMono.assign (zaiCaptureBuf.begin(), zaiCaptureBuf.begin() + len);
     outSampleRate = currentSampleRate > 0.0 ? currentSampleRate : 48000.0;
     return true;
+}
+
+void TTMixProcessor::commitZaiBuffer (const std::vector<float>& mono)
+{
+    if (mono.empty())
+        return;
+    const juce::SpinLock::ScopedLockType lock (zaiLock);
+    const int len = (int) std::min (mono.size(), zaiPlayBuf.size());
+    if (len <= 0)
+        return;
+    std::copy (mono.begin(), mono.begin() + len, zaiPlayBuf.begin());
+    zaiPlayLen.store (len);
 }
 
 void TTMixProcessor::startZaiPreview (const std::vector<float>& mono, int startSample)

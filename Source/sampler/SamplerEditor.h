@@ -361,7 +361,29 @@ private:
     juce::OwnedArray<juce::TextButton> bankButtons;
     juce::TextButton shuffleKitButton, shuffleKeysButton, splitOutButton;
     juce::TextButton keysButton, loopButton, layoutButton;
-    juce::ComboBox repeatBox;
+    juce::ComboBox repeatBox, swingBox;
+    class MidiDragButton : public juce::TextButton
+    {
+    public:
+        std::function<juce::File()> onMakeFile;
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (dragged || e.getDistanceFromDragStart() < 6 || ! onMakeFile)
+                return;
+            dragged = true;
+            const auto f = onMakeFile();
+            if (f.existsAsFile())
+                juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this);
+        }
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            dragged = false;
+            juce::TextButton::mouseUp (e);
+        }
+    private:
+        bool dragged = false;
+    };
+    MidiDragButton midiDragButton;
     KeysSoundBox keysSound { *this };
     juce::OwnedArray<PadButton> pads;
     juce::Slider outKnob;

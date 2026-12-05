@@ -28,12 +28,20 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    bool keyPressed (const juce::KeyPress&) override;
 
 private:
     void loadAudioFile();
     void exportAudioFile();
     void toggleRecord();
     void togglePlay();
+    void toggleHostSync();
+    void splitSelected (int sampleOverride = -1);
+    void joinSelected();
+    void commitToProcessorIfSynced();
+    void pushUndo();
+    void undo();
+    void redo();
     void timerCallback() override;
     void autoPitchAll();
     void resetAll();
@@ -46,6 +54,7 @@ private:
     int hitTestBlob (juce::Point<float> p) const noexcept;
     juce::Rectangle<float> rollBounds() const noexcept;
     float xOfTime (double sec, juce::Rectangle<float> r) const noexcept;
+    double timeOfX (float x, juce::Rectangle<float> r) const noexcept;
     float yOfMidi (float midi, juce::Rectangle<float> r) const noexcept;
 
     TTMixProcessor& processor;
@@ -60,6 +69,12 @@ private:
     int draggingBlobIdx = -1;
     float dragStartY = 0.0f;
     float dragStartTarget = 60.0f;
+    float lastAuditionMidi = -999.0f;
+    double lastAuditionMs = 0.0;
+    double scrubSec = 0.0;
+    uint32_t lastSyncSeq = 0;
+
+    std::vector<std::vector<dsp::NoteBlob>> undoStack, redoStack;
 
     double viewStartSec = 0.0;
     double viewDurSec = 12.0;
@@ -67,7 +82,7 @@ private:
 
     // Top bar
     juce::Label keyTag;
-    juce::TextButton autoPitchBtn, lockScaleBtn, resetBtn, recBtn, playBtn, loadBtn, exportBtn;
+    juce::TextButton autoPitchBtn, lockScaleBtn, splitBtn, joinBtn, resetBtn, hostSyncBtn, recBtn, playBtn, loadBtn, exportBtn;
 
     // Bottom bar: 3 style presets + 4 simplified Vietnamese sliders
     juce::TextButton guNatBtn, guFirmBtn, guRobBtn;

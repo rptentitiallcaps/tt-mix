@@ -1,4 +1,6 @@
 #include "PluginEditor.h"
+#include "SharedSync.h"
+#include "dsp/Modules.h"
 
 namespace ttmix
 {
@@ -64,6 +66,22 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
     savePreset.setTooltip (utf8 ("L\xc6\xb0u c\xc3\xa0i \xc4\x91\xe1\xba\xb7t hi\xe1\xbb\x87n t\xe1\xba\xa1i th\xc3\xa0nh preset"));
     savePreset.onClick = [this] { showSavePresetDialog(); };
 
+    profileBtn.setButtonText (utf8 ("H\xe1\xbb\x92 S\xc6\xa0"));
+    profileBtn.onClick = [this] { showProfileMenu(); };
+
+    autoUnmaskBtn.setButtonText (utf8 ("N\xc3\x89 GI\xe1\xbb\x8cNG"));
+    autoUnmaskBtn.setClickingTogglesState (true);
+    autoUnmaskBtn.setColour (juce::TextButton::buttonOnColourId, ui::colours::accent);
+    autoUnmaskBtn.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff0b0d11));
+    autoUnmaskBtn.onClick = [this] { toggleAutoUnmask(); };
+
+    targetYtBtn.setButtonText ("YT -14");
+    targetSpBtn.setButtonText ("SP -10");
+    targetClubBtn.setButtonText ("CLB -8");
+    targetYtBtn.onClick = [this] { applyMasterTarget (0); };
+    targetSpBtn.onClick = [this] { applyMasterTarget (1); };
+    targetClubBtn.onClick = [this] { applyMasterTarget (2); };
+
     abA.setTooltip (utf8 ("So s\xc3\xa1nh hai b\xe1\xba\xa3n c\xc3\xa0i \xc4\x91\xe1\xba\xb7t A v\xc3\xa0 B"));
     abA.onClick = [this] { processor.selectAB (0); updateABButtons(); refreshPresetList(); };
     abB.onClick = [this] { processor.selectAB (1); updateABButtons(); refreshPresetList(); };
@@ -73,9 +91,11 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
     undoButton.onClick = [this] { processor.getUndoManager().undo(); };
     redoButton.onClick = [this] { processor.getUndoManager().redo(); };
 
-    for (auto* c : std::initializer_list<juce::Component*> { &prevPreset, &nextPreset, &savePreset, &abA, &abB,
-                                                              &undoButton, &redoButton, &bypass })
+    for (auto* c : std::initializer_list<juce::Component*> { &prevPreset, &nextPreset, &savePreset, &profileBtn,
+                                                              &abA, &abB, &undoButton, &redoButton, &bypass })
         addAndMakeVisible (c);
+    for (auto* c : std::initializer_list<juce::Component*> { &autoUnmaskBtn, &targetYtBtn, &targetSpBtn, &targetClubBtn })
+        addChildComponent (c);
 
     strip.onSelect = [this] (int m) { selectModule (m); };
     addAndMakeVisible (strip);
@@ -562,6 +582,19 @@ void TTMixEditor::timerCallback()
     {
         refreshPresetList();
         showRole();
+        updateContextualButtons();
+    }
+
+    // Cross-plugin Key/Scale sync from Bep Anh Trung 2 -> realtime tune module.
+    const auto songSync = SharedSync::get().readSong();
+    if (songSync.valid && songSync.seq != lastSharedSyncSeq)
+    {
+        lastSharedSyncSeq = songSync.seq;
+        auto& apvts = processor.getApvts();
+        if (auto* pKey = apvts.getParameter ("tune_key"))
+            pKey->setValueNotifyingHost (pKey->convertTo0to1 ((float) songSync.keyTonic));
+        if (auto* pScale = apvts.getParameter ("tune_scale"))
+            pScale->setValueNotifyingHost (pScale->convertTo0to1 (songSync.isMinor ? 2.0f : 1.0f));
     }
 
     auto& undo = processor.getUndoManager();
@@ -802,7 +835,17 @@ void TTMixEditor::resized()
     presetBox.setBounds (header.removeFromLeft (148).reduced (3, 0));
     nextPreset.setBounds (header.removeFromLeft (24));
     header.removeFromLeft (6);
-    savePreset.setBounds (header.removeFromLeft (46));
+    savePreset.setBounds (header.removeFromLeft (40));
+    header.removeFromLeft (3);
+    profileBtn.setBounds (header.removeFromLeft (50));
+    header.removeFromLeft (4);
+    const auto ctxArea = header.removeFromLeft (142);
+    autoUnmaskBtn.setBounds (ctxArea.withWidth (78));
+    auto masterCtx = ctxArea;
+    targetYtBtn.setBounds (masterCtx.removeFromLeft (46).reduced (1, 0));
+    targetSpBtn.setBounds (masterCtx.removeFromLeft (46).reduced (1, 0));
+    targetClubBtn.setBounds (masterCtx.removeFromLeft (48).reduced (1, 0));
+    updateContextualButtons();
 
     bypass.setBounds (header.removeFromRight (78));
     header.removeFromRight (6);
@@ -885,5 +928,113 @@ juce::Rectangle<int> TTMixEditor::panelBounds() const
     const int tubeW = juce::jlimit (210, 260, (int) (work.getWidth() * 0.31f));
     work.removeFromRight (tubeW + 8);
     return work;
+}
+
+void TTMixEditor::updateContextualButtons()
+{
+    const int role = processor.getRole();
+    const bool isBeatOrBus = (role == (int) Role::Instrument || role == (int) Role::Bus);
+    const bool isMaster = (role == (int) Role::Master);
+    autoUnmaskBtn.setVisible (isBeatOrBus);
+    if (isBeatOrBus)
+        autoUnmaskBtn.setToggleState (processor.readParam ("unmask_on") > 0.5f, juce::dontSendNotification);
+    targetYtBtn.setVisible (isMaster);
+    targetSpBtn.setVisible (isMaster);
+    targetClubBtn.setVisible (isMaster);
+}
+
+void TTMixEditor::toggleAutoUnmask()
+{
+    const int unmaskIdx = dsp::moduleIndexForKey ("unmask");
+    if (unmaskIdx < 0)
+        return;
+    const bool on = autoUnmaskBtn.getToggleState();
+    if (on)
+    {
+        auto chain = processor.getChain();
+        if (std::find (chain.begin(), chain.end(), unmaskIdx) == chain.end())
+        {
+            chain.push_back (unmaskIdx);
+            processor.setChain (chain);
+        }
+    }
+    if (auto* p = processor.getApvts().getParameter ("unmask_on"))
+        p->setValueNotifyingHost (on ? 1.0f : 0.0f);
+    if (on)
+    {
+        if (auto* pAmt = processor.getApvts().getParameter ("unmask_amount"))
+            pAmt->setValueNotifyingHost (pAmt->convertTo0to1 (55.0f));
+    }
+}
+
+void TTMixEditor::applyMasterTarget (int targetIdx)
+{
+    const int limIdx = dsp::moduleIndexForKey ("lim");
+    if (limIdx >= 0)
+    {
+        auto chain = processor.getChain();
+        if (std::find (chain.begin(), chain.end(), limIdx) == chain.end())
+        {
+            chain.push_back (limIdx);
+            processor.setChain (chain);
+        }
+    }
+    auto& apvts = processor.getApvts();
+    auto setVal = [&apvts] (const char* id, float v) {
+        if (auto* p = apvts.getParameter (id))
+            p->setValueNotifyingHost (p->convertTo0to1 (v));
+    };
+    setVal ("lim_on", 1.0f);
+    setVal ("lim_auto", 1.0f);
+    if (targetIdx == 0)      { setVal ("lim_ceiling", -1.0f); setVal ("lim_input", 2.0f); }  // YouTube -14 LUFS
+    else if (targetIdx == 1) { setVal ("lim_ceiling", -1.0f); setVal ("lim_input", 5.0f); }  // Spotify/TikTok -10 LUFS
+    else                     { setVal ("lim_ceiling", -0.3f); setVal ("lim_input", 7.5f); }  // Club/Rap -8 LUFS
+}
+
+void TTMixEditor::showProfileMenu()
+{
+    juce::PopupMenu m;
+    m.addItem (1, utf8 ("Xu\xe1\xba\xa5t H\xe1\xbb\x93 S\xc6\xa1 Preset (.zip)"));
+    m.addItem (2, utf8 ("Nh\xe1\xba\xadp H\xe1\xbb\x93 S\xc6\xa1 Preset (.zip)"));
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&profileBtn), [this] (int choice) {
+        const auto root = PresetManager::userPresetFolder().getParentDirectory();
+        if (choice == 1)
+        {
+            profileChooser = std::make_unique<juce::FileChooser> (utf8 ("Xu\xe1\xba\xa5t H\xe1\xbb\x93 S\xc6\xa1"),
+                                                                  juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
+                                                                      .getChildFile ("BepAnhTrung_Profile.zip"),
+                                                                  "*.zip");
+            profileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                [root] (const juce::FileChooser& fc) {
+                    auto out = fc.getResult();
+                    if (out == juce::File())
+                        return;
+                    if (! out.hasFileExtension (".zip"))
+                        out = out.withFileExtension (".zip");
+                    juce::ZipFile::Builder zb;
+                    for (const auto& f : root.findChildFiles (juce::File::findFiles, true, "*"))
+                        zb.addFile (f, 5, f.getRelativePathFrom (root));
+                    out.deleteFile();
+                    if (auto s = out.createOutputStream())
+                        zb.writeToStream (*s, nullptr);
+                });
+        }
+        else if (choice == 2)
+        {
+            profileChooser = std::make_unique<juce::FileChooser> (utf8 ("Nh\xe1\xba\xadp H\xe1\xbb\x93 S\xc6\xa1"),
+                                                                  juce::File::getSpecialLocation (juce::File::userDesktopDirectory),
+                                                                  "*.zip");
+            profileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                [this, root] (const juce::FileChooser& fc) {
+                    const auto in = fc.getResult();
+                    if (! in.existsAsFile())
+                        return;
+                    root.createDirectory();
+                    juce::ZipFile zf (in);
+                    zf.uncompressTo (root, true);
+                    refreshPresetList();
+                });
+        }
+    });
 }
 } // namespace ttmix

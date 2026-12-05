@@ -1451,6 +1451,21 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     repeatBox.setTooltip (juce::String::fromUTF8 ("Nh\xe1\xbb\x8bp L\xe1\xba\xb6P, theo l\xc6\xb0\xe1\xbb\x9bi \xc3\xb4 nh\xe1\xbb\x8bp khi DAW ch\xe1\xba\xa1y ( ph\xc3\xadm 9 / 0 )"));
     repeatBox.onChange = [this] { proc.setRepeatStep (repeatBox.getSelectedId() - 1); };
     addAndMakeVisible (repeatBox);
+    swingBox.addItem ("SW 0%", 1);
+    swingBox.addItem ("SW 25%", 2);
+    swingBox.addItem ("SW 50%", 3);
+    swingBox.addItem ("SW 66%", 4);
+    swingBox.setSelectedId (1, juce::dontSendNotification);
+    swingBox.onChange = [this] {
+        static constexpr float vals[4] = { 0.0f, 0.25f, 0.50f, 0.66f };
+        const int idx = juce::jlimit (0, 3, swingBox.getSelectedId() - 1);
+        proc.setRepeatSwing (vals[idx]);
+    };
+    addAndMakeVisible (swingBox);
+    midiDragButton.setButtonText ("MIDI");
+    midiDragButton.onMakeFile = [this] { return proc.keepLastMinute(); };
+    midiDragButton.onClick = [this] { keepIdea(); };
+    addAndMakeVisible (midiDragButton);
     layoutButton.setTooltip (juce::String::fromUTF8 ("B\xe1\xbb\x91 c\xe1\xbb\xa5" "c pad: PAD TH\xe1\xba\xacT (l\xc6\xb0\xe1\xbb\x9bi 4x4, pad 1 d\xc6\xb0\xe1\xbb\x9bi tr\xc3\xa1i) ho\xe1\xba\xb7" "c M\xc3\x81Y T\xc3\x8dNH (l\xc6\xb0\xe1\xbb\x9bi h\xc3\xacnh numpad, 15 pad, ph\xc3\xadm / l\xc3\xa0 pad 1)"));
     layoutButton.onClick = [this] {
         proc.padLayout.store (proc.padLayout.load() == 0 ? 1 : 0);
@@ -2591,12 +2606,14 @@ void SamplerEditor::resized()
     {
         const int ky = resampleBar.getBottom() + 8;
         keysButton.setBounds (px + 14, ky, 96, 26);
-        loopButton.setBounds (px + 116, ky, 60, 26);
-        layoutButton.setBounds (px + 182, ky, 96, 26);
-        repeatBox.setBounds (px + 284, ky, 68, 26);
-        keysSound.setBounds (px + 14, ky + 34, 166, 28);
-        shuffleKeysButton.setBounds (px + 186, ky + 34, 82, 28);
-        splitOutButton.setBounds (px + 274, ky + 34, 78, 28);
+        loopButton.setBounds (px + 116, ky, 52, 26);
+        layoutButton.setBounds (px + 172, ky, 74, 26);
+        repeatBox.setBounds (px + 250, ky, 50, 26);
+        swingBox.setBounds (px + 304, ky, 48, 26);
+        keysSound.setBounds (px + 14, ky + 34, 134, 28);
+        shuffleKeysButton.setBounds (px + 152, ky + 34, 70, 28);
+        splitOutButton.setBounds (px + 226, ky + 34, 70, 28);
+        midiDragButton.setBounds (px + 300, ky + 34, 52, 28);
     }
     outKnobLabel.setBounds (px + 254, below, 70, 18);
     outKnob.setBounds (px + 254, below + 18, 70, knobH);

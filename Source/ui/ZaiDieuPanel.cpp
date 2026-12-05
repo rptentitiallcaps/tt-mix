@@ -1,5 +1,6 @@
 #include "ZaiDieuPanel.h"
 #include "PluginProcessor.h"
+#include "SharedSync.h"
 
 #include <algorithm>
 #include <array>
@@ -49,9 +50,24 @@ ZaiDieuPanel::ZaiDieuPanel (TTMixProcessor& p) : processor (p)
     lockScaleBtn.onClick = [this] { scaleLocked = lockScaleBtn.getToggleState(); repaint(); };
     addAndMakeVisible (lockScaleBtn);
 
+    splitBtn.setButtonText (utf8 ("T\xc3\x81" "CH"));
+    splitBtn.onClick = [this] { splitSelected(); };
+    addAndMakeVisible (splitBtn);
+
+    joinBtn.setButtonText (utf8 ("N\xe1\xbb\x90I"));
+    joinBtn.onClick = [this] { joinSelected(); };
+    addAndMakeVisible (joinBtn);
+
     resetBtn.setButtonText (utf8 ("G\xe1\xbb\x90" "C"));
     resetBtn.onClick = [this] { resetAll(); };
     addAndMakeVisible (resetBtn);
+
+    hostSyncBtn.setButtonText (utf8 ("KH\xe1\xbb\x9aP DAW"));
+    hostSyncBtn.setClickingTogglesState (true);
+    hostSyncBtn.onClick = [this] { toggleHostSync(); };
+    addAndMakeVisible (hostSyncBtn);
+
+    setWantsKeyboardFocus (true);
 
     recBtn.setButtonText (utf8 ("\xe2\x97\x8f THU"));
     recBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xfff87171));
@@ -148,16 +164,110 @@ void ZaiDieuPanel::togglePlay()
     editor.render (rendered);
     if (rendered.empty())
         return;
-    const int startSamp = (int) std::clamp (viewStartSec * editor.getSampleRate(), 0.0, (double) rendered.size() - 1.0);
+    const int startSamp = (int) std::clamp (scrubSec * editor.getSampleRate(), 0.0, (double) rendered.size() - 1.0);
     processor.startZaiPreview (rendered, startSamp);
     playBtn.setButtonText (utf8 ("\xe2\x96\xa0 D\xe1\xbb\xaaNG"));
     repaint();
+}
+
+void ZaiDieuPanel::toggleHostSync()
+{
+    const bool on = hostSyncBtn.getToggleState();
+    processor.setZaiHostSync (on);
+    processor.setZaiRouteThruChain (true);
+    if (on)
+        commitToProcessorIfSynced();
+}
+
+void ZaiDieuPanel::commitToProcessorIfSynced()
+{
+    if (! processor.isZaiHostSync() || editor.getNumSamples() <= 0)
+        return;
+    std::vector<float> rendered;
+    editor.render (rendered);
+    if (! rendered.empty())
+        processor.commitZaiBuffer (rendered);
+}
+
+void ZaiDieuPanel::pushUndo()
+{
+    if (editor.getBlobs().empty())
+        return;
+    undoStack.push_back (editor.getBlobs());
+    if (undoStack.size() > 32)
+        undoStack.erase (undoStack.begin());
+    redoStack.clear();
+}
+
+void ZaiDieuPanel::undo()
+{
+    if (undoStack.empty())
+        return;
+    redoStack.push_back (editor.getBlobs());
+    editor.getBlobs() = std::move (undoStack.back());
+    undoStack.pop_back();
+    selectedBlobIdx = std::min (selectedBlobIdx, (int) editor.getBlobs().size() - 1);
+    commitToProcessorIfSynced();
+    repaint();
+}
+
+void ZaiDieuPanel::redo()
+{
+    if (redoStack.empty())
+        return;
+    undoStack.push_back (editor.getBlobs());
+    editor.getBlobs() = std::move (redoStack.back());
+    redoStack.pop_back();
+    selectedBlobIdx = std::min (selectedBlobIdx, (int) editor.getBlobs().size() - 1);
+    commitToProcessorIfSynced();
+    repaint();
+}
+
+void ZaiDieuPanel::splitSelected (int sampleOverride)
+{
+    if (! juce::isPositiveAndBelow (selectedBlobIdx, (int) editor.getBlobs().size()))
+        return;
+    const auto& b = editor.getBlobs()[(size_t) selectedBlobIdx];
+    const int pos = sampleOverride >= 0 ? sampleOverride : (b.startSample + b.endSample) / 2;
+    pushUndo();
+    if (editor.splitBlobAt (selectedBlobIdx, pos))
+    {
+        commitToProcessorIfSynced();
+        repaint();
+    }
+    else if (! undoStack.empty())
+        undoStack.pop_back();
+}
+
+void ZaiDieuPanel::joinSelected()
+{
+    if (! juce::isPositiveAndBelow (selectedBlobIdx, (int) editor.getBlobs().size() - 1))
+        return;
+    pushUndo();
+    if (editor.joinBlobs (selectedBlobIdx))
+    {
+        commitToProcessorIfSynced();
+        repaint();
+    }
+    else if (! undoStack.empty())
+        undoStack.pop_back();
 }
 
 void ZaiDieuPanel::timerCallback()
 {
     if (! isVisible())
         return;
+
+    // Auto-sync Song Key/Scale from Bep Anh Trung 2 via lock-free SharedSync.
+    const auto sync = SharedSync::get().readSong();
+    if (sync.valid && sync.seq != lastSyncSeq)
+    {
+        lastSyncSeq = sync.seq;
+        keyTonic = sync.keyTonic;
+        keyScale = sync.isMinor ? dsp::VocalPitchEditor::Scale::Minor : dsp::VocalPitchEditor::Scale::Major;
+        keyTag.setText (keyLabelText (keyTonic, keyScale) + utf8 (" \xe2\x98\x85"), juce::dontSendNotification);
+        repaint();
+    }
 
     std::vector<float> cap;
     double capSr = 48000.0;
@@ -167,15 +277,20 @@ void ZaiDieuPanel::timerCallback()
         editor.analyze (cap.data(), (int) cap.size(), capSr);
         for (auto& b : editor.getBlobs())
             b.targetMidi = b.medianMidi;
-        estimateKey();
+        if (lastSyncSeq == 0)
+            estimateKey();
+        undoStack.clear();
+        redoStack.clear();
         selectedBlobIdx = editor.getBlobs().empty() ? -1 : 0;
         viewStartSec = 0.0;
+        scrubSec = 0.0;
+        commitToProcessorIfSynced();
         repaint();
     }
 
     const bool playing = processor.isZaiPlaying();
     playBtn.setButtonText (playing ? utf8 ("\xe2\x96\xa0 D\xe1\xbb\xaaNG") : utf8 ("\xe2\x96\xb6 NGHE"));
-    if (playing)
+    if (playing || processor.isZaiHostSync())
         repaint();
 }
 
@@ -302,6 +417,7 @@ void ZaiDieuPanel::exportAudioFile()
 
 void ZaiDieuPanel::autoPitchAll()
 {
+    pushUndo();
     for (auto& b : editor.getBlobs())
     {
         const float snapped = (float) snapNote (b.medianMidi);
@@ -309,16 +425,19 @@ void ZaiDieuPanel::autoPitchAll()
             b.targetMidi = snapped;
     }
     syncSlidersToBlobs();
+    commitToProcessorIfSynced();
 }
 
 void ZaiDieuPanel::resetAll()
 {
+    pushUndo();
     for (auto& b : editor.getBlobs())
     {
         b.targetMidi = b.medianMidi;
         b.gainDb = 0.0f;
     }
     slGain.setValue (0.0, juce::dontSendNotification);
+    commitToProcessorIfSynced();
     repaint();
 }
 
@@ -358,6 +477,13 @@ float ZaiDieuPanel::xOfTime (double sec, juce::Rectangle<float> r) const noexcep
 {
     constexpr float keyW = 46.0f;
     return r.getX() + keyW + (float) ((sec - viewStartSec) / viewDurSec) * (r.getWidth() - keyW - 8.0f);
+}
+
+double ZaiDieuPanel::timeOfX (float x, juce::Rectangle<float> r) const noexcept
+{
+    constexpr float keyW = 46.0f;
+    const float w = std::max (1.0f, r.getWidth() - keyW - 8.0f);
+    return viewStartSec + (double) ((x - (r.getX() + keyW)) / w) * viewDurSec;
 }
 
 float ZaiDieuPanel::yOfMidi (float midi, juce::Rectangle<float> r) const noexcept
@@ -456,15 +582,24 @@ void ZaiDieuPanel::paint (juce::Graphics& g)
         g.drawRoundedRectangle (box, 6.0f, sel ? 1.8f : 1.2f);
     }
 
-    // Live audition playhead line
-    if (processor.isZaiPlaying() && editor.getNumSamples() > 0)
+    // Scrub cursor & live playhead line
+    if (editor.getNumSamples() > 0)
     {
-        const double playSec = (double) processor.getZaiPlayPos() / sr;
-        if (playSec >= viewStartSec && playSec <= viewStartSec + viewDurSec)
+        if (scrubSec >= viewStartSec && scrubSec <= viewStartSec + viewDurSec)
         {
-            const float px = xOfTime (playSec, r);
-            g.setColour (colours::good);
-            g.drawVerticalLine ((int) px, r.getY(), r.getBottom());
+            const float sx = xOfTime (scrubSec, r);
+            g.setColour (colours::accent.withAlpha (0.55f));
+            g.drawVerticalLine ((int) sx, r.getY(), r.getBottom());
+        }
+        if (processor.isZaiPlaying() || processor.isZaiHostSync())
+        {
+            const double playSec = (double) processor.getZaiPlayPos() / sr;
+            if (playSec >= viewStartSec && playSec <= viewStartSec + viewDurSec)
+            {
+                const float px = xOfTime (playSec, r);
+                g.setColour (colours::good);
+                g.drawVerticalLine ((int) px, r.getY(), r.getBottom());
+            }
         }
     }
 }
@@ -472,22 +607,28 @@ void ZaiDieuPanel::paint (juce::Graphics& g)
 void ZaiDieuPanel::resized()
 {
     auto top = getLocalBounds().reduced (10, 8).removeFromTop (28);
-    top.removeFromLeft (86);
-    keyTag.setBounds (top.removeFromLeft (66).reduced (2));
-    top.removeFromLeft (6);
-    autoPitchBtn.setBounds (top.removeFromLeft (84).reduced (1));
+    top.removeFromLeft (80);
+    keyTag.setBounds (top.removeFromLeft (64).reduced (1));
     top.removeFromLeft (4);
-    lockScaleBtn.setBounds (top.removeFromLeft (74).reduced (1));
-    top.removeFromLeft (4);
-    resetBtn.setBounds (top.removeFromLeft (44).reduced (1));
+    autoPitchBtn.setBounds (top.removeFromLeft (78).reduced (1));
+    top.removeFromLeft (3);
+    lockScaleBtn.setBounds (top.removeFromLeft (66).reduced (1));
+    top.removeFromLeft (3);
+    splitBtn.setBounds (top.removeFromLeft (42).reduced (1));
+    top.removeFromLeft (2);
+    joinBtn.setBounds (top.removeFromLeft (38).reduced (1));
+    top.removeFromLeft (3);
+    resetBtn.setBounds (top.removeFromLeft (38).reduced (1));
 
-    exportBtn.setBounds (top.removeFromRight (56).reduced (1));
+    exportBtn.setBounds (top.removeFromRight (48).reduced (1));
+    top.removeFromRight (3);
+    loadBtn.setBounds (top.removeFromRight (44).reduced (1));
     top.removeFromRight (4);
-    loadBtn.setBounds (top.removeFromRight (52).reduced (1));
-    top.removeFromRight (6);
-    playBtn.setBounds (top.removeFromRight (68).reduced (1));
+    playBtn.setBounds (top.removeFromRight (60).reduced (1));
+    top.removeFromRight (3);
+    recBtn.setBounds (top.removeFromRight (56).reduced (1));
     top.removeFromRight (4);
-    recBtn.setBounds (top.removeFromRight (64).reduced (1));
+    hostSyncBtn.setBounds (top.removeFromRight (74).reduced (1));
 
     auto bot = getLocalBounds().reduced (10, 8).removeFromBottom (54);
     auto guArea = bot.removeFromLeft (210).reduced (2, 12);
@@ -512,22 +653,60 @@ void ZaiDieuPanel::resized()
 
 void ZaiDieuPanel::mouseDown (const juce::MouseEvent& e)
 {
+    grabKeyboardFocus();
+    const auto r = rollBounds();
     const int idx = hitTestBlob (e.position);
     if (idx < 0)
+    {
+        // Click anywhere on the roll to scrub playhead!
+        if (r.contains (e.position) && editor.getNumSamples() > 0)
+        {
+            const double sr = std::max (1.0, editor.getSampleRate());
+            const double totalSec = (double) editor.getNumSamples() / sr;
+            scrubSec = std::clamp (timeOfX (e.position.x, r), 0.0, totalSec);
+            if (processor.isZaiPlaying())
+            {
+                std::vector<float> rendered;
+                editor.render (rendered);
+                if (! rendered.empty())
+                    processor.startZaiPreview (rendered, (int) std::clamp (scrubSec * sr, 0.0, (double) rendered.size() - 1.0));
+            }
+            repaint();
+        }
         return;
+    }
     selectedBlobIdx = idx;
     if (e.mods.isPopupMenu())
     {
-        auto& b = editor.getBlobs()[(size_t) idx];
-        b.targetMidi = b.medianMidi;
-        b.gainDb = 0.0f;
-        slGain.setValue (0.0, juce::dontSendNotification);
-        repaint();
+        const double sr = std::max (1.0, editor.getSampleRate());
+        const int clickSample = (int) std::lround (timeOfX (e.position.x, r) * sr);
+        juce::PopupMenu menu;
+        menu.addItem (1, utf8 ("T\xc3\xa1" "ch n\xe1\xbb\x91t t\xe1\xba\xa1i \xc4\x91\xc3\xa2y"));
+        menu.addItem (2, utf8 ("N\xe1\xbb\x91i v\xe1\xbb\x9bi n\xe1\xbb\x91t sau"), idx + 1 < (int) editor.getBlobs().size());
+        menu.addItem (3, utf8 ("V\xe1\xbb\x81 g\xe1\xbb\x91" "c"));
+        menu.showMenuAsync (juce::PopupMenu::Options(), [this, idx, clickSample] (int choice) {
+            if (choice == 1)
+                splitSelected (clickSample);
+            else if (choice == 2)
+                joinSelected();
+            else if (choice == 3 && juce::isPositiveAndBelow (idx, (int) editor.getBlobs().size()))
+            {
+                pushUndo();
+                auto& b = editor.getBlobs()[(size_t) idx];
+                b.targetMidi = b.medianMidi;
+                b.gainDb = 0.0f;
+                slGain.setValue (0.0, juce::dontSendNotification);
+                commitToProcessorIfSynced();
+                repaint();
+            }
+        });
         return;
     }
+    pushUndo();
     draggingBlobIdx = idx;
     dragStartY = e.position.y;
     dragStartTarget = editor.getBlobs()[(size_t) idx].targetMidi;
+    lastAuditionMidi = dragStartTarget;
     slGain.setValue (editor.getBlobs()[(size_t) idx].gainDb, juce::dontSendNotification);
     repaint();
 }
@@ -540,12 +719,27 @@ void ZaiDieuPanel::mouseDrag (const juce::MouseEvent& e)
     const float dy = e.position.y - dragStartY;
     const float dMidi = -(dy / std::max (1.0f, r.getHeight() - 24.0f)) * (maxMidi - minMidi);
     const float raw = juce::jlimit (minMidi, maxMidi, dragStartTarget + dMidi);
-    editor.getBlobs()[(size_t) draggingBlobIdx].targetMidi = (float) snapNote (raw);
+    const float snapped = (float) snapNote (raw);
+    editor.getBlobs()[(size_t) draggingBlobIdx].targetMidi = snapped;
+
+    // Audition on Drag: play crisp 350 ms snippet whenever note changes (throttled 120 ms).
+    const double nowMs = juce::Time::getMillisecondCounterHiRes();
+    if (std::abs (snapped - lastAuditionMidi) >= 0.5f && (nowMs - lastAuditionMs) > 120.0)
+    {
+        lastAuditionMidi = snapped;
+        lastAuditionMs = nowMs;
+        std::vector<float> snip;
+        editor.renderBlobAudition (draggingBlobIdx, snip);
+        if (! snip.empty())
+            processor.startZaiPreview (snip, 0);
+    }
     repaint();
 }
 
 void ZaiDieuPanel::mouseUp (const juce::MouseEvent&)
 {
+    if (draggingBlobIdx >= 0)
+        commitToProcessorIfSynced();
     draggingBlobIdx = -1;
 }
 
@@ -554,10 +748,42 @@ void ZaiDieuPanel::mouseDoubleClick (const juce::MouseEvent& e)
     const int idx = hitTestBlob (e.position);
     if (! juce::isPositiveAndBelow (idx, (int) editor.getBlobs().size()))
         return;
+    pushUndo();
     auto& b = editor.getBlobs()[(size_t) idx];
     b.targetMidi = (float) snapNote (b.medianMidi);
     selectedBlobIdx = idx;
+    std::vector<float> snip;
+    editor.renderBlobAudition (idx, snip);
+    if (! snip.empty())
+        processor.startZaiPreview (snip, 0);
+    commitToProcessorIfSynced();
     repaint();
+}
+
+bool ZaiDieuPanel::keyPressed (const juce::KeyPress& k)
+{
+    if (k.getModifiers().isCommandDown())
+    {
+        if (k.getKeyCode() == 'Z' || k.getKeyCode() == 'z')
+        {
+            if (k.getModifiers().isShiftDown())
+                redo();
+            else
+                undo();
+            return true;
+        }
+        if (k.getKeyCode() == 'Y' || k.getKeyCode() == 'y')
+        {
+            redo();
+            return true;
+        }
+    }
+    if (k.getKeyCode() == juce::KeyPress::spaceKey)
+    {
+        togglePlay();
+        return true;
+    }
+    return false;
 }
 
 void ZaiDieuPanel::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel)

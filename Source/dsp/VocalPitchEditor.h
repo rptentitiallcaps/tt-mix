@@ -56,8 +56,15 @@ public:
     // Snap every blob's targetMidi to the nearest note in the chosen key/scale.
     void snapAllToScale (int keyTonic, Scale scale) noexcept;
 
+    // Split one blob at samplePos (>= 20 ms each half) or join blob i with i+1.
+    bool splitBlobAt (int blobIndex, int samplePos);
+    bool joinBlobs (int firstBlobIndex);
+
     // Render edited mono vocal into `output` (allocated on message/worker thread, never audio thread).
     void render (std::vector<float>& output) const;
+
+    // Render a short audition snippet (~0.35 s max) for a single blob (Audition on Drag).
+    void renderBlobAudition (int blobIndex, std::vector<float>& output) const;
 
     const std::vector<PitchFrame>& getFrames() const noexcept { return frames; }
     std::vector<NoteBlob>& getBlobs() noexcept { return blobs; }

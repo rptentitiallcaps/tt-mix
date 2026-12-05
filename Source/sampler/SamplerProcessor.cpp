@@ -423,6 +423,7 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     // LAP (note repeat): held pads (UI and MIDI) play again every step, on the sample and, while
     // the DAW plays, on its grid.
     const bool repeating = repeat.load();
+    repeater.setSwing (repeatSwing.load());
     if (! repeating)
         repeater.stop();
     else if (numHeld > 0 && ! repeater.isActive())
