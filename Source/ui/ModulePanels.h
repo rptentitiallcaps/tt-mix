@@ -166,6 +166,7 @@ private:
     Content content;
     std::vector<std::unique_ptr<ModuleSlot>> slots;
     juce::TextButton addButton { "+" };
+    juce::TextButton allOffButton { "ALL OFF" };
     juce::TextButton sortButton, cancelSortButton;
     juce::Label sortHint;
     bool sorting = false, hasOrderWarning = false;

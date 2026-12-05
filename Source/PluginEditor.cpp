@@ -16,7 +16,7 @@ constexpr int sidebarWidth = 240;
 TTMixEditor::TTMixEditor (TTMixProcessor& p)
     : AudioProcessorEditor (p),
       processor (p),
-      bypass (p.getApvts(), ids::bypass, "BYPASS"),
+      bypass (p.getApvts(), ids::bypass, "FX BYPASS"),
       strip (p),
       overview (p),
       frequencyMap (p),
@@ -124,6 +124,13 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
         stLoopBtn.setToggleState (true, juce::dontSendNotification);
         stLoopBtn.onClick = [this] { processor.setStandaloneLoop (stLoopBtn.getToggleState()); };
 
+        stFxBypassBtn.setButtonText ("FX BYPASS");
+        stFxBypassBtn.setClickingTogglesState (true);
+        stFxBypassBtn.setColour (juce::TextButton::textColourOffId, ui::colours::textDim);
+        stFxBypassBtn.setColour (juce::TextButton::textColourOnId, juce::Colour (0xfff87171));
+        stFxBypassAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+            p.getApvts(), ids::bypass, stFxBypassBtn);
+
         stSeek.setSliderStyle (juce::Slider::LinearHorizontal);
         stSeek.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
         stSeek.setRange (0.0, 1.0, 0.0005);
@@ -146,7 +153,7 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
         stExportBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff0b0d11));
         stExportBtn.onClick = [this] { exportStandaloneMix(); };
 
-        for (auto* c : std::initializer_list<juce::Component*> { &stLoadBtn, &stUnloadBtn, &stPlayBtn, &stLoopBtn, &stSeek, &stInfoLabel, &stExportBtn })
+        for (auto* c : std::initializer_list<juce::Component*> { &stLoadBtn, &stUnloadBtn, &stPlayBtn, &stLoopBtn, &stFxBypassBtn, &stSeek, &stInfoLabel, &stExportBtn })
         {
             c->setWantsKeyboardFocus (false);
             addAndMakeVisible (c);
@@ -978,7 +985,7 @@ void TTMixEditor::resized()
     targetClubBtn.setBounds (masterCtx.removeFromLeft (48).reduced (1, 0));
     updateContextualButtons();
 
-    bypass.setBounds (header.removeFromRight (78));
+    bypass.setBounds (header.removeFromRight (92));
     header.removeFromRight (6);
     redoButton.setBounds (header.removeFromRight (48));
     header.removeFromRight (3);
@@ -1037,8 +1044,10 @@ void TTMixEditor::resized()
         stPlayBtn.setBounds (stBar.removeFromLeft (72).reduced (1));
         stBar.removeFromLeft (3);
         stLoopBtn.setBounds (stBar.removeFromLeft (44).reduced (1));
+        stBar.removeFromLeft (3);
+        stFxBypassBtn.setBounds (stBar.removeFromLeft (72).reduced (1));
         stBar.removeFromLeft (6);
-        stInfoLabel.setBounds (stBar.removeFromRight (156));
+        stInfoLabel.setBounds (stBar.removeFromRight (150));
         stBar.removeFromRight (4);
         stSeek.setBounds (stBar);
     }

@@ -584,7 +584,21 @@ ModuleStrip::ModuleStrip (TTMixProcessor& p) : processor (p)
     addButton.onClick = [this] { showAddMenu(); };
     content.addAndMakeVisible (addButton);
 
+    allOffButton.setColour (juce::TextButton::textColourOffId, juce::Colour (0xfff87171));
+    allOffButton.setWantsKeyboardFocus (false);
+    allOffButton.setTooltip (juce::String::fromUTF8 ("T\xe1\xba\xaft to\xc3\xa0n b\xe1\xbb\x99 FX c\xe1\xbb\xa7" "a c\xc3\xa1" "c module trong chu\xe1\xbb\x97i (OFFLINE)"));
+    allOffButton.onClick = [this] {
+        processor.getUndoManager().beginNewTransaction();
+        auto& apvts = processor.getApvts();
+        for (const auto& m : dsp::moduleRegistry())
+            if (m.onId != nullptr && m.onId[0] != '\0')
+                if (auto* pOn = apvts.getParameter (m.onId))
+                    pOn->setValueNotifyingHost (0.0f);
+    };
+    addAndMakeVisible (allOffButton);
+
     sortButton.setClickingTogglesState (false);
+    sortButton.setWantsKeyboardFocus (false);
     sortButton.onClick = [this] { toggleSortMode(); };
     addAndMakeVisible (sortButton);
     cancelSortButton.setButtonText (juce::String::fromUTF8 ("H\xe1\xbb\xa7y"));
@@ -728,6 +742,7 @@ void ModuleStrip::updateSortButtons()
     sortButton.setToggleState (sorting || hasOrderWarning, juce::dontSendNotification);
     cancelSortButton.setVisible (sorting);
     sortHint.setVisible (sorting);
+    allOffButton.setVisible (! sorting);
 }
 
 void ModuleStrip::paint (juce::Graphics& g)
@@ -784,6 +799,8 @@ void ModuleStrip::resized()
 {
     auto bounds = getLocalBounds();
     sortButton.setBounds (bounds.removeFromRight (100).withSizeKeepingCentre (92, 30).translated (0, -3));
+    if (! sorting)
+        allOffButton.setBounds (bounds.removeFromRight (66).withSizeKeepingCentre (62, 30).translated (0, -3));
     if (sorting)
     {
         cancelSortButton.setBounds (bounds.removeFromRight (64).withSizeKeepingCentre (56, 30).translated (0, -3));

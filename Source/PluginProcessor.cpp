@@ -380,6 +380,47 @@ void TTMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
 
     float* const* channels = main.getArrayOfWritePointers();
 
+    // Standalone Studio full-track player feeds BEFORE bypass check so FX BYPASS lets the user
+    // compare the 100% dry original file vs the mixed output seamlessly (lock-free, zero alloc).
+    if (standalonePlaying.load (std::memory_order_acquire)
+        && ! zaiCapturing.load (std::memory_order_acquire)
+        && ! zaiPlaying.load (std::memory_order_acquire))
+    {
+        const juce::SpinLock::ScopedTryLockType lock (standaloneLock);
+        if (lock.isLocked())
+        {
+            const int len = standaloneLen.load (std::memory_order_relaxed);
+            const int srcCh = standaloneBuf.getNumChannels();
+            int pos = standalonePos.load (std::memory_order_relaxed);
+            const bool loop = standaloneLoop.load (std::memory_order_relaxed);
+            if (len > 0 && srcCh > 0)
+            {
+                const float* sL = standaloneBuf.getReadPointer (0);
+                const float* sR = srcCh > 1 ? standaloneBuf.getReadPointer (1) : sL;
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    if (pos >= len)
+                    {
+                        if (loop)
+                            pos = 0;
+                        else
+                        {
+                            for (int ch = 0; ch < numChannels; ++ch)
+                                channels[ch][i] = 0.0f;
+                            standalonePlaying.store (false, std::memory_order_release);
+                            continue;
+                        }
+                    }
+                    channels[0][i] = sL[pos];
+                    if (numChannels > 1)
+                        channels[1][i] = sR[pos];
+                    ++pos;
+                }
+                standalonePos.store (pos, std::memory_order_release);
+            }
+        }
+    }
+
     if (pBypass->load() > 0.5f)
     {
         // Keep the latency identical while bypassed so the DAW's compensation stays valid.
@@ -530,43 +571,6 @@ void TTMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
             zaiPlayPos.store (pos, std::memory_order_release);
             if (pos >= len)
                 zaiPlaying.store (false, std::memory_order_release);
-        }
-    }
-    else if (standalonePlaying.load (std::memory_order_acquire))
-    {
-        // Standalone Studio full-track player (pre-chain, lock-free tryLock, zero allocation).
-        const juce::SpinLock::ScopedTryLockType lock (standaloneLock);
-        if (lock.isLocked())
-        {
-            const int len = standaloneLen.load (std::memory_order_relaxed);
-            const int srcCh = standaloneBuf.getNumChannels();
-            int pos = standalonePos.load (std::memory_order_relaxed);
-            const bool loop = standaloneLoop.load (std::memory_order_relaxed);
-            if (len > 0 && srcCh > 0)
-            {
-                const float* sL = standaloneBuf.getReadPointer (0);
-                const float* sR = srcCh > 1 ? standaloneBuf.getReadPointer (1) : sL;
-                for (int i = 0; i < numSamples; ++i)
-                {
-                    if (pos >= len)
-                    {
-                        if (loop)
-                            pos = 0;
-                        else
-                        {
-                            for (int ch = 0; ch < numChannels; ++ch)
-                                channels[ch][i] = 0.0f;
-                            standalonePlaying.store (false, std::memory_order_release);
-                            continue;
-                        }
-                    }
-                    channels[0][i] = sL[pos];
-                    if (numChannels > 1)
-                        channels[1][i] = sR[pos];
-                    ++pos;
-                }
-                standalonePos.store (pos, std::memory_order_release);
-            }
         }
     }
     const double blockCoef = std::exp (-(double) numSamples / (2.0 * currentSampleRate)); // ~2 s average

@@ -63,7 +63,8 @@ private:
     // Standalone-only Studio Bar (Import -> Unload -> Play/Loop/Seek -> Export 24-bit WAV Mix)
     bool isStandalone = false;
     juce::Component::SafePointer<juce::Component> topKeyTarget;
-    juce::TextButton stLoadBtn, stUnloadBtn, stPlayBtn, stLoopBtn, stExportBtn;
+    juce::TextButton stLoadBtn, stUnloadBtn, stPlayBtn, stLoopBtn, stFxBypassBtn, stExportBtn;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> stFxBypassAtt;
     juce::Slider stSeek;
     juce::Label stInfoLabel;
     bool stSeeking = false;
