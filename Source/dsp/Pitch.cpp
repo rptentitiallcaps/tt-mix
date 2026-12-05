@@ -71,7 +71,7 @@ void PitchDetector::analyse() noexcept
     }
 
     const double rms = std::sqrt (energy / window);
-    if (rms < 0.004) // about -48 dBFS: ignore room noise and reverb tails
+    if (rms < 0.0018) // about -55 dBFS: catch soft/breathy vocals while ignoring silence
     {
         medVoiced[(size_t) medPos] = false;
         medPeriods[(size_t) medPos] = 0.0f;
@@ -98,7 +98,7 @@ void PitchDetector::analyse() noexcept
         diff[(size_t) tau] = running > 0.0 ? (float) (d * tau / running) : 1.0f;
     }
 
-    const float threshold = voiced ? 0.16f : 0.12f;
+    const float threshold = voiced ? 0.24f : 0.18f;
     int best = -1;
     for (int tau = tauMin; tau < tauMax; ++tau)
     {

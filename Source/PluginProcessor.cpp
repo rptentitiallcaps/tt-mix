@@ -3,6 +3,7 @@
 #include "SharedSync.h"
 #include "dsp/DspUtil.h"
 #include "dsp/MixRules.h"
+#include "dsp/Pitch.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -1397,8 +1398,65 @@ void TTMixProcessor::autoTuneModule (int moduleIndex)
             setP ("tune_key", (float) sync.keyTonic);
             setP ("tune_scale", sync.isMinor ? 2.0f : 1.0f);
         }
-        setP ("tune_speed", isTrapOrRap ? 14.0f : (isBalladOrAcoustic ? 40.0f : 24.0f));
-        setP ("tune_humanize", isTrapOrRap ? 22.0f : 42.0f);
+        else if (standaloneLen.load() > 2048)
+        {
+            // Auto-detect vocal Key + Major/Minor scale directly from loaded Standalone audio.
+            std::vector<float> scanMono;
+            double scanSr = 48000.0;
+            {
+                const juce::SpinLock::ScopedLockType lock (standaloneLock);
+                const int n = standaloneBuf.getNumSamples();
+                if (n > 2048 && standaloneBuf.getNumChannels() > 0)
+                {
+                    scanSr = standaloneFileSr > 0.0 ? standaloneFileSr : 48000.0;
+                    const int maxScan = std::min (n, (int) std::lround (scanSr * 35.0));
+                    const int startOff = std::max (0, (n - maxScan) / 3);
+                    scanMono.resize ((size_t) maxScan);
+                    const float* L = standaloneBuf.getReadPointer (0) + startOff;
+                    const float* R = standaloneBuf.getNumChannels() > 1 ? standaloneBuf.getReadPointer (1) + startOff : L;
+                    for (int i = 0; i < maxScan; ++i)
+                        scanMono[(size_t) i] = 0.5f * (L[i] + R[i]);
+                }
+            }
+            if (! scanMono.empty())
+            {
+                dsp::PitchDetector det;
+                det.prepare (scanSr);
+                std::array<double, 12> pcW {};
+                int voicedCount = 0;
+                for (float s : scanMono)
+                {
+                    if (det.push (s) && det.isVoiced() && det.getHz() > 65.0f && det.getHz() < 1000.0f)
+                    {
+                        const int midi = (int) std::lround (69.0 + 12.0 * std::log2 ((double) det.getHz() / 440.0));
+                        pcW[(size_t) (((midi % 12) + 12) % 12)] += 1.0;
+                        ++voicedCount;
+                    }
+                }
+                if (voicedCount >= 12)
+                {
+                    static constexpr int majM[7] = { 0, 2, 4, 5, 7, 9, 11 };
+                    static constexpr int minM[7] = { 0, 2, 3, 5, 7, 8, 10 };
+                    int bestTonic = 0;
+                    bool bestMinor = true;
+                    double bestScore = -1.0;
+                    for (int t = 0; t < 12; ++t)
+                    {
+                        double sMaj = 0.0, sMin = 0.0;
+                        for (int iv : majM) sMaj += pcW[(size_t) ((t + iv) % 12)];
+                        for (int iv : minM) sMin += pcW[(size_t) ((t + iv) % 12)];
+                        if (sMaj > bestScore) { bestScore = sMaj; bestTonic = t; bestMinor = false; }
+                        if (sMin > bestScore) { bestScore = sMin; bestTonic = t; bestMinor = true; }
+                    }
+                    setP ("tune_key", (float) bestTonic);
+                    setP ("tune_scale", bestMinor ? 2.0f : 1.0f);
+                }
+            }
+        }
+        setP ("tune_mode", isTrapOrRap ? 1.0f : 0.0f); // Hard for Rap/Trap, Natural for Pop/Ballad
+        setP ("tune_speed", isTrapOrRap ? 8.0f : (isBalladOrAcoustic ? 28.0f : 16.0f));
+        setP ("tune_humanize", isTrapOrRap ? 12.0f : 25.0f);
+        setP ("tune_mix", 100.0f);
     }
     else if (key == "delay")
     {

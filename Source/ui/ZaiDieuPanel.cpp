@@ -70,15 +70,18 @@ ZaiDieuPanel::ZaiDieuPanel (TTMixProcessor& p) : processor (p)
     zoomInBtn.onClick = [this] { zoomTimeline (1.0 / 1.45); };
     addAndMakeVisible (zoomInBtn);
 
+    const bool isStandalone = (processor.wrapperType == juce::AudioProcessor::wrapperType_Standalone);
     hostSyncBtn.setButtonText (utf8 ("KH\xe1\xbb\x9aP DAW"));
     hostSyncBtn.setClickingTogglesState (true);
     hostSyncBtn.onClick = [this] { toggleHostSync(); };
-    addAndMakeVisible (hostSyncBtn);
+    addChildComponent (hostSyncBtn);
+    hostSyncBtn.setVisible (! isStandalone);
 
     toMixBtn.setButtonText (utf8 ("\xe2\x86\x92 MIX"));
     toMixBtn.setColour (juce::TextButton::textColourOffId, colours::accent);
     toMixBtn.onClick = [this] { sendToStandaloneMix(); };
-    addAndMakeVisible (toMixBtn);
+    addChildComponent (toMixBtn);
+    toMixBtn.setVisible (isStandalone);
 
     setWantsKeyboardFocus (true);
     for (auto* b : { &autoPitchBtn, &lockScaleBtn, &splitBtn, &joinBtn, &resetBtn, &zoomOutBtn, &zoomInBtn,
@@ -566,8 +569,9 @@ double ZaiDieuPanel::timeOfX (float x, juce::Rectangle<float> r) const noexcept
 
 float ZaiDieuPanel::yOfMidi (float midi, juce::Rectangle<float> r) const noexcept
 {
+    constexpr float rulerH = 20.0f;
     const float span = std::max (1.0f, maxMidi - minMidi);
-    return r.getY() + 12.0f + ((maxMidi - midi) / span) * (r.getHeight() - 24.0f);
+    return r.getY() + rulerH + 10.0f + ((maxMidi - midi) / span) * (r.getHeight() - rulerH - 20.0f);
 }
 
 int ZaiDieuPanel::hitTestBlob (juce::Point<float> p) const noexcept
@@ -611,8 +615,9 @@ void ZaiDieuPanel::paint (juce::Graphics& g)
     g.reduceClipRegion (r.reduced (1.0f).toNearestInt());
 
     constexpr float keyW = 46.0f;
+    constexpr float rulerH = 20.0f;
     const int loI = (int) std::floor (minMidi), hiI = (int) std::ceil (maxMidi);
-    const float rowH = (r.getHeight() - 24.0f) / std::max (1.0f, maxMidi - minMidi);
+    const float rowH = (r.getHeight() - rulerH - 20.0f) / std::max (1.0f, maxMidi - minMidi);
 
     for (int m = loI; m <= hiI; ++m)
     {
@@ -638,24 +643,29 @@ void ZaiDieuPanel::paint (juce::Graphics& g)
     const double sr = std::max (1.0, editor.getSampleRate());
     const float center = (float) slCenter.getValue() / 100.0f;
 
-    // Subtle time ruler ticks along top of Piano Roll.
+    // Dedicated 20 px time ruler strip along top of Piano Roll (zero clipping).
     {
+        g.setColour (juce::Colour (0xff0e121a));
+        g.fillRect (r.getX(), r.getY(), r.getWidth(), rulerH);
+        g.setColour (juce::Colours::white.withAlpha (0.10f));
+        g.drawHorizontalLine ((int) (r.getY() + rulerH), r.getX(), r.getRight());
+
         const double stepSec = viewDurSec <= 3.0 ? 0.5 : (viewDurSec <= 10.0 ? 1.0 : (viewDurSec <= 25.0 ? 2.0 : 5.0));
         const double firstTick = std::ceil (viewStartSec / stepSec) * stepSec;
-        g.setFont (hudFont (9.0f));
+        g.setFont (hudFont (9.5f, true));
         for (double t = firstTick; t <= viewStartSec + viewDurSec; t += stepSec)
         {
             const float tx = xOfTime (t, r);
-            if (tx < r.getX() + keyW || tx > r.getRight())
+            if (tx < r.getX() + keyW || tx > r.getRight() - 26.0f)
                 continue;
             g.setColour (juce::Colours::white.withAlpha (0.07f));
-            g.drawVerticalLine ((int) tx, r.getY(), r.getBottom());
-            g.setColour (colours::textDim.withAlpha (0.75f));
+            g.drawVerticalLine ((int) tx, r.getY() + rulerH, r.getBottom());
+            g.setColour (colours::textDim.withAlpha (0.85f));
             const int mm = (int) t / 60;
             const double ss = t - mm * 60;
             const juce::String lbl = stepSec < 1.0 ? juce::String (t, 1) + "s"
                                                    : juce::String (mm) + ":" + juce::String ((int) ss).paddedLeft ('0', 2);
-            g.drawText (lbl, (int) tx + 2, (int) r.getY() + 2, 36, 11, juce::Justification::centredLeft);
+            g.drawText (lbl, (int) tx + 3, (int) r.getY() + 3, 38, 14, juce::Justification::centredLeft);
         }
     }
 
@@ -737,35 +747,41 @@ void ZaiDieuPanel::paint (juce::Graphics& g)
 void ZaiDieuPanel::resized()
 {
     auto top = getLocalBounds().reduced (10, 8).removeFromTop (28);
-    top.removeFromLeft (78);
-    keyTag.setBounds (top.removeFromLeft (60).reduced (1));
+    top.removeFromLeft (74);
+    keyTag.setBounds (top.removeFromLeft (64).reduced (1));
     top.removeFromLeft (3);
-    autoPitchBtn.setBounds (top.removeFromLeft (74).reduced (1));
+    autoPitchBtn.setBounds (top.removeFromLeft (82).reduced (1));
+    top.removeFromLeft (3);
+    lockScaleBtn.setBounds (top.removeFromLeft (72).reduced (1));
+    top.removeFromLeft (3);
+    splitBtn.setBounds (top.removeFromLeft (50).reduced (1));
     top.removeFromLeft (2);
-    lockScaleBtn.setBounds (top.removeFromLeft (62).reduced (1));
+    joinBtn.setBounds (top.removeFromLeft (42).reduced (1));
     top.removeFromLeft (2);
-    splitBtn.setBounds (top.removeFromLeft (38).reduced (1));
-    top.removeFromLeft (2);
-    joinBtn.setBounds (top.removeFromLeft (34).reduced (1));
-    top.removeFromLeft (2);
-    resetBtn.setBounds (top.removeFromLeft (34).reduced (1));
+    resetBtn.setBounds (top.removeFromLeft (46).reduced (1));
     top.removeFromLeft (4);
-    zoomOutBtn.setBounds (top.removeFromLeft (22).reduced (1));
-    zoomInBtn.setBounds (top.removeFromLeft (22).reduced (1));
+    zoomOutBtn.setBounds (top.removeFromLeft (24).reduced (1));
+    zoomInBtn.setBounds (top.removeFromLeft (24).reduced (1));
 
-    exportBtn.setBounds (top.removeFromRight (46).reduced (1));
+    exportBtn.setBounds (top.removeFromRight (52).reduced (1));
     top.removeFromRight (2);
-    unloadBtn.setBounds (top.removeFromRight (32).reduced (1));
+    unloadBtn.setBounds (top.removeFromRight (40).reduced (1));
     top.removeFromRight (2);
-    loadBtn.setBounds (top.removeFromRight (40).reduced (1));
+    loadBtn.setBounds (top.removeFromRight (46).reduced (1));
     top.removeFromRight (3);
-    toMixBtn.setBounds (top.removeFromRight (46).reduced (1));
-    top.removeFromRight (3);
-    playBtn.setBounds (top.removeFromRight (56).reduced (1));
+    if (toMixBtn.isVisible())
+    {
+        toMixBtn.setBounds (top.removeFromRight (52).reduced (1));
+        top.removeFromRight (3);
+    }
+    if (hostSyncBtn.isVisible())
+    {
+        hostSyncBtn.setBounds (top.removeFromRight (72).reduced (1));
+        top.removeFromRight (3);
+    }
+    playBtn.setBounds (top.removeFromRight (74).reduced (1));
     top.removeFromRight (2);
-    recBtn.setBounds (top.removeFromRight (50).reduced (1));
-    top.removeFromRight (3);
-    hostSyncBtn.setBounds (top.removeFromRight (64).reduced (1));
+    recBtn.setBounds (top.removeFromRight (56).reduced (1));
 
     auto bot = getLocalBounds().reduced (10, 8).removeFromBottom (54);
     auto guArea = bot.removeFromLeft (210).reduced (2, 12);

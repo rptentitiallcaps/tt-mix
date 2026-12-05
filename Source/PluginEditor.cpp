@@ -288,8 +288,8 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
         strip.toggleSortMode();
 
     setResizable (true, true);
-    setResizeLimits (1040, 620, 1800, 1150);
-    setSize (1180, 680);
+    setResizeLimits (1120, 640, 1800, 1150);
+    setSize (1280, 720);
 
     startTimerHz (30);
 }
@@ -951,12 +951,15 @@ void TTMixEditor::paint (juce::Graphics& g)
             if (r == (int) Role::Vocal) hasVocal = true;
             if (r == (int) Role::Bus)   hasBus = true;
         }
-        const auto hint = dsp::rules::routingHint (processor.getRole(), processor.getInstrument(), keys, hasVocal, hasBus);
-        if (! hint.empty())
+        if (! isStandalone)
         {
-            g.setColour (colours::accent.withAlpha (0.85f));
-            g.setFont (hudFont (10.5f, true));
-            g.drawText (utf8 (hint.c_str()), 18, getHeight() - 22, getWidth() - 120, 14, juce::Justification::centredLeft);
+            const auto hint = dsp::rules::routingHint (processor.getRole(), processor.getInstrument(), keys, hasVocal, hasBus);
+            if (! hint.empty())
+            {
+                g.setColour (colours::accent.withAlpha (0.85f));
+                g.setFont (hudFont (10.5f, true));
+                g.drawText (utf8 (hint.c_str()), 18, getHeight() - 22, getWidth() - sidebarWidth - 36, 14, juce::Justification::centredLeft);
+            }
         }
     }
 }
@@ -966,44 +969,44 @@ void TTMixEditor::resized()
     auto area = getLocalBounds().reduced (10);
 
     auto header = area.removeFromTop (headerHeight).reduced (8, 9);
-    title.setBounds (header.removeFromLeft (148));
-    roleBox.setBounds (header.removeFromLeft (138));
-    header.removeFromLeft (6);
-    prevPreset.setBounds (header.removeFromLeft (24));
-    presetBox.setBounds (header.removeFromLeft (148).reduced (3, 0));
-    nextPreset.setBounds (header.removeFromLeft (24));
-    header.removeFromLeft (6);
-    savePreset.setBounds (header.removeFromLeft (40));
-    header.removeFromLeft (3);
-    profileBtn.setBounds (header.removeFromLeft (50));
+    title.setBounds (header.removeFromLeft (126));
+    roleBox.setBounds (header.removeFromLeft (118));
     header.removeFromLeft (4);
-    const auto ctxArea = header.removeFromLeft (142);
-    autoUnmaskBtn.setBounds (ctxArea.withWidth (78));
+    prevPreset.setBounds (header.removeFromLeft (22));
+    presetBox.setBounds (header.removeFromLeft (132).reduced (2, 0));
+    nextPreset.setBounds (header.removeFromLeft (22));
+    header.removeFromLeft (4);
+    savePreset.setBounds (header.removeFromLeft (38));
+    header.removeFromLeft (3);
+    profileBtn.setBounds (header.removeFromLeft (48));
+    header.removeFromLeft (4);
+    const auto ctxArea = header.removeFromLeft (134);
+    autoUnmaskBtn.setBounds (ctxArea.withWidth (76));
     auto masterCtx = ctxArea;
-    targetYtBtn.setBounds (masterCtx.removeFromLeft (46).reduced (1, 0));
-    targetSpBtn.setBounds (masterCtx.removeFromLeft (46).reduced (1, 0));
-    targetClubBtn.setBounds (masterCtx.removeFromLeft (48).reduced (1, 0));
+    targetYtBtn.setBounds (masterCtx.removeFromLeft (44).reduced (1, 0));
+    targetSpBtn.setBounds (masterCtx.removeFromLeft (44).reduced (1, 0));
+    targetClubBtn.setBounds (masterCtx.removeFromLeft (46).reduced (1, 0));
     updateContextualButtons();
 
-    bypass.setBounds (header.removeFromRight (92));
-    header.removeFromRight (6);
-    redoButton.setBounds (header.removeFromRight (48));
-    header.removeFromRight (3);
-    undoButton.setBounds (header.removeFromRight (48));
-    header.removeFromRight (8);
-    pitchButton.setBounds (header.removeFromRight (84));
+    bypass.setBounds (header.removeFromRight (88));
     header.removeFromRight (4);
-    overviewButton.setBounds (header.removeFromRight (78));
-    header.removeFromRight (4);
-    frequencyButton.setBounds (header.removeFromRight (66));
-    header.removeFromRight (6);
-    abB.setBounds (header.removeFromRight (28));
+    redoButton.setBounds (header.removeFromRight (42));
     header.removeFromRight (2);
-    abA.setBounds (header.removeFromRight (28));
+    undoButton.setBounds (header.removeFromRight (42));
+    header.removeFromRight (6);
+    pitchButton.setBounds (header.removeFromRight (76));
+    header.removeFromRight (3);
+    overviewButton.setBounds (header.removeFromRight (72));
+    header.removeFromRight (3);
+    frequencyButton.setBounds (header.removeFromRight (60));
+    header.removeFromRight (4);
+    abB.setBounds (header.removeFromRight (26));
+    header.removeFromRight (2);
+    abA.setBounds (header.removeFromRight (26));
     if (isStandalone)
     {
-        header.removeFromRight (6);
-        stExportBtn.setBounds (header.removeFromRight (60));
+        header.removeFromRight (5);
+        stExportBtn.setBounds (header.removeFromRight (56));
     }
 
     // Right I/O Sidebar (carved out BEFORE Standalone Audio Bar so nothing ever overlaps!)
@@ -1087,6 +1090,8 @@ juce::Rectangle<int> TTMixEditor::panelBounds() const
     area.removeFromTop (stripHeight);
     auto work = area.reduced (6, 4);
     work.removeFromTop (76 + 6);
+    if (! isStandalone)
+        work.removeFromBottom (16);
     const int tubeW = juce::jlimit (210, 260, (int) (work.getWidth() * 0.31f));
     work.removeFromRight (tubeW + 8);
     return work;

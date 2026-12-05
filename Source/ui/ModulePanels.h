@@ -150,7 +150,7 @@ private:
     {
     public:
         void paint (juce::Graphics&) override;
-        int slotWidth = 150, gap = 22;
+        int slotWidth = 166, gap = 20;
         int count = 0;
     };
 
@@ -160,6 +160,7 @@ private:
     // slots around; pressing again saves the order and leaves the mode, Cancel restores it.
     void cancelSortMode();
     void updateSortButtons();
+    void updateAllToggleButton();
 
     TTMixProcessor& processor;
     juce::Viewport viewport;

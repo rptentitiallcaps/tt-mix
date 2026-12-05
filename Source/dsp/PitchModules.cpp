@@ -120,19 +120,19 @@ private:
 
         float wanted = (float) target - reference;
 
-        // Antares-style Flex-Tune in Natural mode: preserve gentle natural vibrato near note center.
+        // Antares-style Flex-Tune in Natural mode: preserve subtle vibrato within 10 cents.
         if (m == 0 && ! midiMode)
         {
             const float absW = std::abs (wanted);
-            if (absW < 0.18f)
-                wanted *= (absW / 0.18f) * (absW / 0.18f);
+            if (absW < 0.10f)
+                wanted *= (absW / 0.10f) * (absW / 0.10f);
         }
 
-        // Humanize: let fast pitch movement (slides, scoops) through untouched.
-        if (previous >= 0.0f)
+        // Humanize (Natural / Ornament only; Hard mode locks cleanly without suppression).
+        if (m != 1 && previous >= 0.0f)
         {
             const float movement = std::abs (pitch - previous) / hopSeconds; // semitones per second
-            wanted *= 1.0f - clampf (v[humanize] / 100.0f * movement / 30.0f, 0.0f, 1.0f);
+            wanted *= 1.0f - clampf (v[humanize] / 100.0f * movement / 90.0f, 0.0f, 0.65f);
         }
         previous = pitch;
 
@@ -458,7 +458,7 @@ ModuleInfo makeTuneInfo()
                  P::choice ("tune_key", "Tune Key", "Key", keyChoices, 0),
                  P::choice ("tune_scale", "Tune Scale", "Scale", scaleChoices, 0),
                  P::choice ("tune_mode", "Tune Mode", "Mode", "Natural|Hard|Ornament", 0),
-                 P::ms ("tune_speed", "Tune Speed", "Speed", 0.0f, 400.0f, 40.0f, 60.0f),
+                 P::ms ("tune_speed", "Tune Speed", "Speed", 0.0f, 400.0f, 20.0f, 60.0f),
                  P::pct ("tune_humanize", "Tune Humanize", "Humanize", 0.0f, 100.0f, 20.0f),
                  P::toggle ("tune_midi", "Tune MIDI", "MIDI", false),
                  P::pct ("tune_mix", "Tune Mix", "Mix", 0.0f, 100.0f, 100.0f),

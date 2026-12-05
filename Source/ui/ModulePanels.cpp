@@ -584,16 +584,28 @@ ModuleStrip::ModuleStrip (TTMixProcessor& p) : processor (p)
     addButton.onClick = [this] { showAddMenu(); };
     content.addAndMakeVisible (addButton);
 
-    allOffButton.setColour (juce::TextButton::textColourOffId, juce::Colour (0xfff87171));
     allOffButton.setWantsKeyboardFocus (false);
-    allOffButton.setTooltip (juce::String::fromUTF8 ("T\xe1\xba\xaft to\xc3\xa0n b\xe1\xbb\x99 FX c\xe1\xbb\xa7" "a c\xc3\xa1" "c module trong chu\xe1\xbb\x97i (OFFLINE)"));
+    allOffButton.setTooltip (juce::String::fromUTF8 ("B\xe1\xba\xad" "t / t\xe1\xba\xaft to\xc3\xa0n b\xe1\xbb\x99 FX c\xe1\xbb\xa7" "a c\xc3\xa1" "c module trong chu\xe1\xbb\x97i"));
     allOffButton.onClick = [this] {
-        processor.getUndoManager().beginNewTransaction();
+        const auto chain = processor.getChain();
+        if (chain.empty())
+            return;
         auto& apvts = processor.getApvts();
-        for (const auto& m : dsp::moduleRegistry())
-            if (m.onId != nullptr && m.onId[0] != '\0')
-                if (auto* pOn = apvts.getParameter (m.onId))
-                    pOn->setValueNotifyingHost (0.0f);
+        const auto& reg = dsp::moduleRegistry();
+        bool anyOn = false;
+        for (int idx : chain)
+            if (juce::isPositiveAndBelow (idx, (int) reg.size()) && reg[(size_t) idx].onId != nullptr)
+                if (auto* raw = apvts.getRawParameterValue (reg[(size_t) idx].onId))
+                    if (raw->load() > 0.5f)
+                        anyOn = true;
+
+        const float target = anyOn ? 0.0f : 1.0f;
+        processor.getUndoManager().beginNewTransaction();
+        for (int idx : chain)
+            if (juce::isPositiveAndBelow (idx, (int) reg.size()) && reg[(size_t) idx].onId != nullptr)
+                if (auto* pOn = apvts.getParameter (reg[(size_t) idx].onId))
+                    pOn->setValueNotifyingHost (target);
+        updateAllToggleButton();
     };
     addAndMakeVisible (allOffButton);
 
@@ -624,11 +636,30 @@ void ModuleStrip::select (int index)
 
 void ModuleStrip::refreshChain()
 {
+    updateAllToggleButton();
     if (processor.getChainVersion() != shownVersion)
         rebuild();
 
     for (auto& s : slots)
         s->repaint();
+}
+
+void ModuleStrip::updateAllToggleButton()
+{
+    const auto chain = processor.getChain();
+    auto& apvts = processor.getApvts();
+    const auto& reg = dsp::moduleRegistry();
+    bool anyOn = false;
+    for (int idx : chain)
+        if (juce::isPositiveAndBelow (idx, (int) reg.size()) && reg[(size_t) idx].onId != nullptr)
+            if (auto* raw = apvts.getRawParameterValue (reg[(size_t) idx].onId))
+                if (raw->load() > 0.5f)
+                    anyOn = true;
+
+    const juce::String want = anyOn ? "ALL OFF" : "ALL ON";
+    if (allOffButton.getButtonText() != want)
+        allOffButton.setButtonText (want);
+    allOffButton.setColour (juce::TextButton::textColourOffId, anyOn ? juce::Colour (0xfff87171) : colours::good);
 }
 
 void ModuleStrip::rebuild()
