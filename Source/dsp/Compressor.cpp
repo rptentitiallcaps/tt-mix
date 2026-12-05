@@ -51,8 +51,20 @@ void Compressor::reset() noexcept
 void Compressor::setParams (const Params& p) noexcept
 {
     params = p;
-    attackCoef = timeCoef (sampleRate, p.attackMs);
-    releaseCoef = timeCoef (sampleRate, p.releaseMs);
+    if (p.fetMode)
+    {
+        // Map attack knob (0.1..100 ms) into classic FET microsecond range (0.02..0.8 ms).
+        const float norm = std::clamp ((p.attackMs - 0.1f) / 99.9f, 0.0f, 1.0f);
+        const float fetAttackMs = 0.02f + norm * 0.78f;
+        const float fetReleaseMs = std::clamp (p.releaseMs, 50.0f, 1100.0f);
+        attackCoef = timeCoef (sampleRate, fetAttackMs);
+        releaseCoef = timeCoef (sampleRate, fetReleaseMs);
+    }
+    else
+    {
+        attackCoef = timeCoef (sampleRate, p.attackMs);
+        releaseCoef = timeCoef (sampleRate, p.releaseMs);
+    }
     makeupTarget = dbToGain (p.makeupDb);
     mixTarget = std::clamp (p.mix, 0.0f, 1.0f);
 }
@@ -67,7 +79,11 @@ void Compressor::process (float* const* channels, int numChannels, int numSample
         for (int ch = 0; ch < numChannels; ++ch)
             peak = std::max (peak, std::abs (channels[ch][i]));
 
-        const float target = gainReductionDb (gainToDb (peak), params);
+        Params eff = params;
+        if (params.fetMode)
+            eff.kneeDb = std::min (params.kneeDb, 2.0f);
+
+        const float target = gainReductionDb (gainToDb (peak), eff);
         const float coef = target > envDb ? attackCoef : releaseCoef;
         envDb = target + (envDb - target) * coef;
 
@@ -78,7 +94,12 @@ void Compressor::process (float* const* channels, int numChannels, int numSample
         const float gain = 1.0f + (wetGain - 1.0f) * mixCur;
 
         for (int ch = 0; ch < numChannels; ++ch)
-            channels[ch][i] *= gain;
+        {
+            float y = channels[ch][i] * gain;
+            if (params.fetMode)
+                y = std::tanh (y * 1.05f) / 1.05f;
+            channels[ch][i] = y;
+        }
 
         maxGr = std::max (maxGr, envDb);
     }

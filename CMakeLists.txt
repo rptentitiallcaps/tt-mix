@@ -50,7 +50,9 @@ set(TTMIX_DSP_SOURCES
     Source/dsp/SpectralModules.cpp
     Source/dsp/VocoderModule.cpp
     Source/dsp/ModulePresets.h
-    Source/dsp/ModulePresets.cpp)
+    Source/dsp/ModulePresets.cpp
+    Source/dsp/VocalPitchEditor.h
+    Source/dsp/VocalPitchEditor.cpp)
 
 # Sampler DSP (Bep Anh Trung 2): real-time code, no UI headers, tested in TTMixTests.
 set(TTSAMPLER_DSP_SOURCES

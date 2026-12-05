@@ -628,4 +628,107 @@ ModuleInfo makeRefMatchInfo()
              },
              [] { return std::make_unique<ReferenceMatch>(); }, MeterKind::None };
 }
+
+// ---- Master Clipper (soft/hard clip before limiter, 2x oversampled, fixed 1-sample latency) ----
+
+namespace
+{
+class Clipper final : public ModuleDsp
+{
+public:
+    enum { drive, ceiling, softness, mix };
+
+    void prepare (double sr, int, int) override
+    {
+        driveS.setTime (sr, 20.0);
+        ceilS.setTime (sr, 20.0);
+        mixS.setTime (sr, 20.0);
+        reset();
+    }
+    void reset() noexcept override
+    {
+        prevIn = { 0.0f, 0.0f };
+        prevOut = { 0.0f, 0.0f };
+        driveS.snap (-1.0f);
+    }
+    int getLatencySamples() const noexcept override { return 1; }
+
+    static float shape (float x, float c, float soft) noexcept
+    {
+        const float ax = std::abs (x);
+        if (ax <= c * (1.0f - 0.5f * soft))
+            return x;
+        const float sign = x >= 0.0f ? 1.0f : -1.0f;
+        if (soft < 0.01f)
+            return sign * std::min (ax, c);
+        const float kneeStart = c * (1.0f - 0.5f * soft);
+        const float span = std::max (1.0e-5f, c - kneeStart);
+        const float over = (ax - kneeStart) / span;
+        return sign * (kneeStart + span * std::tanh (over));
+    }
+
+    void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
+    {
+        if (driveS.cur < 0.0f)
+        {
+            driveS.snap (dbToGain (v[drive]));
+            ceilS.snap (dbToGain (v[ceiling]));
+            mixS.snap (v[mix] / 100.0f);
+        }
+        driveS.set (dbToGain (v[drive]));
+        ceilS.set (dbToGain (v[ceiling]));
+        mixS.set (v[mix] / 100.0f);
+
+        const float soft = clampf (v[softness] / 100.0f, 0.0f, 1.0f);
+        const int nc = std::min (nch, 2);
+        float maxClipDb = 0.0f;
+
+        for (int i = 0; i < n; ++i)
+        {
+            const float drv = driveS.next();
+            const float ceil = ceilS.next();
+            const float m = mixS.next();
+
+            for (int c = 0; c < nc; ++c)
+            {
+                const float x = ch[c][i];
+                const float xPrev = prevIn[(size_t) c];
+                prevIn[(size_t) c] = x;
+
+                // 2x linear oversampling + half-band averaging (1-sample fixed latency).
+                const float mid = 0.5f * (xPrev + x);
+                const float y0 = shape (xPrev * drv, ceil, soft);
+                const float y1 = shape (mid * drv, ceil, soft);
+                const float wet = 0.5f * (prevOut[(size_t) c] + 0.5f * (y0 + y1));
+                prevOut[(size_t) c] = 0.5f * (y0 + y1);
+
+                const float dry = xPrev;
+                ch[c][i] = dry + (wet - dry) * m;
+
+                const float peak = std::abs (xPrev * drv);
+                if (peak > ceil)
+                    maxClipDb = std::max (maxClipDb, gainToDb (peak / std::max (ceil, 1.0e-5f)));
+            }
+        }
+        pushMeterMax (maxClipDb);
+    }
+
+private:
+    std::array<float, 2> prevIn { 0.0f, 0.0f }, prevOut { 0.0f, 0.0f };
+    Smooth driveS, ceilS, mixS;
+};
+} // namespace
+
+ModuleInfo makeClipperInfo()
+{
+    return { "clipper", "Clipper", "Clipper", "C\xe1\xba\xaft \xc4\x91\xe1\xbb\x89nh m\xe1\xbb\x81m/c\xe1\xbb\xa9ng tr\xc6\xb0\xe1\xbb\x9b" "c Limiter \xc4\x91\xe1\xbb\x83 \xc4\x91\xe1\xba\xa9y \xc4\x91\xe1\xbb\x99 to s\xe1\xba\xa1" "ch h\xc6\xa1n (2x OS)",
+             Category::Master, "clipper_on", true,
+             {
+                 P::db ("clip_drive", "Clipper Drive", "Drive", 0.0f, 18.0f, 0.0f),
+                 P::db ("clip_ceiling", "Clipper Ceiling", "Ceiling", -12.0f, 0.0f, -0.5f),
+                 P::pct ("clip_soft", "Clipper Softness", "Soft", 0.0f, 100.0f, 35.0f),
+                 P::pct ("clip_mix", "Clipper Mix", "Mix", 0.0f, 100.0f, 100.0f),
+             },
+             [] { return std::make_unique<Clipper>(); }, MeterKind::GainReduction };
+}
 } // namespace ttmix::dsp

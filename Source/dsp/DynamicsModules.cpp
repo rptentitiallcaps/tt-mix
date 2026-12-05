@@ -84,12 +84,15 @@ private:
 class DeEsser final : public ModuleDsp
 {
 public:
-    enum { frequency, threshold, range, mode };
+    enum { frequency, threshold, range, mode, scMode, listen, relative };
 
     void prepare (double sr, int, int) override
     {
         sampleRate = sr;
         env.setTimes (sr, 0.3, 40.0);
+        broadEnv.setTimes (sr, 5.0, 60.0);
+        grAtt = onePoleCoef (sr, 0.4);
+        grRel = onePoleCoef (sr, 20.0);
         freq.setTime (sr, 30.0);
         reset();
     }
@@ -99,6 +102,7 @@ public:
             f.reset();
         detect.reset();
         env.env = 0.0f;
+        broadEnv.env = 0.0f;
         gr = 0.0f;
         freq.snap (-1.0f);
     }
@@ -108,6 +112,9 @@ public:
             freq.snap (v[frequency]);
         freq.set (v[frequency]);
         const bool wide = choiceIndex (v[mode], 2) == 1;
+        const bool bp = choiceIndex (v[scMode], 2) == 1;
+        const bool listenSc = isOn (v[listen]);
+        const bool relMode = isOn (v[relative]);
         float maxGr = 0.0f;
 
         for (int start = 0; start < n; start += 32)
@@ -117,26 +124,34 @@ public:
             const auto lp = BiquadCoeffs::lowPass (sampleRate, f, 0.707);
             for (auto& s : split)
                 s.set (lp);
-            detect.set (BiquadCoeffs::highPass (sampleRate, f, 0.707));
+            detect.set (bp ? BiquadCoeffs::bandPass (sampleRate, f, 1.4) : BiquadCoeffs::highPass (sampleRate, f, 0.707));
 
             for (int i = start; i < end; ++i)
             {
                 const float mono = nch > 1 ? 0.5f * (ch[0][i] + ch[1][i]) : ch[0][i];
-                const float levelDb = gainToDb (env.process (detect.process (mono)));
-                const float target = clampf ((levelDb - v[threshold]) * 0.75f, 0.0f, v[range]);
-                gr += (target > gr ? 0.5f : 0.02f) * (target - gr);
+                const float sc = detect.process (mono);
+                const float scDb = gainToDb (env.process (sc));
+                const float refDb = relMode ? gainToDb (broadEnv.process (mono)) : 0.0f;
+                const float effectiveDb = relMode ? (scDb - refDb) : scDb;
+                const float thresh = relMode ? (v[threshold] * 0.5f) : v[threshold];
+                const float target = clampf ((effectiveDb - thresh) * 0.75f, 0.0f, v[range]);
+                gr += (target > gr ? grAtt : grRel) * (target - gr);
                 const float g = dbToGain (-gr);
 
                 for (int c = 0; c < nch && c < 2; ++c)
                 {
-                    const float x = ch[c][i];
-                    if (wide)
+                    if (listenSc)
                     {
-                        ch[c][i] = x * g;
+                        ch[c][i] = sc;
+                    }
+                    else if (wide)
+                    {
+                        ch[c][i] = ch[c][i] * g;
                     }
                     else
                     {
                         // Complementary split: low + high == input when g == 1.
+                        const float x = ch[c][i];
                         const float low = split[(size_t) c].process (x);
                         ch[c][i] = low + (x - low) * g;
                     }
@@ -151,8 +166,9 @@ private:
     double sampleRate = 44100.0;
     std::array<Biquad, 2> split;
     Biquad detect;
-    EnvFollower env;
+    EnvFollower env, broadEnv;
     Smooth freq;
+    float grAtt = 0.1f, grRel = 0.01f;
     float gr = 0.0f;
 };
 
@@ -466,6 +482,9 @@ ModuleInfo makeDeEsserInfo()
                  P::db ("deess_threshold", "DeEsser Threshold", "Threshold", -60.0f, 0.0f, -30.0f),
                  P::db ("deess_range", "DeEsser Range", "Range", 0.0f, 24.0f, 10.0f),
                  P::choice ("deess_mode", "DeEsser Mode", "Mode", "Split|Wide", 0),
+                 P::choice ("deess_sc", "DeEsser Sidechain", "Detect", "HP|BP", 0),
+                 P::toggle ("deess_listen", "DeEsser Listen", "Nghe x\xc3\xac", false),
+                 P::toggle ("deess_rel", "DeEsser Relative", "T\xc6\xb0\xc6\xa1ng \xc4\x91\xe1\xbb\x91i", false),
              },
              [] { return std::make_unique<DeEsser>(); }, MeterKind::GainReduction };
 }
@@ -520,5 +539,195 @@ ModuleInfo makeParallelInfo()
                  P::db ("parallel_air", "Parallel Air", "Air", 0.0f, 12.0f, 3.0f),
              },
              [] { return std::make_unique<ParallelCompression>(); }, MeterKind::GainReduction };
+}
+
+// ---- Vocal Rider (auto fader ±12 dB before compressor) ------------------------------
+
+namespace
+{
+class VocalRider final : public ModuleDsp
+{
+public:
+    enum { target, range, speed, floorDb, extSc };
+
+    void prepare (double sr, int, int) override
+    {
+        sampleRate = sr;
+        hp.set (BiquadCoeffs::highPass (sr, 200.0, 0.707));
+        lp.set (BiquadCoeffs::lowPass (sr, 4000.0, 0.707));
+        rmsFast = onePoleCoef (sr, 45.0);
+        rmsSlow = onePoleCoef (sr, 120.0);
+        scCoef = onePoleCoef (sr, 150.0);
+        reset();
+    }
+    void reset() noexcept override
+    {
+        hp.reset();
+        lp.reset();
+        voxSq = scSq = 0.0f;
+        gainDb = 0.0f;
+    }
+    void process (const float* v, const ProcessContext& ctx, float* const* ch, int nch, int n) noexcept override
+    {
+        const bool fast = choiceIndex (v[speed], 2) == 1;
+        const float detCoef = fast ? rmsFast : rmsSlow;
+        const float rideCoef = onePoleCoef (sampleRate, fast ? 35.0 : 120.0);
+        const float returnCoef = onePoleCoef (sampleRate, 280.0);
+        const float maxRide = v[range];
+        const bool useSc = isOn (v[extSc]) && ctx.sidechain != nullptr && ctx.sidechainChannels > 0;
+        float maxMove = 0.0f;
+
+        for (int i = 0; i < n; ++i)
+        {
+            const float mono = nch > 1 ? 0.5f * (ch[0][i] + ch[1][i]) : ch[0][i];
+            const float bp = lp.process (hp.process (mono));
+            voxSq += detCoef * (bp * bp - voxSq);
+            const float voxDb = 10.0f * std::log10 (voxSq + 1.0e-12f);
+
+            float targetDb = v[target];
+            if (useSc)
+            {
+                const float sc = ctx.sidechainChannels > 1
+                                     ? 0.5f * (ctx.sidechain[0][i] + ctx.sidechain[1][i])
+                                     : ctx.sidechain[0][i];
+                scSq += scCoef * (sc * sc - scSq);
+                const float musicDb = 10.0f * std::log10 (scSq + 1.0e-12f);
+                if (musicDb > -60.0f)
+                    targetDb = clampf (musicDb + (v[target] + 18.0f), -42.0f, -2.0f);
+            }
+
+            float desired = 0.0f;
+            float coef = returnCoef;
+            if (voxDb > v[floorDb])
+            {
+                desired = clampf (targetDb - voxDb, -maxRide, maxRide);
+                coef = rideCoef;
+            }
+            gainDb += coef * (desired - gainDb);
+            const float g = dbToGain (gainDb);
+            for (int c = 0; c < nch; ++c)
+                ch[c][i] *= g;
+            maxMove = std::max (maxMove, std::abs (gainDb));
+        }
+        pushMeterMax (maxMove);
+    }
+
+private:
+    double sampleRate = 44100.0;
+    Biquad hp, lp;
+    float rmsFast = 0.001f, rmsSlow = 0.0005f, scCoef = 0.0005f;
+    float voxSq = 0.0f, scSq = 0.0f, gainDb = 0.0f;
+};
+
+// ---- Opto Compressor (LA-2A style two-stage release + HF emphasis) ------------------
+
+class OptoComp final : public ModuleDsp
+{
+public:
+    enum { peakReduction, gain, mode, emphasis, mix };
+
+    void prepare (double sr, int, int) override
+    {
+        sampleRate = sr;
+        attCoef = onePoleCoef (sr, 10.0);
+        fastRelCoef = onePoleCoef (sr, 60.0);
+        slowRelCoef = onePoleCoef (sr, 1200.0);
+        memCoef = onePoleCoef (sr, 600.0);
+        outS.setTime (sr, 20.0);
+        mixS.setTime (sr, 20.0);
+        reset();
+    }
+    void reset() noexcept override
+    {
+        scFilter.reset();
+        fastEnv = slowEnv = 0.0f;
+        outS.snap (-1.0f);
+        lastEmph = -1.0f;
+    }
+    void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
+    {
+        if (outS.cur < 0.0f)
+        {
+            outS.snap (dbToGain (v[gain]));
+            mixS.snap (v[mix] / 100.0f);
+        }
+        outS.set (dbToGain (v[gain]));
+        mixS.set (v[mix] / 100.0f);
+
+        if (std::abs (v[emphasis] - lastEmph) > 0.2f)
+        {
+            lastEmph = v[emphasis];
+            scFilter.set (BiquadCoeffs::highShelfMatched (sampleRate, 2000.0, 0.707, (double) lastEmph * 0.12));
+        }
+
+        const bool limitMode = choiceIndex (v[mode], 2) == 1;
+        const float threshDb = -4.0f - v[peakReduction] * 0.42f;
+        const float slope = limitMode ? 0.92f : 0.72f;
+        float maxGr = 0.0f;
+
+        for (int i = 0; i < n; ++i)
+        {
+            const float mono = nch > 1 ? 0.5f * (ch[0][i] + ch[1][i]) : ch[0][i];
+            const float sc = scFilter.process (mono);
+            const float inDb = gainToDb (std::abs (sc));
+            const float over = inDb - threshDb;
+            float targetGr = 0.0f;
+            if (over > -6.0f)
+            {
+                const float knee = over < 6.0f ? (over + 6.0f) * (over + 6.0f) / 24.0f : over;
+                targetGr = knee * slope;
+            }
+
+            // Two-stage optical cell: 50% fast recovery (~60ms), 50% slow memory tail (~1.2s).
+            fastEnv += (targetGr > fastEnv ? attCoef : fastRelCoef) * (targetGr - fastEnv);
+            slowEnv += (targetGr > slowEnv ? memCoef : slowRelCoef) * (targetGr - slowEnv);
+            const float gr = 0.55f * fastEnv + 0.45f * std::min (fastEnv, slowEnv);
+
+            const float wet = dbToGain (-gr) * outS.next();
+            const float m = mixS.next();
+            const float g = 1.0f + (wet - 1.0f) * m;
+            for (int c = 0; c < nch; ++c)
+                ch[c][i] *= g;
+            maxGr = std::max (maxGr, gr);
+        }
+        pushMeterMax (maxGr);
+    }
+
+private:
+    double sampleRate = 44100.0;
+    Biquad scFilter;
+    Smooth outS, mixS;
+    float attCoef = 0.002f, fastRelCoef = 0.0004f, slowRelCoef = 0.00002f, memCoef = 0.00004f;
+    float fastEnv = 0.0f, slowEnv = 0.0f;
+    float lastEmph = -1.0f;
+};
+} // namespace
+
+ModuleInfo makeRiderInfo()
+{
+    return { "rider", "Vocal Rider", "Rider", "T\xe1\xbb\xb1 k\xc3\xa9o m\xe1\xbb\xa9" "c \xc2\xb1" "12 dB tr\xc6\xb0\xe1\xbb\x9b" "c n\xc3\xa9n, gi\xe1\xbb\xaf gi\xe1\xbb\x8dng \xc4\x91\xe1\xbb\x81u theo nh\xe1\xba\xa1" "c",
+             Category::Vocal, "rider_on", true,
+             {
+                 P::db ("rider_target", "Rider Target", "Target", -36.0f, -2.0f, -18.0f),
+                 P::db ("rider_range", "Rider Range", "Range", 0.0f, 12.0f, 6.0f),
+                 P::choice ("rider_speed", "Rider Speed", "Speed", "Ch\xe1\xba\xadm|Nhanh", 0),
+                 P::db ("rider_floor", "Rider Floor", "Ng\xc6\xb0\xe1\xbb\xa1ng im", -70.0f, -25.0f, -52.0f),
+                 P::toggle ("rider_ext", "Rider Ext SC", "Ext SC", false),
+             },
+             [] { return std::make_unique<VocalRider>(); }, MeterKind::GainReduction };
+}
+
+ModuleInfo makeOptoInfo()
+{
+    return { "opto", "Opto Comp", "Opto", "N\xc3\xa9n quang h\xe1\xbb\x8d" "c (ki\xe1\xbb\x83u LA-2A): san m\xe1\xbb\xa9" "c m\xc6\xb0\xe1\xbb\xa3t, release 2 t\xe1\xba\xa7ng",
+             Category::Dynamics, "opto_on", true,
+             {
+                 P::pct ("opto_peak", "Opto Peak Red", "Peak Red", 0.0f, 100.0f, 40.0f),
+                 P::db ("opto_gain", "Opto Gain", "Gain", -12.0f, 24.0f, 0.0f),
+                 P::choice ("opto_mode", "Opto Mode", "Mode", "Comp|Limit", 0),
+                 P::pct ("opto_emph", "Opto HF Emphasis", "HF Emph", 0.0f, 100.0f, 20.0f),
+                 P::pct ("opto_mix", "Opto Mix", "Mix", 0.0f, 100.0f, 100.0f),
+             },
+             [] { return std::make_unique<OptoComp>(); }, MeterKind::GainReduction };
 }
 } // namespace ttmix::dsp

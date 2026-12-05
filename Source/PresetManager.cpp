@@ -37,6 +37,26 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
         { utf8 ("M\xe1\xba\xb7" "c \xc4\x91\xe1\xbb\x8bnh"), -1, {}, "eq,comp,lim" },
 
         // ---- Vocal ----
+        { utf8 ("Vocal - Chu\xe1\xbb\x97i chu\xe1\xba\xa9n m\xe1\xbb\x9bi"), vocal,
+          { { "rider_target", -18 }, { "rider_range", 6 },
+            { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 90 }, { "eq_hpf_slope", 1 },
+            { eqBand (2, "freq"), 280 }, { eqBand (2, "gain"), -2.0f }, { "eq_dyn1", -2.5f },
+            { compThreshold, -18 }, { compRatio, 4 }, { compAttack, 15 }, { compRelease, 80 }, { compMakeup, 3 }, { "comp_mode", 1 },
+            { "opto_peak", 35 }, { "opto_gain", 3 },
+            { "deess_freq", 6500 }, { "deess_sc", 1 }, { "deess_rel", 1 },
+            { "air_band", 3 }, { "air_gain", 3.0f },
+            { "sat_type", 4 }, { "sat_drive", 5 }, { "sat_mix", 35 },
+            { "delay_wet", 14 }, { "delay_mod", 20 }, { "delay_analog", 25 }, { "delay_duck", 55 },
+            { "reverb_wet", 16 }, { limCeiling, -1 }, { "lim_auto", 1 } },
+          "tune,rider,eq,comp,opto,deess,air,sat,lim,delay,reverb" },
+
+        { utf8 ("Master - Trap to"), master,
+          { { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 30 }, { "eq_hpf_slope", 1 },
+            { "air_band", 4 }, { "air_gain", 2.0f },
+            { "clip_drive", 4.5f }, { "clip_ceiling", -0.5f }, { "clip_soft", 30 },
+            { limInput, 3.0f }, { limCeiling, -0.8f }, { "lim_auto", 1 } },
+          "eq,air,clipper,lim" },
+
         { utf8 ("Vocal rap - C\xc6\xa1 b\xe1\xba\xa3n"), vocal,
           { { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 90 },
             { eqBand (1, "freq"), 200 }, { eqBand (1, "gain"), -1.5f },
@@ -477,21 +497,30 @@ juce::Array<PresetManager::Entry> PresetManager::getPresets (int role, int instr
         if (fits (factory[i].role, factory[i].instrument))
             list.add ({ factory[i].name, true, (int) i, {} });
 
-    const auto folder = userPresetFolder();
-    if (folder.isDirectory())
+    if (! chainCacheValid)
     {
-        auto files = folder.findChildFiles (juce::File::findFiles, false, "*" + presetExtension);
-        files.sort();
-        for (const auto& f : files)
+        userChainCache.clear();
+        const auto folder = userPresetFolder();
+        if (folder.isDirectory())
         {
-            if (auto xml = juce::XmlDocument::parse (f))
+            auto files = folder.findChildFiles (juce::File::findFiles, false, "*" + presetExtension);
+            files.sort();
+            for (const auto& f : files)
             {
-                const int presetRole = xml->getIntAttribute ("presetRole", -1);
-                if (fits (presetRole, xml->getIntAttribute ("presetInstrument", -1)))
-                    list.add ({ xml->getStringAttribute ("presetName", f.getFileNameWithoutExtension()), false, -1, f });
+                if (auto xml = juce::XmlDocument::parse (f))
+                {
+                    userChainCache.push_back ({ xml->getStringAttribute ("presetName", f.getFileNameWithoutExtension()),
+                                                xml->getIntAttribute ("presetRole", -1),
+                                                xml->getIntAttribute ("presetInstrument", -1), f });
+                }
             }
         }
+        chainCacheValid = true;
     }
+
+    for (const auto& u : userChainCache)
+        if (fits (u.role, u.instrument))
+            list.add ({ u.name, false, -1, u.file });
 
     return list;
 }
@@ -564,6 +593,7 @@ bool PresetManager::saveUserPreset (const juce::String& name)
         return false;
 
     currentName = trimmed;
+    chainCacheValid = false;
     return true;
 }
 
@@ -592,16 +622,24 @@ juce::Array<PresetManager::Entry> PresetManager::getModulePresets (int moduleInd
         if (key == pack[i].moduleKey)
             list.add ({ utf8 (pack[i].name), true, (int) i, {} });
 
-    const auto folder = modulePresetFolder (moduleIndex);
-    if (folder.isDirectory())
+    auto it = userModuleCache.find (moduleIndex);
+    if (it == userModuleCache.end())
     {
-        auto files = folder.findChildFiles (juce::File::findFiles, false, "*" + modulePresetExtension);
-        files.sort();
-        for (const auto& f : files)
-            if (auto xml = juce::XmlDocument::parse (f))
-                if (xml->getStringAttribute ("module") == key)
-                    list.add ({ xml->getStringAttribute ("presetName", f.getFileNameWithoutExtension()), false, -1, f });
+        juce::Array<Entry> cached;
+        const auto folder = modulePresetFolder (moduleIndex);
+        if (folder.isDirectory())
+        {
+            auto files = folder.findChildFiles (juce::File::findFiles, false, "*" + modulePresetExtension);
+            files.sort();
+            for (const auto& f : files)
+                if (auto xml = juce::XmlDocument::parse (f))
+                    if (xml->getStringAttribute ("module") == key)
+                        cached.add ({ xml->getStringAttribute ("presetName", f.getFileNameWithoutExtension()), false, -1, f });
+        }
+        it = userModuleCache.emplace (moduleIndex, std::move (cached)).first;
     }
+    for (const auto& e : it->second)
+        list.add (e);
     return list;
 }
 
@@ -685,6 +723,7 @@ bool PresetManager::saveModulePreset (int moduleIndex, const juce::String& name)
         return false;
 
     moduleNames[moduleIndex] = trimmed;
+    userModuleCache.erase (moduleIndex);
     return true;
 }
 

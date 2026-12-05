@@ -1,0 +1,82 @@
+#pragma once
+
+// Stage 7: Offline Vocal Pitch Editor core (personal Melodyne-style monophonic engine).
+// Pure C++20, zero external dependencies, designed to run offline on a captured vocal buffer
+// and plug directly into the "CHINH NOT" tab of Bep Anh Trung.
+//
+// Pipeline:
+//   1. YIN pitch detection (65..1100 Hz) + Voiced / Unvoiced / Sibilance (s, x, t, ch) classifier.
+//   2. NoteBlob segmentation (pitch jump + RMS dip + voicing boundary).
+//   3. Per-blob editing: targetPitchMidi, pitchCenter, pitchDrift, vibratoScale (preserves Vietnamese
+//      luyen lay), gainDb, timeScale.
+//   4. TD-PSOLA resynthesis on Voiced blobs only; Unvoiced & Sibilant frames stay 100% untouched
+//      with smooth Hann crossfades at boundaries.
+
+#include <cstdint>
+#include <vector>
+
+namespace ttmix::dsp
+{
+struct PitchFrame
+{
+    int sampleCenter = 0;
+    float f0Hz = 0.0f;         // 0 when unvoiced
+    float midiNote = 0.0f;     // fractional MIDI note when voiced
+    float voicingProb = 0.0f;  // 0..1
+    float rmsDb = -100.0f;
+    float zcr = 0.0f;          // zero-crossing rate (0..1)
+    bool voiced = false;
+    bool sibilant = false;
+};
+
+struct NoteBlob
+{
+    int id = 0;
+    int startSample = 0;
+    int endSample = 0;
+    int firstFrame = 0;
+    int lastFrame = 0;
+
+    float medianMidi = 60.0f;
+    float targetMidi = 60.0f;    // editable target note
+    float pitchCenter = 1.0f;    // 0..1: how much median moves toward targetMidi
+    float pitchDrift = 0.0f;     // 0..1: straighten slow pitch drift
+    float vibratoScale = 1.0f;   // 0..2: 1.0 preserves original vibrato / luyen lay
+    float gainDb = 0.0f;         // -24..+12 dB
+    float timeScale = 1.0f;      // 0.5..2.0
+};
+
+class VocalPitchEditor
+{
+public:
+    enum class Scale : int { Chromatic = 0, Major, Minor, Pentatonic };
+
+    void analyze (const float* monoAudio, int numSamples, double sampleRate);
+
+    // Snap every blob's targetMidi to the nearest note in the chosen key/scale.
+    void snapAllToScale (int keyTonic, Scale scale) noexcept;
+
+    // Render edited mono vocal into `output` (allocated on message/worker thread, never audio thread).
+    void render (std::vector<float>& output) const;
+
+    const std::vector<PitchFrame>& getFrames() const noexcept { return frames; }
+    std::vector<NoteBlob>& getBlobs() noexcept { return blobs; }
+    const std::vector<NoteBlob>& getBlobs() const noexcept { return blobs; }
+    double getSampleRate() const noexcept { return sr; }
+    int getNumSamples() const noexcept { return (int) source.size(); }
+
+private:
+    static float hzToMidi (float hz) noexcept;
+    static float midiToHz (float midi) noexcept;
+    static float estimateYinF0 (const float* x, int winSize, double sr, float& voicingOut) noexcept;
+    static std::vector<int> findPitchMarks (const float* x, int start, int end,
+                                            const std::vector<PitchFrame>& frames, int hop, double sr);
+
+    double sr = 48000.0;
+    int hopSize = 256;
+    int windowSize = 1024;
+    std::vector<float> source;
+    std::vector<PitchFrame> frames;
+    std::vector<NoteBlob> blobs;
+};
+} // namespace ttmix::dsp

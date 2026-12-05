@@ -14,7 +14,7 @@
 namespace ttmix::sampler
 {
 constexpr int fxSlotsPerPad = 4;
-constexpr int maxFxParams = 32;
+constexpr int maxFxParams = 40;
 constexpr int numSends = 2; // A = reverb, B = delay
 
 // Module keys a pad may use: no look-ahead (the sampler reports no latency), no vocal-only tools.

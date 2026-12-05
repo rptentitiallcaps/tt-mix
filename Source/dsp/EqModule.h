@@ -35,12 +35,18 @@ public:
     void prepare (double sampleRate) noexcept;
     void reset() noexcept;
     void setTarget (const Settings& s) noexcept { target = s; }
+    void setExtra (int hpfSlopeIndex, float dynBand3Db, float dynBand5Db) noexcept
+    {
+        hpfSlope = std::clamp (hpfSlopeIndex, 0, 2);
+        dynAmount[0] = dynBand3Db;
+        dynAmount[1] = dynBand5Db;
+    }
     void process (float* const* channels, int numChannels, int numSamples) noexcept;
 
 private:
     static constexpr int chunk = 32;
 
-    void advanceSmoothing() noexcept;
+    bool advanceSmoothing() noexcept;
     void updateCoeffs() noexcept;
 
     double sampleRate = 44100.0;
@@ -49,5 +55,11 @@ private:
     bool needsSnap = true;
     std::array<BiquadCoeffs, numBands> coeffs {};
     std::array<std::array<BiquadState, maxChannels>, numBands> states {};
+    int hpfSlope = 0; // 0 = 12 dB/oct, 1 = 24 dB/oct, 2 = 48 dB/oct
+    std::array<std::array<BiquadState, maxChannels>, 3> hpfExtra {};
+    std::array<float, 2> dynAmount { 0.0f, 0.0f }; // dynamic dB for bands 2 (250Hz) and 4 (3kHz)
+    std::array<BiquadState, 2> dynDetState {};
+    std::array<float, 2> dynEnv { 0.0f, 0.0f };
+    float dynAtt = 0.01f, dynRel = 0.001f;
 };
 } // namespace ttmix::dsp

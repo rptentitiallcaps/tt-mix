@@ -10,6 +10,7 @@
 #include "dsp/Pitch.h"
 #include "dsp/Modules.h"
 #include "dsp/ModulePresets.h"
+#include "dsp/VocalPitchEditor.h"
 #include "sampler/dsp/SamplerEngine.h"
 #include "sampler/dsp/NoteRepeat.h"
 #include "sampler/dsp/Scales.h"
@@ -29,8 +30,10 @@
 
 #include <algorithm>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <random>
+#include <string>
 
 #include <cmath>
 #include <cstdio>
@@ -2982,6 +2985,120 @@ void testStretch()
     check (! renderStretch (none, 1, 0, sr, bad, none), "Stretch: bad job refused", 0.0);
 }
 
+void testStageABCD()
+{
+    using namespace ttmix::dsp;
+    const auto runMod = [] (const char* key, const std::map<std::string, float>& overrides, double sr = 48000.0)
+    {
+        const int idx = moduleIndexForKey (key);
+        check (idx >= 0, (std::string ("module registered: ") + key).c_str(), (double) idx);
+        if (idx < 0)
+            return 0.0f;
+        const auto& info = moduleRegistry()[(size_t) idx];
+        auto dsp = info.create();
+        dsp->prepare (sr, 512, 2);
+        std::vector<float> vals (info.params.size());
+        for (size_t i = 0; i < info.params.size(); ++i)
+        {
+            vals[i] = info.params[i].def;
+            auto it = overrides.find (info.params[i].id);
+            if (it != overrides.end())
+                vals[i] = it->second;
+        }
+        std::vector<float> L (512), R (512);
+        float* ch[2] = { L.data(), R.data() };
+        ProcessContext ctx {};
+        for (int b = 0; b < 6; ++b)
+        {
+            for (int i = 0; i < 512; ++i)
+            {
+                const float s = 0.5f * std::sin (2.0f * 3.14159265f * 1000.0f * (float) (b * 512 + i) / (float) sr);
+                L[(size_t) i] = R[(size_t) i] = s;
+            }
+            dsp->process (vals.data(), ctx, ch, 2, 512);
+        }
+        float peak = 0.0f;
+        bool allFinite = true;
+        for (float x : L)
+        {
+            if (! std::isfinite (x))
+                allFinite = false;
+            peak = std::max (peak, std::abs (x));
+        }
+        check (allFinite, (std::string ("finite output: ") + key).c_str(), (double) peak);
+        return peak;
+    };
+
+    float v = 0.0f;
+    v = runMod ("deess", { { "deess_sc", 1.0f }, { "deess_rel", 1.0f } }, 44100.0);
+    check (v > 0.01f, "deess 44.1k BP+rel", v);
+    v = runMod ("deess", { { "deess_sc", 1.0f }, { "deess_listen", 1.0f } }, 96000.0);
+    check (v >= 0.0f, "deess 96k listen", v);
+    v = runMod ("sat", { { "sat_type", 4.0f }, { "sat_drive", 12.0f }, { "sat_band", 1.0f } });
+    check (v > 0.05f, "sat 2-tube", v);
+    v = runMod ("comp", { { "comp_mode", 1.0f }, { "comp_threshold", -24.0f } });
+    check (v > 0.05f, "comp FET mode", v);
+    v = runMod ("rider", { { "rider_target", -12.0f }, { "rider_range", 8.0f } });
+    check (v > 0.05f, "vocal rider", v);
+    v = runMod ("opto", { { "opto_peak", 50.0f }, { "opto_mode", 1.0f } });
+    check (v > 0.05f, "opto comp", v);
+    v = runMod ("air", { { "air_band", 4.0f }, { "air_gain", 6.0f } }, 44100.0);
+    check (v > 0.1f, "air 40k at 44.1k", v);
+    v = runMod ("eq", { { "eq1_on", 1.0f }, { "eq1_freq", 100.0f }, { "eq_hpf_slope", 2.0f }, { "eq_dyn1", -4.0f } });
+    check (v > 0.05f, "eq hpf48+dyn", v);
+    v = runMod ("delay", { { "delay_mod", 40.0f }, { "delay_analog", 50.0f } });
+    check (v > 0.05f, "delay mod+analog", v);
+    v = runMod ("clipper", { { "clip_drive", 12.0f }, { "clip_ceiling", -3.0f }, { "clip_soft", 0.0f } });
+    check (v > 0.1f && v <= 0.75f, "clipper respects ceiling", v);
+    v = runMod ("lim", { { "lim_auto", 1.0f }, { "lim_input", 6.0f } });
+    check (v <= 0.95f, "limiter auto release", v);
+}
+
+void testVocalPitchEditor()
+{
+    using namespace ttmix::dsp;
+    const double sr = 48000.0;
+    const int n = 24000; // 0.5 s
+    std::vector<float> audio ((size_t) n, 0.0f);
+    // First 0.35s: clean 220 Hz voiced vowel (A3 = MIDI 57) with harmonics; last 0.15s: unvoiced sibilance.
+    const int voicedEnd = 16800;
+    for (int i = 0; i < voicedEnd; ++i)
+    {
+        const double ph = 2.0 * 3.14159265358979323846 * 220.0 * (double) i / sr;
+        audio[(size_t) i] = (float) (0.5 * std::sin (ph) + 0.25 * std::sin (2.0 * ph) + 0.12 * std::sin (3.0 * ph));
+    }
+    std::mt19937 rng (42);
+    std::uniform_real_distribution<float> dist (-0.15f, 0.15f);
+    for (int i = voicedEnd + 1000; i < n; ++i)
+        audio[(size_t) i] = dist (rng);
+
+    VocalPitchEditor ed;
+    ed.analyze (audio.data(), n, sr);
+    check (! ed.getBlobs().empty(), "vocal pitch detected blob", (double) ed.getBlobs().size());
+    if (! ed.getBlobs().empty())
+    {
+        const float med = ed.getBlobs()[0].medianMidi;
+        check (std::abs (med - 57.0f) < 0.25f, "vocal pitch A3 = MIDI 57", (double) med);
+        ed.getBlobs()[0].targetMidi = 60.0f; // shift up +3 semitones to C4
+    }
+    std::vector<float> out;
+    ed.render (out);
+    check ((int) out.size() == n, "vocal pitch render length", (double) out.size());
+
+    // Re-analyze rendered voiced section to confirm TD-PSOLA shifted pitch close to C4 (MIDI 60).
+    VocalPitchEditor verify;
+    verify.analyze (out.data(), voicedEnd, sr);
+    check (! verify.getBlobs().empty(), "vocal pitch shifted blob exists", (double) verify.getBlobs().size());
+    if (! verify.getBlobs().empty())
+        check (std::abs (verify.getBlobs()[0].medianMidi - 60.0f) < 0.5f, "vocal pitch shifted to C4", (double) verify.getBlobs()[0].medianMidi);
+
+    // Confirm unvoiced sibilance tail is 100% untouched (exact sample equality).
+    float maxDiff = 0.0f;
+    for (int i = voicedEnd + 2000; i < n; ++i)
+        maxDiff = std::max (maxDiff, std::abs (out[(size_t) i] - audio[(size_t) i]));
+    check (maxDiff < 1.0e-6f, "vocal pitch unvoiced sibilance untouched", (double) maxDiff);
+}
+
 int main (int argc, char** argv)
 {
     if (argc > 1 && std::strcmp (argv[1], "--dump") == 0)
@@ -3053,6 +3170,8 @@ int main (int argc, char** argv)
     testKitCombo();
     testSampleAnalysis();
     testStretch();
+    testStageABCD();
+    testVocalPitchEditor();
 
     std::printf (failures == 0 ? "All DSP tests passed\n" : "%d DSP test(s) failed\n", failures);
     return failures == 0 ? 0 : 1;

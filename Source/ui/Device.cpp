@@ -201,7 +201,8 @@ Family familyOf (const String& key)
     static const std::map<String, Family> f {
         { "comp", Family::Dynamics }, { "glue", Family::Dynamics }, { "gate", Family::Dynamics }, { "deess", Family::Dynamics },
         { "breath", Family::Dynamics }, { "trans", Family::Dynamics }, { "parallel", Family::Dynamics },
-        { "sat", Family::Tone }, { "amp", Family::Tone }, { "tele", Family::Tone }, { "trackeq", Family::Tone },
+        { "rider", Family::Dynamics }, { "opto", Family::Dynamics },
+        { "sat", Family::Tone }, { "amp", Family::Tone }, { "tele", Family::Tone }, { "trackeq", Family::Tone }, { "air", Family::Tone },
         { "delay", Family::Space }, { "throw", Family::Space }, { "reverb", Family::Space }, { "doubler", Family::Space },
         { "tune", Family::Pitch }, { "formant", Family::Pitch }, { "harmony", Family::Pitch }, { "vocoder", Family::Pitch },
         { "duck", Family::Rhythm }, { "rfilter", Family::Rhythm },
@@ -723,6 +724,45 @@ void DeviceScreen::drawModule (Graphics& g, Rectangle<float> r)
         const auto bits = StringArray { "24", "20", "16", "12", "8" }[jlimit (0, 4, choice ("dither_bits"))];
         head (val ("dither_shaping") > 0.5f ? "NOISE SHAPING ON" : "FLAT");
         text (g, bits + " BIT", r, Justification::centred, jmin (54.0f, r.getHeight() * 0.5f));
+    }
+    else if (key == "rider")
+    {
+        head ("TARGET " + String (val ("rider_target"), 0) + " dB  +/-" + String (val ("rider_range"), 0) + " dB");
+        needle (g, r.withTrimmedTop (14.0f), jlimit (0.0f, 1.0f, meter / 12.0f), "RIDE",
+                { { 0.0f, "0" }, { 0.5f, "6" }, { 1.0f, "12" } });
+    }
+    else if (key == "opto")
+    {
+        head (choice ("opto_mode") == 1 ? "LIMIT · 2-STAGE" : "COMP · 2-STAGE");
+        needle (g, r.withTrimmedTop (14.0f), jlimit (0.0f, 1.0f, meter / 20.0f), "GR dB",
+                { { 0.0f, "0" }, { 0.5f, "-10" }, { 1.0f, "-20" } });
+    }
+    else if (key == "air")
+    {
+        static constexpr float airHz[5] = { 2500.0f, 5000.0f, 10000.0f, 20000.0f, 40000.0f };
+        const float fc = airHz[jlimit (0, 4, choice ("air_band"))];
+        const float ag = val ("air_gain"), sg = val ("air_sub");
+        head ("AIR " + String (fc / 1000.0f, 1) + " kHz  +" + String (ag, 1) + " dB");
+        freqCurve (g, r.withTrimmedTop (14.0f), [fc, ag, sg] (float hz)
+        {
+            return shelfDb (hz, 65.0f, sg, false) + shelfDb (hz, jmin (fc, 19000.0f), ag, true);
+        }, -3.0f, 15.0f, true, amber);
+    }
+    else if (key == "clipper")
+    {
+        const float drv = std::pow (10.0f, val ("clip_drive") / 20.0f);
+        const float ceil = std::pow (10.0f, val ("clip_ceiling") / 20.0f);
+        const float soft = val ("clip_soft") / 100.0f;
+        head ("DRIVE +" + String (val ("clip_drive"), 1) + " dB  CEIL " + String (val ("clip_ceiling"), 1) + " dB");
+        transfer (g, r.withTrimmedTop (14.0f), [drv, ceil, soft] (float inDb)
+        {
+            const float x = std::pow (10.0f, inDb / 20.0f) * drv;
+            const float ks = ceil * (1.0f - 0.5f * soft);
+            float y = x;
+            if (x > ks)
+                y = soft < 0.01f ? std::min (x, ceil) : ks + (ceil - ks) * std::tanh ((x - ks) / std::max (1.0e-5f, ceil - ks));
+            return 20.0f * std::log10 (std::max (y, 1.0e-4f));
+        });
     }
 }
 } // namespace ttmix::ui

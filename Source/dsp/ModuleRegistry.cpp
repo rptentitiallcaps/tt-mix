@@ -40,6 +40,10 @@ const std::vector<ModuleInfo>& moduleRegistry()
         m.push_back (makeRefMatchInfo());
         m.push_back (makeDeNoiseInfo());
         m.push_back (makeVocoderInfo());
+        m.push_back (makeRiderInfo());
+        m.push_back (makeOptoInfo());
+        m.push_back (makeAirInfo());
+        m.push_back (makeClipperInfo());
         return m;
     }();
     return modules;

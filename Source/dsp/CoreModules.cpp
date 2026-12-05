@@ -31,6 +31,7 @@ public:
         for (size_t b = 0; b < (size_t) EqModule::numBands; ++b)
             s[b] = { isOn (v[b * 4]), v[b * 4 + 1], v[b * 4 + 2], v[b * 4 + 3] };
         eq.setTarget (s);
+        eq.setExtra (choiceIndex (v[32], 3), v[33], v[34]);
         eq.process (ch, std::min (nch, EqModule::maxChannels), n);
     }
 
@@ -45,7 +46,7 @@ public:
     void reset() noexcept override { comp.reset(); }
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
-        comp.setParams ({ v[0], v[1], v[2], v[3], v[4], v[5], v[6] / 100.0f });
+        comp.setParams ({ v[0], v[1], v[2], v[3], v[4], v[5], v[6] / 100.0f, choiceIndex (v[7], 2) == 1 });
         comp.process (ch, nch, n);
         pushMeterMax (comp.popGainReductionDb());
     }
@@ -62,7 +63,7 @@ public:
     int getLatencySamples() const noexcept override { return lim.getLatencySamples(); }
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
-        lim.setParams ({ true, v[0], v[1], v[2] });
+        lim.setParams ({ true, v[0], v[1], v[2], isOn (v[3]) });
         lim.process (ch, std::min (nch, 2), n);
         pushMeterMax (lim.popGainReductionDb());
     }
@@ -100,6 +101,10 @@ ModuleInfo makeEqInfo()
         params.push_back (P::make (keep (id + "q"), keep (name + "Q"), "Q", 0.1f, 10.0f, d.q, Unit::Q).skew (1.0f).inGroup (group));
     }
 
+    params.push_back (P::choice ("eq_hpf_slope", "EQ HPF Slope", "HPF Slope", "12 dB|24 dB|48 dB", 0).inGroup ("HP"));
+    params.push_back (P::db ("eq_dyn1", "EQ Dyn Band 1", "Dyn 250Hz", -12.0f, 12.0f, 0.0f).inGroup ("1"));
+    params.push_back (P::db ("eq_dyn2", "EQ Dyn Band 3", "Dyn 3kHz", -12.0f, 12.0f, 0.0f).inGroup ("3"));
+
     return { "eq", "EQ", "EQ", "EQ 8 b\xc4\x83ng: c\xe1\xba\xaft tr\xe1\xba\xa7m, shelf, 4 peak, l\xe1\xbb\x8d" "c cao", Category::Core,
              "eq_on", true, std::move (params), [] { return std::make_unique<EqAdapter>(); }, MeterKind::None };
 }
@@ -116,6 +121,7 @@ ModuleInfo makeCompressorInfo()
                  P::db ("comp_knee", "Comp Knee", "Knee", 0.0f, 24.0f, 6.0f),
                  P::db ("comp_makeup", "Comp Makeup", "Makeup", -12.0f, 24.0f, 0.0f),
                  P::pct ("comp_mix", "Comp Mix", "Mix", 0.0f, 100.0f, 100.0f),
+                 P::choice ("comp_mode", "Comp Mode", "Mode", "Classic|FET", 0),
              },
              [] { return std::make_unique<CompAdapter>(); }, MeterKind::GainReduction };
 }
@@ -128,6 +134,7 @@ ModuleInfo makeLimiterInfo()
                  P::db ("lim_input", "Limiter Input", "Input", 0.0f, 24.0f, 0.0f),
                  P::db ("lim_ceiling", "Limiter Ceiling", "Ceiling", -12.0f, 0.0f, -1.0f),
                  P::ms ("lim_release", "Limiter Release", "Release", 1.0f, 500.0f, 50.0f, 50.0f),
+                 P::toggle ("lim_auto", "Limiter Auto Release", "Auto Rel", false),
              },
              [] { return std::make_unique<LimAdapter>(); }, MeterKind::GainReduction };
 }

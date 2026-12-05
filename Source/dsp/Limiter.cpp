@@ -93,6 +93,7 @@ void Limiter::reset() noexcept
     boxSum = (double) detectWindow;
     boxPos = 0;
     env = 1.0;
+    slowEnv = 1.0;
     grMeter.store (0.0f);
 }
 
@@ -100,6 +101,8 @@ void Limiter::setParams (const Params& p) noexcept
 {
     params = p;
     releaseCoef = std::exp (-1.0 / (std::max (1.0f, p.releaseMs) * 0.001 * sampleRate));
+    autoFastCoef = std::exp (-1.0 / (0.025 * sampleRate));
+    autoSlowCoef = std::exp (-1.0 / (0.350 * sampleRate));
     inputGainTarget = p.enabled ? std::pow (10.0f, p.inputGainDb / 20.0f) : 1.0f;
     ceilingTarget = std::pow (10.0f, std::min (0.0f, p.ceilingDb) / 20.0f);
 }
@@ -143,8 +146,18 @@ void Limiter::process (float* const* channels, int numChannels, int numSamples) 
         const float required = (params.enabled && peak > ceiling) ? ceiling / peak : 1.0f;
         const double windowMin = (double) minQueue.push (sampleIndex++, required, detectWindow);
 
-        // Instant attack, exponential release.
-        env = windowMin < env ? windowMin : windowMin + (env - windowMin) * releaseCoef;
+        // Instant attack, exponential release (or program-dependent dual-stage Auto Release).
+        if (params.autoRelease)
+        {
+            slowEnv = windowMin < slowEnv ? windowMin : windowMin + (slowEnv - windowMin) * autoSlowCoef;
+            const double fast = windowMin < env ? windowMin : windowMin + (env - windowMin) * autoFastCoef;
+            env = std::min (fast, 0.65 * fast + 0.35 * slowEnv);
+        }
+        else
+        {
+            env = windowMin < env ? windowMin : windowMin + (env - windowMin) * releaseCoef;
+            slowEnv = env;
+        }
 
         boxSum += env - box[(size_t) boxPos];
         box[(size_t) boxPos] = env;
