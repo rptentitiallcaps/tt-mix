@@ -215,14 +215,20 @@ public:
 
             if (pp)
             {
-                core.lines[0].push (0.5f * (inL + inR) + fr * fb);
-                core.lines[1].push (fl * fb);
+                const float pL = 0.5f * (inL + inR) + fr * fb;
+                const float pR = fl * fb;
+                core.lines[0].push (std::abs (pL) < 1.0e-18f ? 0.0f : pL);
+                core.lines[1].push (std::abs (pR) < 1.0e-18f ? 0.0f : pR);
             }
             else
             {
-                core.lines[0].push (inL + fl * fb);
+                const float pL = inL + fl * fb;
+                core.lines[0].push (std::abs (pL) < 1.0e-18f ? 0.0f : pL);
                 if (nch > 1)
-                    core.lines[1].push (inR + fr * fb);
+                {
+                    const float pR = inR + fr * fb;
+                    core.lines[1].push (std::abs (pR) < 1.0e-18f ? 0.0f : pR);
+                }
             }
 
             const float w = wetS.next() * duckGain;
@@ -419,6 +425,8 @@ public:
                 const float g = gains[(size_t) k];
                 float y = lines[(size_t) k].read (len - 1.0f);
                 damp[(size_t) k] += dampCoef * (y - damp[(size_t) k]);
+                if (std::abs (damp[(size_t) k]) < 1.0e-18f)
+                    damp[(size_t) k] = 0.0f;
                 y = damp[(size_t) k] * g;
                 out[(size_t) k] = y;
                 sum += y;
@@ -427,7 +435,10 @@ public:
             // Householder feedback matrix keeps energy and mixes every line into every other.
             const float h = sum * (2.0f / numLines);
             for (int k = 0; k < numLines; ++k)
-                lines[(size_t) k].push (out[(size_t) k] - h + x * ((k & 1) ? -0.5f : 0.5f));
+            {
+                const float vIn = out[(size_t) k] - h + x * ((k & 1) ? -0.5f : 0.5f);
+                lines[(size_t) k].push (std::abs (vIn) < 1.0e-18f ? 0.0f : vIn);
+            }
 
             const float l = (out[0] - out[2] + out[4] - out[6]) * 0.5f;
             const float r = (out[1] - out[3] + out[5] - out[7]) * 0.5f;

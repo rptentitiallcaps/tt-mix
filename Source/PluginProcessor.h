@@ -1,212 +1,242 @@
 #pragma once
 
+#include "InstanceHub.h"
 #include "Parameters.h"
 #include "PresetManager.h"
-#include "InstanceHub.h"
 #include "dsp/DspUtil.h"
 #include "dsp/LoudnessMeter.h"
 
 #include <array>
 #include <atomic>
 
-namespace ttmix
-{
-class TTMixProcessor : public juce::AudioProcessor, private juce::ValueTree::Listener
-{
+namespace ttmix {
+class TTMixProcessor : public juce::AudioProcessor,
+                       private juce::ValueTree::Listener {
 public:
-    // Module indices (registry order) in processing order. A module can appear once.
-    using Chain = std::vector<int>;
+  // Module indices (registry order) in processing order. A module can appear
+  // once.
+  using Chain = std::vector<int>;
 
-    TTMixProcessor();
-    ~TTMixProcessor() override;
+  TTMixProcessor();
+  ~TTMixProcessor() override;
 
-    // AudioProcessor
-    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
-    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
-    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
-    using AudioProcessor::processBlock;
+  // AudioProcessor
+  void prepareToPlay(double sampleRate, int samplesPerBlock) override;
+  void releaseResources() override {}
+  bool isBusesLayoutSupported(const BusesLayout &layouts) const override;
+  void processBlock(juce::AudioBuffer<float> &, juce::MidiBuffer &) override;
+  using AudioProcessor::processBlock;
 
-    juce::AudioProcessorEditor* createEditor() override;
-    bool hasEditor() const override { return true; }
+  juce::AudioProcessorEditor *createEditor() override;
+  bool hasEditor() const override { return true; }
 
-    const juce::String getName() const override { return JucePlugin_Name; }
-    bool acceptsMidi() const override { return true; }
-    bool producesMidi() const override { return false; }
-    bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return tailSeconds.load(); }
+  const juce::String getName() const override { return JucePlugin_Name; }
+  bool acceptsMidi() const override { return true; }
+  bool producesMidi() const override { return false; }
+  bool isMidiEffect() const override { return false; }
+  double getTailLengthSeconds() const override { return tailSeconds.load(); }
 
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram (int) override {}
-    const juce::String getProgramName (int) override { return {}; }
-    void changeProgramName (int, const juce::String&) override {}
+  int getNumPrograms() override { return 1; }
+  int getCurrentProgram() override { return 0; }
+  void setCurrentProgram(int) override {}
+  const juce::String getProgramName(int) override { return {}; }
+  void changeProgramName(int, const juce::String &) override {}
 
-    void getStateInformation (juce::MemoryBlock& destData) override;
-    void setStateInformation (const void* data, int sizeInBytes) override;
-    void updateTrackProperties (const TrackProperties&) override;
+  void getStateInformation(juce::MemoryBlock &destData) override;
+  void setStateInformation(const void *data, int sizeInBytes) override;
+  void updateTrackProperties(const TrackProperties &) override;
 
-    juce::AudioProcessorParameter* getBypassParameter() const override;
+  juce::AudioProcessorParameter *getBypassParameter() const override;
 
-    // State helpers (message thread)
-    std::unique_ptr<juce::XmlElement> createStateXml();
-    bool loadStateFromXml (const juce::XmlElement& xml, bool keepRole);
+  // State helpers (message thread)
+  std::unique_ptr<juce::XmlElement> createStateXml();
+  bool loadStateFromXml(const juce::XmlElement &xml, bool keepRole);
 
-    juce::AudioProcessorValueTreeState& getApvts() noexcept { return apvts; }
-    juce::UndoManager& getUndoManager() noexcept { return undoManager; }
-    PresetManager& getPresetManager() noexcept { return presets; }
+  juce::AudioProcessorValueTreeState &getApvts() noexcept { return apvts; }
+  juce::UndoManager &getUndoManager() noexcept { return undoManager; }
+  PresetManager &getPresetManager() noexcept { return presets; }
 
-    int getRole() const noexcept;
-    int getInstrument() const noexcept; // dsp::rules::Instrument, used with the Instrument role
-    int getGenre() const noexcept;      // dsp::rules::Genre, master target of the frequency map
+  int getRole() const noexcept;
+  int getInstrument()
+      const noexcept; // dsp::rules::Instrument, used with the Instrument role
+  int getGenre()
+      const noexcept; // dsp::rules::Genre, master target of the frequency map
 
-    // Module chain (message thread). Adding or removing a module with look-ahead changes the
-    // reported latency; switching a module off or bypassing never does.
-    Chain getChain() const;
-    void setChain (const Chain& chain);
-    static Chain parseChain (const juce::String& text);
-    static juce::String chainToString (const Chain& chain);
-    static Chain defaultChain();
-    int getChainVersion() const noexcept { return chainEdits.load(); }
+  // Module chain (message thread). Adding or removing a module with look-ahead
+  // changes the reported latency; switching a module off or bypassing never
+  // does.
+  Chain getChain() const;
+  void setChain(const Chain &chain);
+  static Chain parseChain(const juce::String &text);
+  static juce::String chainToString(const Chain &chain);
+  static Chain defaultChain();
+  int getChainVersion() const noexcept { return chainEdits.load(); }
 
-    // A/B comparison
-    void selectAB (int slot);
-    int getActiveAB() const noexcept { return abActive; }
+  // A/B comparison
+  void selectAB(int slot);
+  int getActiveAB() const noexcept { return abActive; }
 
-    // Metering (safe to read from the UI thread)
-    struct Meters
-    {
-        std::atomic<float> inPeak { 0.0f }, outPeak { 0.0f };
-        std::atomic<float> inPeakGuide { 0.0f }; // input level light (read and cleared by the UI)
-    };
-    Meters& getMeters() noexcept { return meters; }
-    dsp::LoudnessMeter& getLoudness() noexcept { return loudness; }
-    float popModuleMeter (int moduleIndex) noexcept;
-    dsp::ModuleDsp* getModuleDsp (int moduleIndex) noexcept;
+  // Metering (safe to read from the UI thread)
+  struct Meters {
+    std::atomic<float> inPeak{0.0f}, outPeak{0.0f};
+    std::atomic<float> inPeakGuide{
+        0.0f}; // input level light (read and cleared by the UI)
+  };
+  Meters &getMeters() noexcept { return meters; }
+  dsp::LoudnessMeter &getLoudness() noexcept { return loudness; }
+  float popModuleMeter(int moduleIndex) noexcept;
+  dsp::ModuleDsp *getModuleDsp(int moduleIndex) noexcept;
 
-    // Guidance: listen at matched loudness. Not saved, so a session never reopens with it on.
-    void setLevelMatch (bool on) noexcept { levelMatch.store (on); }
-    bool getLevelMatch() const noexcept { return levelMatch.load(); }
-    float getLevelMatchDb() const noexcept { return levelMatchDb.load(); }
+  // Guidance: listen at matched loudness. Not saved, so a session never reopens
+  // with it on.
+  void setLevelMatch(bool on) noexcept { levelMatch.store(on); }
+  bool getLevelMatch() const noexcept { return levelMatch.load(); }
+  float getLevelMatchDb() const noexcept { return levelMatchDb.load(); }
 
-    // Guidance: output samples (mono) for the frequency map, only while the UI asks for them.
-    void setSpectrumWanted (bool wanted) noexcept { spectrumWanted.store (wanted); }
-    // Mid (L+R)/2 and, when side != nullptr, side (L-R)/2 for the frequency map.
-    int readSpectrumSamples (float* dest, int maxSamples, float* side = nullptr) noexcept;
-    double getSampleRateForUi() const noexcept { return currentSampleRate; }
+  // Guidance: output samples (mono) for the frequency map, only while the UI
+  // asks for them.
+  void setSpectrumWanted(bool wanted) noexcept { spectrumWanted.store(wanted); }
+  // Mid (L+R)/2 and, when side != nullptr, side (L-R)/2 for the frequency map.
+  int readSpectrumSamples(float *dest, int maxSamples,
+                          float *side = nullptr) noexcept;
+  double getSampleRateForUi() const noexcept { return currentSampleRate; }
 
-    InstanceHub::Slot* getHubSlot() noexcept { return hubSlot; }
-    juce::String getTrackName() const { return trackName; }
+  InstanceHub::Slot *getHubSlot() noexcept { return hubSlot; }
+  juce::String getTrackName() const { return trackName; }
 
-    // Extra (non-parameter) module data kept in the saved state, e.g. a reference curve.
-    void setExtraState (const juce::String& key, const juce::String& value);
-    juce::String getExtraState (const juce::String& key) const;
+  // Extra (non-parameter) module data kept in the saved state, e.g. a reference
+  // curve.
+  void setExtraState(const juce::String &key, const juce::String &value);
+  juce::String getExtraState(const juce::String &key) const;
 
-    // Reference Match: the analysed reference song (message thread).
-    void setReference (const std::array<float, 10>& bands, const juce::String& name);
-    void clearReference();
-    bool getReference (std::array<float, 10>& bands, juce::String& name) const;
+  // Reference Match: the analysed reference song (message thread).
+  void setReference(const std::array<float, 10> &bands,
+                    const juce::String &name);
+  void clearReference();
+  bool getReference(std::array<float, 10> &bands, juce::String &name) const;
 
-    float readParam (const char* id) const noexcept;
+  float readParam(const char *id) const noexcept;
+
+    // ZAI DIEU (Melodyne) lock-free live capture & audition playback (zero audio-thread alloc).
+    void startZaiCapture();
+    void stopZaiCapture();
+    bool isZaiCapturing() const noexcept { return zaiCapturing.load(); }
+    bool consumeZaiCapture (std::vector<float>& outMono, double& outSampleRate);
+    void startZaiPreview (const std::vector<float>& mono, int startSample = 0);
+    void stopZaiPreview();
+    bool isZaiPlaying() const noexcept { return zaiPlaying.load(); }
+    int getZaiPlayPos() const noexcept { return zaiPlayPos.load(); }
 
 private:
-    static constexpr const char* orderProperty = "moduleOrder";
-    static constexpr const char* presetProperty = "presetName";
-    static constexpr int maxChain = 64;
+  static constexpr const char *orderProperty = "moduleOrder";
+  static constexpr const char *presetProperty = "presetName";
+  static constexpr int maxChain = 64;
 
-    struct Slot
-    {
-        std::unique_ptr<dsp::ModuleDsp> dsp;
-        std::atomic<float>* on = nullptr;
-        std::vector<std::atomic<float>*> refs;
-        std::vector<float> values;
-        int latency = 0;
-        float wet = 0.0f;
-        bool running = false;
-        bool inChain = false;
-        std::vector<std::vector<float>> dryDelay;
-        int dryPos = 0;
-    };
+  struct Slot {
+    std::unique_ptr<dsp::ModuleDsp> dsp;
+    std::atomic<float> *on = nullptr;
+    std::vector<std::atomic<float> *> refs;
+    std::vector<float> values;
+    int latency = 0;
+    float wet = 0.0f;
+    bool running = false;
+    bool inChain = false;
+    std::vector<std::vector<float>> dryDelay;
+    int dryPos = 0;
+  };
 
-    struct ChainState
-    {
-        std::array<int, maxChain> ids {};
-        int count = 0;
-    };
+  struct ChainState {
+    std::array<int, maxChain> ids{};
+    int count = 0;
+  };
 
-    void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override;
-    void valueTreeRedirected (juce::ValueTree&) override { syncChainFromState(); }
+  void valueTreePropertyChanged(juce::ValueTree &,
+                                const juce::Identifier &) override;
+  void valueTreeRedirected(juce::ValueTree &) override { syncChainFromState(); }
 
-    static float peakOf (const float* const* ch, int numChannels, int numSamples) noexcept;
-    static void storeMax (std::atomic<float>& target, float value) noexcept;
-    void syncChainFromState();
-    void adoptPendingChain() noexcept;
-    void runModule (Slot& slot, const dsp::ProcessContext& ctx, float* const* ch, int nch, int n) noexcept;
-    int latencyOf (const Chain& chain) const;
-    void updateLinkAnalysis (const float* const* ch, int nch, int n) noexcept;
-    void applyExtraState();
+  static float peakOf(const float *const *ch, int numChannels,
+                      int numSamples) noexcept;
+  static void storeMax(std::atomic<float> &target, float value) noexcept;
+  void syncChainFromState();
+  void adoptPendingChain() noexcept;
+  void runModule(Slot &slot, const dsp::ProcessContext &ctx, float *const *ch,
+                 int nch, int n) noexcept;
+  int latencyOf(const Chain &chain) const;
+  void updateLinkAnalysis(const float *const *ch, int nch, int n) noexcept;
+  void applyExtraState();
 
-    juce::UndoManager undoManager;
-    juce::AudioProcessorValueTreeState apvts;
-    PresetManager presets;
+  juce::UndoManager undoManager;
+  juce::AudioProcessorValueTreeState apvts;
+  PresetManager presets;
 
-    std::atomic<float>* pBypass = nullptr;
-    std::atomic<float>* pInGain = nullptr;
-    std::atomic<float>* pOutGain = nullptr;
-    std::atomic<float>* pPhase = nullptr;
-    std::atomic<float>* pMono = nullptr;
-    std::atomic<float>* pRole = nullptr;
-    std::atomic<float>* pInstrument = nullptr;
-    std::atomic<float>* pGenre = nullptr;
+  std::atomic<float> *pBypass = nullptr;
+  std::atomic<float> *pInGain = nullptr;
+  std::atomic<float> *pOutGain = nullptr;
+  std::atomic<float> *pPhase = nullptr;
+  std::atomic<float> *pMono = nullptr;
+  std::atomic<float> *pRole = nullptr;
+  std::atomic<float> *pInstrument = nullptr;
+  std::atomic<float> *pGenre = nullptr;
 
-    std::vector<Slot> slots;
+  std::vector<Slot> slots;
 
-    // Chain hand-off: the message thread writes `pending` under the lock, the audio thread
-    // copies it with a try-lock when the version changes (never waits).
-    juce::SpinLock chainLock;
-    ChainState pending;
-    std::atomic<int> pendingVersion { 0 };
-    ChainState active;
-    int activeVersion = -1;
-    std::atomic<int> chainEdits { 0 };
+  // Chain hand-off: the message thread writes `pending` under the lock, the
+  // audio thread copies it with a try-lock when the version changes (never
+  // waits).
+  juce::SpinLock chainLock;
+  ChainState pending;
+  std::atomic<int> pendingVersion{0};
+  ChainState active;
+  int activeVersion = -1;
+  std::atomic<int> chainEdits{0};
 
-    dsp::LoudnessMeter loudness;
-    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> bypassDelay { 1 << 18 };
-    juce::AudioBuffer<float> dryBuffer;
+  dsp::LoudnessMeter loudness;
+  juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None>
+      bypassDelay{1 << 18};
+  juce::AudioBuffer<float> dryBuffer;
 
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> inGainSmooth, outGainSmooth;
-    juce::SmoothedValue<float> phaseSmooth;
+  juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative>
+      inGainSmooth, outGainSmooth;
+  juce::SmoothedValue<float> phaseSmooth;
 
-    double currentSampleRate = 44100.0;
-    float wetStep = 0.001f;
-    int preparedBlock = 0;
-    std::array<bool, 128> heldNotes {};
-    std::atomic<double> tailSeconds { 0.0 };
+  double currentSampleRate = 44100.0;
+  float wetStep = 0.001f;
+  int preparedBlock = 0;
+  std::array<bool, 128> heldNotes{};
+  std::atomic<double> tailSeconds{0.0};
 
     // Instance link: band analysis of this track for Unmask on other tracks.
     InstanceHub::Slot* hubSlot = nullptr;
     std::array<dsp::Biquad, 6> linkBands;
     std::array<float, 6> linkEnv {};
     std::array<float, 6> linkedVocal {};
+
+    // ZAI DIEU live capture & audition playback buffers (pre-allocated in prepareToPlay).
+    static constexpr double zaiMaxSeconds = 60.0;
+    std::vector<float> zaiCaptureBuf, zaiPlayBuf;
+    juce::SpinLock zaiLock;
+    std::atomic<bool> zaiCapturing { false }, zaiCaptureReady { false }, zaiPlaying { false };
+    std::atomic<int> zaiCaptureLen { 0 }, zaiPlayPos { 0 }, zaiPlayLen { 0 };
     float linkCoef = 0.0f;
     juce::String trackName;
 
-    std::array<juce::ValueTree, 2> abStates;
-    int abActive = 0;
+  std::array<juce::ValueTree, 2> abStates;
+  int abActive = 0;
 
-    Meters meters;
+  Meters meters;
 
-    std::atomic<bool> levelMatch { false };
-    std::atomic<float> levelMatchDb { 0.0f };
-    double inPower = 0.0, outPower = 0.0;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> levelMatchSmooth;
+  std::atomic<bool> levelMatch{false};
+  std::atomic<float> levelMatchDb{0.0f};
+  double inPower = 0.0, outPower = 0.0;
+  juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative>
+      levelMatchSmooth;
 
-    std::atomic<bool> spectrumWanted { false };
-    juce::AbstractFifo spectrumFifo { 1 << 15 };
-    std::vector<float> spectrumBuffer, spectrumSideBuffer;
-    void pushSpectrum (const float* const* ch, int nch, int n) noexcept;
-    static double meanSquare (const float* const* ch, int nch, int n) noexcept;
+  std::atomic<bool> spectrumWanted{false};
+  juce::AbstractFifo spectrumFifo{1 << 15};
+  std::vector<float> spectrumBuffer, spectrumSideBuffer;
+  void pushSpectrum(const float *const *ch, int nch, int n) noexcept;
+  static double meanSquare(const float *const *ch, int nch, int n) noexcept;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TTMixProcessor)
+  JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(TTMixProcessor)
 };
 } // namespace ttmix

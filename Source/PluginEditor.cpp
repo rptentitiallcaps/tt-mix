@@ -18,6 +18,7 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
       strip (p),
       overview (p),
       frequencyMap (p),
+      zaiDieuPanel (p),
       tubeDrive (p.getApvts(), "sat_drive", "DRIVE"),
       tubeAir (p.getApvts(), "air_gain", "AIR"),
       tubeDeess (p.getApvts(), "deess_threshold", "DE-ESS"),

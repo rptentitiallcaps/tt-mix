@@ -8,14 +8,18 @@
 
 #include <memory>
 
+namespace ttmix { class TTMixProcessor; }
+
 namespace ttmix::ui
 {
 // Minimalist Melodyne-style pitch editor view ("ZAI DIEU") wired directly to VocalPitchEditor.
 // Runs entirely on the message thread (zero audio-thread impact).
-class ZaiDieuPanel : public juce::Component
+class ZaiDieuPanel : public juce::Component,
+                     private juce::Timer
 {
 public:
-    ZaiDieuPanel();
+    explicit ZaiDieuPanel (TTMixProcessor&);
+    ~ZaiDieuPanel() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -28,6 +32,9 @@ public:
 private:
     void loadAudioFile();
     void exportAudioFile();
+    void toggleRecord();
+    void togglePlay();
+    void timerCallback() override;
     void autoPitchAll();
     void resetAll();
     void applyGu (int guIndex);
@@ -41,6 +48,7 @@ private:
     float xOfTime (double sec, juce::Rectangle<float> r) const noexcept;
     float yOfMidi (float midi, juce::Rectangle<float> r) const noexcept;
 
+    TTMixProcessor& processor;
     dsp::VocalPitchEditor editor;
     juce::AudioFormatManager formatManager;
     std::unique_ptr<juce::FileChooser> fileChooser;
@@ -59,7 +67,7 @@ private:
 
     // Top bar
     juce::Label keyTag;
-    juce::TextButton autoPitchBtn, lockScaleBtn, resetBtn, loadBtn, exportBtn;
+    juce::TextButton autoPitchBtn, lockScaleBtn, resetBtn, recBtn, playBtn, loadBtn, exportBtn;
 
     // Bottom bar: 3 style presets + 4 simplified Vietnamese sliders
     juce::TextButton guNatBtn, guFirmBtn, guRobBtn;

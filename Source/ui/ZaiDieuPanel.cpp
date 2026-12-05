@@ -1,4 +1,5 @@
 #include "ZaiDieuPanel.h"
+#include "PluginProcessor.h"
 
 #include <algorithm>
 #include <array>
@@ -26,7 +27,7 @@ juce::String keyLabelText (int tonic, dsp::VocalPitchEditor::Scale sc)
 }
 } // namespace
 
-ZaiDieuPanel::ZaiDieuPanel()
+ZaiDieuPanel::ZaiDieuPanel (TTMixProcessor& p) : processor (p)
 {
     formatManager.registerBasicFormats();
 
@@ -52,13 +53,23 @@ ZaiDieuPanel::ZaiDieuPanel()
     resetBtn.onClick = [this] { resetAll(); };
     addAndMakeVisible (resetBtn);
 
-    loadBtn.setButtonText (utf8 ("N\xe1\xba\xa0P VOCAL"));
+    recBtn.setButtonText (utf8 ("\xe2\x97\x8f THU"));
+    recBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xfff87171));
+    recBtn.onClick = [this] { toggleRecord(); };
+    addAndMakeVisible (recBtn);
+
+    playBtn.setButtonText (utf8 ("\xe2\x96\xb6 NGHE"));
+    playBtn.setColour (juce::TextButton::textColourOffId, colours::good);
+    playBtn.onClick = [this] { togglePlay(); };
+    addAndMakeVisible (playBtn);
+
+    loadBtn.setButtonText (utf8 ("N\xe1\xba\xa0P"));
     loadBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff38bdf8));
     loadBtn.onClick = [this] { loadAudioFile(); };
     addAndMakeVisible (loadBtn);
 
-    exportBtn.setButtonText (utf8 ("XU\xe1\xba\xa4T WAV"));
-    exportBtn.setColour (juce::TextButton::textColourOffId, colours::good);
+    exportBtn.setButtonText (utf8 ("XU\xe1\xba\xa4T"));
+    exportBtn.setColour (juce::TextButton::textColourOffId, colours::accent);
     exportBtn.onClick = [this] { exportAudioFile(); };
     addAndMakeVisible (exportBtn);
 
@@ -95,6 +106,77 @@ ZaiDieuPanel::ZaiDieuPanel()
     initSl (slDrift,  lbDrift,  "TH\xe1\xba\xb2NG H\xc6\xa0I", 0.0, 100.0, 15.0, "%");
     initSl (slVib,    lbVib,    "LUY\xe1\xba\xbeN L\xc3\x81Y",   0.0, 150.0, 100.0, "%");
     initSl (slGain,   lbGain,   "TO / NH\xe1\xbb\x8e",       -12.0, 6.0, 0.0, " dB");
+    startTimerHz (20);
+}
+
+ZaiDieuPanel::~ZaiDieuPanel()
+{
+    stopTimer();
+    processor.stopZaiPreview();
+    if (processor.isZaiCapturing())
+        processor.stopZaiCapture();
+}
+
+void ZaiDieuPanel::toggleRecord()
+{
+    if (processor.isZaiCapturing())
+    {
+        processor.stopZaiCapture();
+        recBtn.setButtonText (utf8 ("\xe2\x97\x8f THU"));
+    }
+    else
+    {
+        processor.stopZaiPreview();
+        playBtn.setButtonText (utf8 ("\xe2\x96\xb6 NGHE"));
+        processor.startZaiCapture();
+        recBtn.setButtonText (utf8 ("\xe2\x96\xa0 D\xe1\xbb\xaaNG"));
+    }
+}
+
+void ZaiDieuPanel::togglePlay()
+{
+    if (processor.isZaiPlaying())
+    {
+        processor.stopZaiPreview();
+        playBtn.setButtonText (utf8 ("\xe2\x96\xb6 NGHE"));
+        repaint();
+        return;
+    }
+    if (editor.getNumSamples() <= 0)
+        return;
+    std::vector<float> rendered;
+    editor.render (rendered);
+    if (rendered.empty())
+        return;
+    const int startSamp = (int) std::clamp (viewStartSec * editor.getSampleRate(), 0.0, (double) rendered.size() - 1.0);
+    processor.startZaiPreview (rendered, startSamp);
+    playBtn.setButtonText (utf8 ("\xe2\x96\xa0 D\xe1\xbb\xaaNG"));
+    repaint();
+}
+
+void ZaiDieuPanel::timerCallback()
+{
+    if (! isVisible())
+        return;
+
+    std::vector<float> cap;
+    double capSr = 48000.0;
+    if (processor.consumeZaiCapture (cap, capSr))
+    {
+        recBtn.setButtonText (utf8 ("\xe2\x97\x8f THU"));
+        editor.analyze (cap.data(), (int) cap.size(), capSr);
+        for (auto& b : editor.getBlobs())
+            b.targetMidi = b.medianMidi;
+        estimateKey();
+        selectedBlobIdx = editor.getBlobs().empty() ? -1 : 0;
+        viewStartSec = 0.0;
+        repaint();
+    }
+
+    const bool playing = processor.isZaiPlaying();
+    playBtn.setButtonText (playing ? utf8 ("\xe2\x96\xa0 D\xe1\xbb\xaaNG") : utf8 ("\xe2\x96\xb6 NGHE"));
+    if (playing)
+        repaint();
 }
 
 bool ZaiDieuPanel::inScale (int midi) const noexcept
@@ -373,23 +455,39 @@ void ZaiDieuPanel::paint (juce::Graphics& g)
         g.setColour (sel ? juce::Colours::white : col);
         g.drawRoundedRectangle (box, 6.0f, sel ? 1.8f : 1.2f);
     }
+
+    // Live audition playhead line
+    if (processor.isZaiPlaying() && editor.getNumSamples() > 0)
+    {
+        const double playSec = (double) processor.getZaiPlayPos() / sr;
+        if (playSec >= viewStartSec && playSec <= viewStartSec + viewDurSec)
+        {
+            const float px = xOfTime (playSec, r);
+            g.setColour (colours::good);
+            g.drawVerticalLine ((int) px, r.getY(), r.getBottom());
+        }
+    }
 }
 
 void ZaiDieuPanel::resized()
 {
     auto top = getLocalBounds().reduced (10, 8).removeFromTop (28);
-    top.removeFromLeft (92);
-    keyTag.setBounds (top.removeFromLeft (72).reduced (2));
-    top.removeFromLeft (8);
-    autoPitchBtn.setBounds (top.removeFromLeft (92).reduced (1));
+    top.removeFromLeft (86);
+    keyTag.setBounds (top.removeFromLeft (66).reduced (2));
+    top.removeFromLeft (6);
+    autoPitchBtn.setBounds (top.removeFromLeft (84).reduced (1));
     top.removeFromLeft (4);
-    lockScaleBtn.setBounds (top.removeFromLeft (82).reduced (1));
+    lockScaleBtn.setBounds (top.removeFromLeft (74).reduced (1));
     top.removeFromLeft (4);
-    resetBtn.setBounds (top.removeFromLeft (52).reduced (1));
+    resetBtn.setBounds (top.removeFromLeft (44).reduced (1));
 
-    exportBtn.setBounds (top.removeFromRight (84).reduced (1));
+    exportBtn.setBounds (top.removeFromRight (56).reduced (1));
     top.removeFromRight (4);
-    loadBtn.setBounds (top.removeFromRight (88).reduced (1));
+    loadBtn.setBounds (top.removeFromRight (52).reduced (1));
+    top.removeFromRight (6);
+    playBtn.setBounds (top.removeFromRight (68).reduced (1));
+    top.removeFromRight (4);
+    recBtn.setBounds (top.removeFromRight (64).reduced (1));
 
     auto bot = getLocalBounds().reduced (10, 8).removeFromBottom (54);
     auto guArea = bot.removeFromLeft (210).reduced (2, 12);

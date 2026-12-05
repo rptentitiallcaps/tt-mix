@@ -57,6 +57,7 @@ struct EnvFollower
     {
         const float a = std::abs (x);
         env += (a > env ? att : rel) * (a - env);
+        if (env < 1.0e-18f) env = 0.0f;
         return env;
     }
 };
@@ -77,6 +78,8 @@ struct Biquad
         const float y = b0 * x + s1;
         s1 = b1 * x - a1 * y + s2;
         s2 = b2 * x - a2 * y;
+        if (std::abs (s1) < 1.0e-18f) s1 = 0.0f;
+        if (std::abs (s2) < 1.0e-18f) s2 = 0.0f;
         return y;
     }
 };
@@ -105,6 +108,8 @@ struct Svf
         const float v2 = ic2 + a2 * ic1 + a3 * v3;
         ic1 = 2.0f * v1 - ic1;
         ic2 = 2.0f * v2 - ic2;
+        if (std::abs (ic1) < 1.0e-18f) ic1 = 0.0f;
+        if (std::abs (ic2) < 1.0e-18f) ic2 = 0.0f;
         lp = v2;
         bp = v1;
         hp = x - k * v1 - v2;
@@ -121,8 +126,8 @@ struct DcBlocker
     {
         const float y = x - x1 + r * y1;
         x1 = x;
-        y1 = y;
-        return y;
+        y1 = std::abs (y) < 1.0e-18f ? 0.0f : y;
+        return y1;
     }
 };
 
