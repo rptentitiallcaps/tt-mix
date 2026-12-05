@@ -17,6 +17,7 @@ public:
         float kneeDb = 6.0f;
         float makeupDb = 0.0f;
         float mix = 1.0f; // 0..1
+        bool fetMode = false; // 1176-style microsecond attack & punchy knee
     };
 
     // Static gain reduction in dB (positive number) for an input level in dBFS.
