@@ -51,6 +51,8 @@ void EqModule::prepare (double newSampleRate) noexcept
     sampleRate = newSampleRate;
     // About 20 ms time constant, evaluated once per chunk.
     smoothCoef = 1.0 - std::exp (-(double) chunk / (sampleRate * 0.02));
+    dynAtt = (float) (1.0 - std::exp (-1.0 / (sampleRate * 0.010)));
+    dynRel = (float) (1.0 - std::exp (-1.0 / (sampleRate * 0.120)));
     needsSnap = true;
     reset();
 }
@@ -60,6 +62,12 @@ void EqModule::reset() noexcept
     for (auto& band : states)
         for (auto& st : band)
             st.reset();
+    for (auto& stage : hpfExtra)
+        for (auto& st : stage)
+            st.reset();
+    for (auto& st : dynDetState)
+        st.reset();
+    dynEnv = { 0.0f, 0.0f };
 }
 
 bool EqModule::advanceSmoothing() noexcept
@@ -150,18 +158,45 @@ void EqModule::process (float* const* channels, int numChannels, int numSamples)
         for (int b = 0; b < numBands; ++b)
         {
             const auto& band = current[(size_t) b];
-            const bool active = bandHasGain (b) ? std::abs (band.gainDb) > 1.0e-4f : band.on;
+            const int dynSlot = (b == 2 ? 0 : (b == 4 ? 1 : -1));
+            const bool hasDyn = dynSlot >= 0 && std::abs (dynAmount[(size_t) dynSlot]) > 0.05f;
+            const bool active = bandHasGain (b) ? (std::abs (band.gainDb) > 1.0e-4f || hasDyn) : band.on;
             if (! active)
                 continue;
 
-            const auto& c = coeffs[(size_t) b];
+            BiquadCoeffs c = coeffs[(size_t) b];
+            if (hasDyn)
+            {
+                const auto detC = BiquadCoeffs::bandPass (sampleRate, band.freq, std::max (0.5, (double) band.q));
+                float& env = dynEnv[(size_t) dynSlot];
+                auto& dst = dynDetState[(size_t) dynSlot];
+                for (int i = 0; i < n; ++i)
+                {
+                    const float mono = numChannels > 1 ? 0.5f * (channels[0][start + i] + channels[1][start + i])
+                                                       : channels[0][start + i];
+                    const float det = std::abs (dst.process (mono, detC));
+                    env += (det > env ? dynAtt : dynRel) * (det - env);
+                }
+                const float detDb = 20.0f * std::log10 (std::max (env, 1.0e-6f));
+                const float strength = std::clamp ((detDb + 36.0f) / 24.0f, 0.0f, 1.0f);
+                BandParams mod = band;
+                mod.gainDb = std::clamp (band.gainDb + dynAmount[(size_t) dynSlot] * strength, -18.0f, 18.0f);
+                c = makeCoeffs (b, mod, sampleRate);
+            }
+
+            const int extraHpfStages = (b == 0 ? (hpfSlope == 2 ? 3 : (hpfSlope == 1 ? 1 : 0)) : 0);
 
             for (int ch = 0; ch < numChannels; ++ch)
             {
                 auto& st = states[(size_t) b][(size_t) ch];
                 float* data = channels[ch] + start;
                 for (int i = 0; i < n; ++i)
-                    data[i] = st.process (data[i], c);
+                {
+                    float y = st.process (data[i], c);
+                    for (int s = 0; s < extraHpfStages; ++s)
+                        y = hpfExtra[(size_t) s][(size_t) ch].process (y, c);
+                    data[i] = y;
+                }
             }
         }
     }

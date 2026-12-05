@@ -70,7 +70,7 @@ struct Adaa
 class Saturation final : public ModuleDsp
 {
 public:
-    enum { drive, type, tone, mix, output };
+    enum { drive, type, tone, mix, output, band };
 
     void prepare (double sr, int, int) override
     {
@@ -80,15 +80,23 @@ public:
         outS.setTime (sr, 20.0);
         for (auto& d : dc)
             d.prepare (sr);
+        for (auto& d : dc2)
+            d.prepare (sr);
         for (auto& c : hfComp)
             c.set (BiquadCoeffs::highShelfMatched (sr, 9500.0, 0.707, 1.8));
+        for (auto& f : bandSplit)
+            f.set (BiquadCoeffs::highPass (sr, 300.0, 0.707));
         reset();
     }
     void reset() noexcept override
     {
         for (auto& a : adaa)
             a.reset (shape);
+        for (auto& a : adaa2)
+            a.reset (Shape::Tape);
         for (auto& d : dc)
+            d.reset();
+        for (auto& d : dc2)
             d.reset();
         for (auto& f : low)
             f.reset();
@@ -96,17 +104,33 @@ public:
             f.reset();
         for (auto& c : hfComp)
             c.reset();
+        for (auto& f : bandSplit)
+            f.reset();
         driveS.snap (-1.0f);
         lastTone = -1000.0f;
+        lastBand = -1;
     }
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
-        const auto newShape = (Shape) choiceIndex (v[type], 4);
+        const int typeIdx = choiceIndex (v[type], 5);
+        const bool dualTube = typeIdx == 4;
+        const auto newShape = dualTube ? Shape::Tube : (Shape) typeIdx;
         if (newShape != shape)
         {
             shape = newShape;
             for (auto& a : adaa)
                 a.reset (shape);
+        }
+        const int bandMode = choiceIndex (v[band], 3); // 0 Full, 1 Mid+High (>300Hz), 2 High (>2.5kHz)
+        if (bandMode != lastBand)
+        {
+            lastBand = bandMode;
+            const double cutHz = bandMode == 2 ? 2500.0 : 300.0;
+            for (auto& f : bandSplit)
+            {
+                f.set (BiquadCoeffs::highPass (sampleRate, cutHz, 0.707));
+                f.reset();
+            }
         }
         if (driveS.cur < 0.0f)
         {
@@ -125,7 +149,7 @@ public:
             for (auto& f : low)
                 f.set (BiquadCoeffs::lowShelf (sampleRate, 300.0, 0.707, -tilt));
             for (auto& f : high)
-                f.set (BiquadCoeffs::highShelf (sampleRate, 3000.0, 0.707, tilt));
+                f.set (BiquadCoeffs::highShelfMatched (sampleRate, 3000.0, 0.707, tilt));
         }
 
         const bool needsDc = shape == Shape::Tube || shape == Shape::Fuzz;
@@ -140,13 +164,22 @@ public:
             for (int c = 0; c < nc; ++c)
             {
                 const float x = ch[c][i];
-                float y = adaa[(size_t) c].process (shape, x * g * pre) * comp;
+                const float targetIn = bandMode > 0 ? bandSplit[(size_t) c].process (x) : x;
+                const float dryLow = x - targetIn;
+
+                float y = adaa[(size_t) c].process (shape, targetIn * g * pre) * comp;
                 if (needsDc)
                     y = dc[(size_t) c].process (y);
-                // Compensate ADAA high-frequency sinc roll-off so treble stays open.
+                if (dualTube)
+                {
+                    // Second stage: pentode cascade for crisp harmonic density.
+                    y = adaa2[(size_t) c].process (Shape::Tape, y * 1.45f) / 1.35f;
+                    y = dc2[(size_t) c].process (y);
+                }
                 y = hfComp[(size_t) c].process (y);
                 y = high[(size_t) c].process (low[(size_t) c].process (y));
-                ch[c][i] = (x + (y - x) * m) * o;
+                const float wetOut = dryLow + y;
+                ch[c][i] = (x + (wetOut - x) * m) * o;
             }
         }
     }
@@ -154,11 +187,12 @@ public:
 private:
     double sampleRate = 44100.0;
     Shape shape = Shape::Tape;
-    std::array<Adaa, 2> adaa;
-    std::array<DcBlocker, 2> dc;
-    std::array<Biquad, 2> low, high, hfComp;
+    std::array<Adaa, 2> adaa, adaa2;
+    std::array<DcBlocker, 2> dc, dc2;
+    std::array<Biquad, 2> low, high, hfComp, bandSplit;
     Smooth driveS, mixS, outS;
     float lastTone = -1000.0f;
+    int lastBand = -1;
 };
 
 // ---- Telephone / lo-fi --------------------------------------------------------------
@@ -390,10 +424,11 @@ ModuleInfo makeSaturationInfo()
     return { "sat", "Saturation", "Saturation", "B\xc3\xa3o h\xc3\xb2" "a: Tape \xe1\xba\xa5m, Tube \xe1\xba\xa5m c\xc3\xb3 h\xc3\xa0i ch\xe1\xba\xb5n, Hard g\xe1\xba\xaft, Fuzz r\xc3\xa8 (808, vocal rap)", Category::Tone, "sat_on", true,
              {
                  P::db ("sat_drive", "Sat Drive", "Drive", 0.0f, 36.0f, 6.0f),
-                 P::choice ("sat_type", "Sat Type", "Type", "Tape|Tube|Hard|Fuzz", 0),
+                 P::choice ("sat_type", "Sat Type", "Type", "Tape|Tube|Hard|Fuzz|2-Tube", 0),
                  P::pct ("sat_tone", "Sat Tone", "Tone", -100.0f, 100.0f, 0.0f),
                  P::pct ("sat_mix", "Sat Mix", "Mix", 0.0f, 100.0f, 100.0f),
                  P::db ("sat_output", "Sat Output", "Output", -24.0f, 12.0f, 0.0f),
+                 P::choice ("sat_band", "Sat Band", "D\xe1\xba\xa3i", "Full|Mid+|High", 0),
              },
              [] { return std::make_unique<Saturation>(); }, MeterKind::None };
 }
@@ -427,5 +462,84 @@ ModuleInfo makeAmpInfo()
                  P::pct ("amp_mix", "Amp Mix", "Mix", 0.0f, 100.0f, 100.0f),
              },
              [] { return std::make_unique<AmpSim>(); }, MeterKind::None };
+}
+
+// ---- Air EQ (Maag EQ4 style ultra-wide matched air shelf 2.5..40 kHz) ---------------
+
+namespace
+{
+class AirEq final : public ModuleDsp
+{
+public:
+    enum { airBand, airGain, subGain, trim };
+
+    void prepare (double sr, int, int) override
+    {
+        sampleRate = sr;
+        trimS.setTime (sr, 20.0);
+        reset();
+    }
+    void reset() noexcept override
+    {
+        for (auto& f : airF)
+            f.reset();
+        for (auto& f : subF)
+            f.reset();
+        trimS.snap (-1.0f);
+        lastBand = -1;
+        lastAir = lastSub = -100.0f;
+    }
+    void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
+    {
+        static constexpr double airFreqs[5] = { 2500.0, 5000.0, 10000.0, 20000.0, 40000.0 };
+        const int bIdx = choiceIndex (v[airBand], 5);
+        if (bIdx != lastBand || std::abs (v[airGain] - lastAir) > 0.02f)
+        {
+            lastBand = bIdx;
+            lastAir = v[airGain];
+            const auto c = BiquadCoeffs::highShelfMatched (sampleRate, airFreqs[bIdx], 0.45, (double) lastAir);
+            for (auto& f : airF)
+                f.set (c);
+        }
+        if (std::abs (v[subGain] - lastSub) > 0.02f)
+        {
+            lastSub = v[subGain];
+            const auto c = BiquadCoeffs::lowShelf (sampleRate, 65.0, 0.6, (double) lastSub);
+            for (auto& f : subF)
+                f.set (c);
+        }
+        if (trimS.cur < 0.0f)
+            trimS.snap (dbToGain (v[trim]));
+        trimS.set (dbToGain (v[trim]));
+
+        const int nc = std::min (nch, 2);
+        for (int i = 0; i < n; ++i)
+        {
+            const float g = trimS.next();
+            for (int c = 0; c < nc; ++c)
+                ch[c][i] = airF[(size_t) c].process (subF[(size_t) c].process (ch[c][i])) * g;
+        }
+    }
+
+private:
+    double sampleRate = 44100.0;
+    std::array<Biquad, 2> airF, subF;
+    Smooth trimS;
+    int lastBand = -1;
+    float lastAir = -100.0f, lastSub = -100.0f;
+};
+} // namespace
+
+ModuleInfo makeAirInfo()
+{
+    return { "air", "Air EQ", "Air", "Shelf d\xe1\xba\xa3i cao r\xe1\xba\xa5t r\xe1\xbb\x99ng (2.5 \xc4\x91\xe1\xba\xbfn 40 kHz) m\xe1\xbb\x9f \xc4\x91\xe1\xbb\x99 tho\xc3\xa1ng kh\xc3\xb4ng ch\xc3\xb3i",
+             Category::Tone, "air_on", true,
+             {
+                 P::choice ("air_band", "Air Band", "T\xe1\xba\xa7n s\xe1\xbb\x91", "2.5 kHz|5 kHz|10 kHz|20 kHz|40 kHz", 3),
+                 P::db ("air_gain", "Air Gain", "Air", 0.0f, 12.0f, 0.0f),
+                 P::db ("air_sub", "Air Sub", "Sub", 0.0f, 6.0f, 0.0f),
+                 P::db ("air_trim", "Air Trim", "Trim", -12.0f, 12.0f, 0.0f),
+             },
+             [] { return std::make_unique<AirEq>(); }, MeterKind::None };
 }
 } // namespace ttmix::dsp
