@@ -38,6 +38,8 @@ private:
     void toggleHostSync();
     void splitSelected (int sampleOverride = -1);
     void joinSelected();
+    void zoomTimeline (double factor, double anchorSec = -1.0);
+    void sendToStandaloneMix();
     void commitToProcessorIfSynced();
     void pushUndo();
     void undo();
@@ -82,7 +84,7 @@ private:
 
     // Top bar
     juce::Label keyTag;
-    juce::TextButton autoPitchBtn, lockScaleBtn, splitBtn, joinBtn, resetBtn, hostSyncBtn, recBtn, playBtn, loadBtn, exportBtn;
+    juce::TextButton autoPitchBtn, lockScaleBtn, splitBtn, joinBtn, resetBtn, zoomOutBtn, zoomInBtn, hostSyncBtn, toMixBtn, recBtn, playBtn, loadBtn, exportBtn;
 
     // Bottom bar: 3 style presets + 4 simplified Vietnamese sliders
     juce::TextButton guNatBtn, guFirmBtn, guRobBtn;

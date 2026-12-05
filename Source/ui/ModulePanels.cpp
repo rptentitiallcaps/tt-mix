@@ -134,10 +134,14 @@ void EqCurve::paint (juce::Graphics& g)
 
 // ---- EqPanel ------------------------------------------------------------------------
 
-EqPanel::EqPanel (TTMixProcessor& p) : curve (p)
+EqPanel::EqPanel (TTMixProcessor& p) : processor (p), curve (p)
 {
     auto& state = p.getApvts();
     addAndMakeVisible (curve);
+    autoBtn.setColour (juce::TextButton::buttonColourId, colours::accent);
+    autoBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff0b0d11));
+    autoBtn.onClick = [this] { processor.autoTuneModule (dsp::moduleIndexForKey ("eq")); };
+    addAndMakeVisible (autoBtn);
 
     for (int b = 0; b < dsp::EqModule::numBands; ++b)
     {
@@ -192,6 +196,7 @@ void EqPanel::resized()
     topBar.removeFromLeft (64); // "EQ" title
     if (hpfSlope != nullptr)
         hpfSlope->setBounds (topBar.removeFromLeft (112).reduced (2));
+    autoBtn.setBounds (topBar.removeFromRight (58).reduced (2, 7));
     if (dyn1 != nullptr)
         dyn1->setBounds (topBar.removeFromRight (74).reduced (1));
     if (dyn2 != nullptr)
@@ -222,6 +227,11 @@ GenericPanel::GenericPanel (TTMixProcessor& p, int index) : processor (p), modul
 {
     auto& state = p.getApvts();
     const auto& info = modules()[(size_t) index];
+
+    autoBtn.setColour (juce::TextButton::buttonColourId, colours::accent);
+    autoBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff0b0d11));
+    autoBtn.onClick = [this] { processor.autoTuneModule (moduleIndex); };
+    addAndMakeVisible (autoBtn);
 
     for (const auto& spec : info.params)
     {
@@ -340,7 +350,8 @@ juce::Rectangle<int> GenericPanel::getControlArea() const
 void GenericPanel::resized()
 {
     auto area = getLocalBounds().reduced (18, 12);
-    area.removeFromTop (28);
+    auto headerRow = area.removeFromTop (28);
+    autoBtn.setBounds (headerRow.removeFromRight (58).reduced (2, 3));
     description.setVisible (false);
     if (screen != nullptr)
     {

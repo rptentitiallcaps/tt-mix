@@ -1,6 +1,10 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "SharedSync.h"
 #include "dsp/DspUtil.h"
+#include "dsp/MixRules.h"
+
+#include <juce_audio_formats/juce_audio_formats.h>
 
 namespace ttmix
 {
@@ -528,6 +532,43 @@ void TTMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
                 zaiPlaying.store (false, std::memory_order_release);
         }
     }
+    else if (standalonePlaying.load (std::memory_order_acquire))
+    {
+        // Standalone Studio full-track player (pre-chain, lock-free tryLock, zero allocation).
+        const juce::SpinLock::ScopedTryLockType lock (standaloneLock);
+        if (lock.isLocked())
+        {
+            const int len = standaloneLen.load (std::memory_order_relaxed);
+            const int srcCh = standaloneBuf.getNumChannels();
+            int pos = standalonePos.load (std::memory_order_relaxed);
+            const bool loop = standaloneLoop.load (std::memory_order_relaxed);
+            if (len > 0 && srcCh > 0)
+            {
+                const float* sL = standaloneBuf.getReadPointer (0);
+                const float* sR = srcCh > 1 ? standaloneBuf.getReadPointer (1) : sL;
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    if (pos >= len)
+                    {
+                        if (loop)
+                            pos = 0;
+                        else
+                        {
+                            for (int ch = 0; ch < numChannels; ++ch)
+                                channels[ch][i] = 0.0f;
+                            standalonePlaying.store (false, std::memory_order_release);
+                            continue;
+                        }
+                    }
+                    channels[0][i] = sL[pos];
+                    if (numChannels > 1)
+                        channels[1][i] = sR[pos];
+                    ++pos;
+                }
+                standalonePos.store (pos, std::memory_order_release);
+            }
+        }
+    }
     const double blockCoef = std::exp (-(double) numSamples / (2.0 * currentSampleRate)); // ~2 s average
     inPower = blockCoef * inPower + (1.0 - blockCoef) * meanSquare (channels, numChannels, numSamples);
 
@@ -933,6 +974,431 @@ void TTMixProcessor::startZaiPreview (const std::vector<float>& mono, int startS
 void TTMixProcessor::stopZaiPreview()
 {
     zaiPlaying.store (false);
+}
+
+// ---- Standalone Studio Player & Offline Mix Bounce --------------------------------------
+
+void TTMixProcessor::analyzeBufferForAuto (const juce::AudioBuffer<float>& buf, double sr)
+{
+    const int n = buf.getNumSamples();
+    const int nch = buf.getNumChannels();
+    if (n <= 0 || nch <= 0 || sr <= 0.0)
+        return;
+
+    std::array<dsp::Biquad, 6> filters;
+    std::array<double, 6> bandSq {};
+    for (int k = 0; k < 6; ++k)
+        filters[(size_t) k].set (dsp::BiquadCoeffs::bandPass (sr, InstanceHub::bandCentres[k], 1.41));
+
+    double totalSq = 0.0;
+    float peak = 0.0f;
+    const int step = n > (int) (sr * 30.0) ? 2 : 1; // fast scan on long songs
+    int count = 0;
+    const float* L = buf.getReadPointer (0);
+    const float* R = nch > 1 ? buf.getReadPointer (1) : L;
+
+    for (int i = 0; i < n; i += step)
+    {
+        const float m = 0.5f * (L[i] + R[i]);
+        peak = std::max (peak, std::max (std::abs (L[i]), std::abs (R[i])));
+        totalSq += (double) m * (double) m;
+        for (int k = 0; k < 6; ++k)
+        {
+            const float y = filters[(size_t) k].process (m);
+            bandSq[(size_t) k] += (double) y * (double) y;
+        }
+        ++count;
+    }
+
+    const float rmsDb = count > 0 ? juce::Decibels::gainToDecibels ((float) std::sqrt (totalSq / (double) count), -100.0f) : -100.0f;
+    offlineLufs.store (rmsDb);
+    offlinePeakDb.store (juce::Decibels::gainToDecibels (peak, -100.0f));
+    for (int k = 0; k < 6; ++k)
+    {
+        const float bDb = count > 0 ? juce::Decibels::gainToDecibels ((float) std::sqrt (bandSq[(size_t) k] / (double) count), -100.0f) : -100.0f;
+        offlineBands[(size_t) k].store (bDb);
+    }
+}
+
+bool TTMixProcessor::loadStandaloneAudio (const juce::File& file, juce::String& outName)
+{
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (file));
+    if (r == nullptr || r->lengthInSamples <= 0)
+        return false;
+
+    const int n = (int) std::min<juce::int64> (r->lengthInSamples, (juce::int64) (r->sampleRate * 600.0)); // up to 10 min
+    const int ch = std::min (2, std::max (1, (int) r->numChannels));
+    juce::AudioBuffer<float> tmp (2, n);
+    r->read (&tmp, 0, n, 0, true, ch > 1);
+    if (ch == 1)
+        tmp.copyFrom (1, 0, tmp, 0, 0, n);
+
+    // Resample to currentSampleRate if needed so playback pitch & speed are exact.
+    const double targetSr = currentSampleRate > 0.0 ? currentSampleRate : r->sampleRate;
+    juce::AudioBuffer<float> resampled;
+    if (std::abs (r->sampleRate - targetSr) > 1.0)
+    {
+        const double ratio = targetSr / r->sampleRate;
+        const int outN = std::max (1, (int) std::lround ((double) n * ratio));
+        resampled.setSize (2, outN);
+        for (int c = 0; c < 2; ++c)
+        {
+            const float* src = tmp.getReadPointer (c);
+            float* dst = resampled.getWritePointer (c);
+            for (int i = 0; i < outN; ++i)
+            {
+                const double sp = (double) i / ratio;
+                const int i0 = std::clamp ((int) sp, 0, n - 1);
+                const int i1 = std::min (n - 1, i0 + 1);
+                const float f = (float) (sp - (double) i0);
+                dst[i] = src[i0] + (src[i1] - src[i0]) * f;
+            }
+        }
+    }
+    else
+    {
+        resampled = std::move (tmp);
+    }
+
+    analyzeBufferForAuto (resampled, targetSr);
+    {
+        const juce::SpinLock::ScopedLockType lock (standaloneLock);
+        standalonePlaying.store (false);
+        standaloneBuf = std::move (resampled);
+        standaloneFileSr = targetSr;
+        standaloneFileName = file.getFileName();
+        standaloneLen.store (standaloneBuf.getNumSamples());
+        standalonePos.store (0);
+    }
+    outName = file.getFileName();
+    return true;
+}
+
+bool TTMixProcessor::loadStandaloneFromMono (const std::vector<float>& mono, double sr, const juce::String& name)
+{
+    if (mono.empty())
+        return false;
+    const int n = (int) mono.size();
+    juce::AudioBuffer<float> tmp (2, n);
+    tmp.copyFrom (0, 0, mono.data(), n);
+    tmp.copyFrom (1, 0, mono.data(), n);
+    analyzeBufferForAuto (tmp, sr > 0.0 ? sr : 48000.0);
+    {
+        const juce::SpinLock::ScopedLockType lock (standaloneLock);
+        standalonePlaying.store (false);
+        standaloneBuf = std::move (tmp);
+        standaloneFileSr = sr > 0.0 ? sr : 48000.0;
+        standaloneFileName = name;
+        standaloneLen.store (n);
+        standalonePos.store (0);
+    }
+    return true;
+}
+
+void TTMixProcessor::setStandalonePlaying (bool on) noexcept
+{
+    if (on && standaloneLen.load() > 0)
+    {
+        zaiPlaying.store (false);
+        if (standalonePos.load() >= standaloneLen.load())
+            standalonePos.store (0);
+        standalonePlaying.store (true);
+    }
+    else
+    {
+        standalonePlaying.store (false);
+    }
+}
+
+void TTMixProcessor::seekStandaloneNorm (double norm01) noexcept
+{
+    const int len = standaloneLen.load();
+    if (len > 0)
+        standalonePos.store ((int) std::clamp (norm01 * (double) len, 0.0, (double) (len - 1)));
+}
+
+double TTMixProcessor::getStandaloneProgress() const noexcept
+{
+    const int len = standaloneLen.load();
+    return len > 0 ? std::clamp ((double) standalonePos.load() / (double) len, 0.0, 1.0) : 0.0;
+}
+
+double TTMixProcessor::getStandaloneDurationSec() const noexcept
+{
+    const int len = standaloneLen.load();
+    return (len > 0 && standaloneFileSr > 0.0) ? (double) len / standaloneFileSr : 0.0;
+}
+
+juce::String TTMixProcessor::getStandaloneName() const
+{
+    const juce::SpinLock::ScopedLockType lock (standaloneLock);
+    return standaloneFileName;
+}
+
+bool TTMixProcessor::exportStandaloneMixWav (const juce::File& destFile)
+{
+    juce::AudioBuffer<float> srcCopy;
+    double sr = 48000.0;
+    {
+        const juce::SpinLock::ScopedLockType lock (standaloneLock);
+        if (standaloneBuf.getNumSamples() <= 0)
+            return false;
+        srcCopy.makeCopyOf (standaloneBuf);
+        sr = standaloneFileSr > 0.0 ? standaloneFileSr : 48000.0;
+    }
+
+    auto stateXml = createStateXml();
+    if (stateXml == nullptr)
+        return false;
+
+    // Render offline through an isolated processor clone so live audio never glitches.
+    auto clone = std::make_unique<TTMixProcessor>();
+    clone->loadStateFromXml (*stateXml, false);
+    constexpr int block = 512;
+    clone->prepareToPlay (sr, block);
+
+    const int nTotal = srcCopy.getNumSamples();
+    const int latency = clone->getLatencySamples();
+    const int tail = (int) std::lround (sr * std::clamp (clone->getTailLengthSeconds(), 0.0, 2.0));
+    const int renderTotal = nTotal + latency + tail;
+
+    juce::AudioBuffer<float> outBuf (2, nTotal);
+    outBuf.clear();
+    juce::AudioBuffer<float> chunk (2, block);
+    juce::MidiBuffer midi;
+
+    for (int pos = 0; pos < renderTotal; pos += block)
+    {
+        const int n = std::min (block, renderTotal - pos);
+        chunk.setSize (2, n, false, false, true);
+        for (int c = 0; c < 2; ++c)
+        {
+            float* dst = chunk.getWritePointer (c);
+            const float* src = srcCopy.getReadPointer (c);
+            for (int i = 0; i < n; ++i)
+                dst[i] = (pos + i < nTotal) ? src[pos + i] : 0.0f;
+        }
+        midi.clear();
+        clone->processBlock (chunk, midi);
+
+        for (int i = 0; i < n; ++i)
+        {
+            const int outIdx = pos + i - latency;
+            if (outIdx >= 0 && outIdx < nTotal)
+            {
+                outBuf.setSample (0, outIdx, chunk.getSample (0, i));
+                outBuf.setSample (1, outIdx, chunk.getSample (1, i));
+            }
+        }
+    }
+
+    juce::File f = destFile.hasFileExtension (".wav") ? destFile : destFile.withFileExtension (".wav");
+    f.deleteFile();
+    juce::WavAudioFormat wav;
+    if (auto s = f.createOutputStream())
+    {
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (s.get(), sr, 2, 24, {}, 0));
+        if (w != nullptr)
+        {
+            s.release();
+            w->writeFromAudioSampleBuffer (outBuf, 0, outBuf.getNumSamples());
+            return true;
+        }
+    }
+    return false;
+}
+
+// ---- Context-Aware Per-Module AUTO Engine -----------------------------------------------
+
+void TTMixProcessor::autoTuneModule (int moduleIndex)
+{
+    const auto& reg = dsp::moduleRegistry();
+    if (! juce::isPositiveAndBelow (moduleIndex, (int) reg.size()))
+        return;
+
+    const auto& mod = reg[(size_t) moduleIndex];
+    const juce::String key (mod.key);
+    const int role = getRole();
+    const int inst = getInstrument();
+    const int genre = getGenre();
+
+    // Gather live audio stats if playing, else fall back to offline analyzed buffer, else clean defaults.
+    float lufs = loudness.getShortTermLufs();
+    if (lufs < -65.0f)
+        lufs = loudness.getIntegratedLufs();
+    if (lufs < -65.0f)
+        lufs = offlineLufs.load();
+    if (lufs < -65.0f)
+        lufs = (role == (int) Role::Master) ? -14.0f : -20.0f;
+
+    float peakDb = loudness.getTruePeakDb();
+    if (peakDb < -65.0f)
+        peakDb = offlinePeakDb.load();
+    if (peakDb < -65.0f)
+        peakDb = lufs + 9.0f;
+
+    std::array<float, 6> bands {};
+    bool haveLiveBands = false;
+    if (hubSlot != nullptr)
+    {
+        for (int k = 0; k < 6; ++k)
+        {
+            bands[(size_t) k] = hubSlot->bands[(size_t) k].load();
+            if (bands[(size_t) k] > -65.0f)
+                haveLiveBands = true;
+        }
+    }
+    if (! haveLiveBands)
+        for (int k = 0; k < 6; ++k)
+            bands[(size_t) k] = offlineBands[(size_t) k].load();
+
+    const float crestDb = std::clamp (peakDb - lufs, 3.0f, 20.0f);
+    const float refMid = bands[2] > -65.0f ? bands[2] : -24.0f;
+    const float mudExcess = (bands[0] > -65.0f ? bands[0] : refMid) - refMid;
+    const float harshExcess = (bands[4] > -65.0f ? bands[4] : refMid) - refMid;
+    const float sibExcess = (bands[5] > -65.0f ? bands[5] : refMid) - refMid;
+    const float airDeficit = refMid - (bands[5] > -65.0f ? bands[5] : refMid - 5.0f);
+
+    const bool isTrapOrRap = (genre == (int) dsp::rules::HipHop);
+    const bool isBalladOrAcoustic = (genre == (int) dsp::rules::Ballad || genre == (int) dsp::rules::Cinematic);
+    const bool isVocal = (role == (int) Role::Vocal);
+    const bool isMaster = (role == (int) Role::Master);
+
+    undoManager.beginNewTransaction();
+
+    auto setP = [this] (const char* id, float val) {
+        if (auto* p = apvts.getParameter (id))
+            p->setValueNotifyingHost (p->convertTo0to1 (val));
+    };
+
+    // Always turn the targeted module ON when user clicks AUTO.
+    if (mod.onId != nullptr && mod.onId[0] != '\0')
+        setP (mod.onId, 1.0f);
+
+    if (key == "eq")
+    {
+        const bool keepSub = isMaster || (role == (int) Role::Instrument && (inst == (int) dsp::rules::Instrument::Kick
+                                                                             || inst == (int) dsp::rules::Instrument::Bass808
+                                                                             || inst == (int) dsp::rules::Instrument::Bass));
+        setP (ids::eqBand (0, "on").toRawUTF8(), 1.0f);
+        setP (ids::eqBand (0, "freq").toRawUTF8(), keepSub ? 28.0f : (isVocal ? (isTrapOrRap ? 95.0f : 82.0f) : 110.0f));
+        setP ("eq_hpf_slope", 1.0f);
+
+        const float mudCut = std::clamp (-(1.2f + std::max (0.0f, mudExcess) * 0.45f), -4.5f, -1.0f);
+        setP (ids::eqBand (2, "on").toRawUTF8(), 1.0f);
+        setP (ids::eqBand (2, "freq").toRawUTF8(), isVocal ? 280.0f : 240.0f);
+        setP (ids::eqBand (2, "gain").toRawUTF8(), isMaster ? mudCut * 0.4f : mudCut);
+        setP ("eq_dyn1", isVocal ? -1.8f : -1.0f);
+
+        const float presGain = harshExcess > 2.5f ? std::clamp (-harshExcess * 0.4f, -3.0f, -0.8f)
+                                                  : (isVocal ? (isTrapOrRap ? 2.0f : 1.2f) : 0.5f);
+        setP (ids::eqBand (4, "on").toRawUTF8(), 1.0f);
+        setP (ids::eqBand (4, "freq").toRawUTF8(), 3200.0f);
+        setP (ids::eqBand (4, "gain").toRawUTF8(), isMaster ? presGain * 0.4f : presGain);
+        setP ("eq_dyn2", harshExcess > 1.5f ? -2.0f : -1.0f);
+
+        const float airBoost = std::clamp (airDeficit * 0.35f, 0.5f, isMaster ? 1.8f : 3.2f);
+        setP (ids::eqBand (6, "on").toRawUTF8(), 1.0f);
+        setP (ids::eqBand (6, "freq").toRawUTF8(), 10000.0f);
+        setP (ids::eqBand (6, "gain").toRawUTF8(), airBoost);
+    }
+    else if (key == "rider")
+    {
+        setP ("rider_target", isTrapOrRap ? -16.0f : -18.0f);
+        setP ("rider_range", std::clamp (crestDb * 0.5f, 4.0f, 8.0f));
+    }
+    else if (key == "comp")
+    {
+        const float thr = std::clamp (lufs - (isTrapOrRap ? 4.0f : 2.5f), -32.0f, -8.0f);
+        setP ("comp_threshold", thr);
+        setP ("comp_ratio", isTrapOrRap ? 4.0f : (isBalladOrAcoustic ? 2.8f : 3.5f));
+        setP ("comp_attack", isVocal ? 10.0f : 22.0f);
+        setP ("comp_release", isTrapOrRap ? 65.0f : 95.0f);
+        setP ("comp_makeup", std::clamp (crestDb * 0.25f, 1.5f, 4.5f));
+        setP ("comp_mode", isVocal ? 1.0f : 0.0f);
+    }
+    else if (key == "opto")
+    {
+        setP ("opto_peak", std::clamp (24.0f + crestDb * 1.4f, 25.0f, 48.0f));
+        setP ("opto_gain", std::clamp (1.5f + crestDb * 0.15f, 1.5f, 4.0f));
+    }
+    else if (key == "deess")
+    {
+        setP ("deess_freq", isTrapOrRap ? 6800.0f : 6500.0f);
+        setP ("deess_threshold", std::clamp (-22.0f - std::max (0.0f, sibExcess) * 0.6f, -34.0f, -14.0f));
+        setP ("deess_sc", 1.0f);
+        setP ("deess_rel", 1.0f);
+    }
+    else if (key == "air")
+    {
+        setP ("air_band", isMaster ? 4.0f : 3.0f);
+        setP ("air_gain", std::clamp (1.2f + std::max (0.0f, airDeficit) * 0.25f, 1.0f, isMaster ? 2.2f : 3.5f));
+    }
+    else if (key == "sat")
+    {
+        setP ("sat_type", isVocal ? 4.0f : 1.0f);
+        setP ("sat_drive", isTrapOrRap ? 4.5f : (isBalladOrAcoustic ? 2.2f : 3.2f));
+        setP ("sat_mix", isMaster ? 15.0f : (isTrapOrRap ? 28.0f : 20.0f));
+    }
+    else if (key == "lim")
+    {
+        const float targetLufs = isMaster ? (isTrapOrRap ? -8.5f : (isBalladOrAcoustic ? -13.0f : -10.0f)) : -14.0f;
+        const float needed = std::clamp (targetLufs - lufs, 0.0f, 10.0f);
+        setP ("lim_ceiling", isTrapOrRap && isMaster ? -0.5f : -1.0f);
+        setP ("lim_input", needed);
+        setP ("lim_auto", 1.0f);
+    }
+    else if (key == "clipper")
+    {
+        setP ("clip_ceiling", isTrapOrRap ? -0.5f : -0.8f);
+        setP ("clip_drive", isTrapOrRap ? 4.0f : 2.0f);
+        setP ("clip_soft", 35.0f);
+    }
+    else if (key == "tune")
+    {
+        const auto sync = SharedSync::get().readSong();
+        if (sync.valid)
+        {
+            setP ("tune_key", (float) sync.keyTonic);
+            setP ("tune_scale", sync.isMinor ? 2.0f : 1.0f);
+        }
+        setP ("tune_speed", isTrapOrRap ? 14.0f : (isBalladOrAcoustic ? 40.0f : 24.0f));
+        setP ("tune_humanize", isTrapOrRap ? 22.0f : 42.0f);
+    }
+    else if (key == "delay")
+    {
+        setP ("delay_wet", isTrapOrRap ? 9.0f : 12.0f);
+        setP ("delay_feedback", isBalladOrAcoustic ? 24.0f : 16.0f);
+        setP ("delay_duck", 65.0f);
+        setP ("delay_mod", 15.0f);
+        setP ("delay_analog", 20.0f);
+    }
+    else if (key == "reverb")
+    {
+        setP ("reverb_wet", isTrapOrRap ? 9.0f : (isBalladOrAcoustic ? 18.0f : 13.0f));
+        setP ("reverb_decay", isTrapOrRap ? 1.0f : (isBalladOrAcoustic ? 1.9f : 1.35f));
+    }
+    else if (key == "gate")
+    {
+        setP ("gate_threshold", std::clamp (lufs - 24.0f, -60.0f, -34.0f));
+        setP ("gate_range", 20.0f);
+    }
+    else if (key == "unmask")
+    {
+        setP ("unmask_amount", 55.0f);
+        setP ("unmask_sensitivity", 55.0f);
+    }
+    else if (key == "glue")
+    {
+        setP ("glue_threshold", std::clamp (lufs + 4.0f, -24.0f, -6.0f));
+        setP ("glue_makeup", 1.5f);
+    }
+    else if (key == "imager")
+    {
+        setP ("imager_width", isMaster ? 112.0f : 120.0f);
+    }
 }
 
 juce::AudioProcessorEditor* TTMixProcessor::createEditor()

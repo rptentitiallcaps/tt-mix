@@ -97,6 +97,48 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
     for (auto* c : std::initializer_list<juce::Component*> { &autoUnmaskBtn, &targetYtBtn, &targetSpBtn, &targetClubBtn })
         addChildComponent (c);
 
+    isStandalone = (p.wrapperType == juce::AudioProcessor::wrapperType_Standalone);
+    if (isStandalone)
+    {
+        stLoadBtn.setButtonText (utf8 ("N\xe1\xba\xa0P FILE"));
+        stLoadBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff38bdf8));
+        stLoadBtn.onClick = [this] { loadStandaloneFile(); };
+
+        stPlayBtn.setButtonText (utf8 ("\xe2\x96\xb6 PH\xc3\x81T"));
+        stPlayBtn.setColour (juce::TextButton::textColourOffId, ui::colours::good);
+        stPlayBtn.onClick = [this] { processor.setStandalonePlaying (! processor.isStandalonePlaying()); };
+
+        stLoopBtn.setButtonText ("LOOP");
+        stLoopBtn.setClickingTogglesState (true);
+        stLoopBtn.setToggleState (true, juce::dontSendNotification);
+        stLoopBtn.onClick = [this] { processor.setStandaloneLoop (stLoopBtn.getToggleState()); };
+
+        stSeek.setSliderStyle (juce::Slider::LinearHorizontal);
+        stSeek.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        stSeek.setRange (0.0, 1.0, 0.0005);
+        stSeek.onDragStart = [this] { stSeeking = true; };
+        stSeek.onDragEnd = [this] {
+            processor.seekStandaloneNorm (stSeek.getValue());
+            stSeeking = false;
+        };
+        stSeek.onValueChange = [this] {
+            if (stSeeking)
+                processor.seekStandaloneNorm (stSeek.getValue());
+        };
+
+        stInfoLabel.setFont (ui::hudFont (11.0f, true));
+        stInfoLabel.setColour (juce::Label::textColourId, ui::colours::textDim);
+        stInfoLabel.setJustificationType (juce::Justification::centredLeft);
+
+        stExportBtn.setButtonText (utf8 ("XU\xe1\xba\xa4T MIX"));
+        stExportBtn.setColour (juce::TextButton::buttonColourId, ui::colours::accent);
+        stExportBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff0b0d11));
+        stExportBtn.onClick = [this] { exportStandaloneMix(); };
+
+        for (auto* c : std::initializer_list<juce::Component*> { &stLoadBtn, &stPlayBtn, &stLoopBtn, &stSeek, &stInfoLabel, &stExportBtn })
+            addAndMakeVisible (c);
+    }
+
     strip.onSelect = [this] (int m) { selectModule (m); };
     addAndMakeVisible (strip);
     emptyHint.setText (utf8 ("Chu\xe1\xbb\x97i \xc4\x91" "ang tr\xe1\xbb\x91ng. B\xe1\xba\xa5m + \xc4\x91\xe1\xbb\x83 th\xc3\xaam module."),
@@ -604,6 +646,30 @@ void TTMixEditor::timerCallback()
     // Group parameter changes into one undo step per gesture.
     if (! juce::Desktop::getInstance().getMainMouseSource().isDragging())
         undo.beginNewTransaction();
+
+    if (isStandalone)
+    {
+        const bool has = processor.hasStandaloneAudio();
+        const bool playing = processor.isStandalonePlaying();
+        stPlayBtn.setEnabled (has);
+        stExportBtn.setEnabled (has);
+        stPlayBtn.setButtonText (playing ? utf8 ("\xe2\x96\xa0 D\xe1\xbb\xaaNG") : utf8 ("\xe2\x96\xb6 PH\xc3\x81T"));
+        if (has)
+        {
+            const double prog = processor.getStandaloneProgress();
+            if (! stSeeking)
+                stSeek.setValue (prog, juce::dontSendNotification);
+            const double dur = processor.getStandaloneDurationSec();
+            const int curS = (int) (prog * dur);
+            const int totS = (int) dur;
+            auto fmt = [] (int s) { return juce::String (s / 60) + ":" + juce::String (s % 60).paddedLeft ('0', 2); };
+            stInfoLabel.setText (processor.getStandaloneName() + "  " + fmt (curS) + " / " + fmt (totS), juce::dontSendNotification);
+        }
+        else
+        {
+            stInfoLabel.setText (utf8 ("Ch\xc6\xb0" "a n\xe1\xba\xa1p file"), juce::dontSendNotification);
+        }
+    }
 }
 
 void TTMixEditor::paint (juce::Graphics& g)
@@ -828,6 +894,21 @@ void TTMixEditor::resized()
     auto area = getLocalBounds().reduced (10);
 
     auto header = area.removeFromTop (headerHeight).reduced (8, 9);
+    if (isStandalone)
+    {
+        auto stBar = area.removeFromTop (32).reduced (8, 3);
+        stLoadBtn.setBounds (stBar.removeFromLeft (74).reduced (1));
+        stBar.removeFromLeft (4);
+        stPlayBtn.setBounds (stBar.removeFromLeft (68).reduced (1));
+        stBar.removeFromLeft (4);
+        stLoopBtn.setBounds (stBar.removeFromLeft (48).reduced (1));
+        stBar.removeFromLeft (8);
+        stExportBtn.setBounds (stBar.removeFromRight (84).reduced (1));
+        stBar.removeFromRight (8);
+        stInfoLabel.setBounds (stBar.removeFromRight (210));
+        stBar.removeFromRight (6);
+        stSeek.setBounds (stBar);
+    }
     title.setBounds (header.removeFromLeft (148));
     roleBox.setBounds (header.removeFromLeft (138));
     header.removeFromLeft (6);
@@ -914,13 +995,13 @@ void TTMixEditor::resized()
     emptyHint.setBounds (panelBounds());
     frequencyMap.setBounds (area.reduced (6));
     zaiDieuPanel.setBounds (area.reduced (6));
-    overview.setBounds (getLocalBounds().reduced (10).withTrimmedTop (headerHeight).withTrimmedRight (sidebarWidth).reduced (6));
+    overview.setBounds (getLocalBounds().reduced (10).withTrimmedTop (headerHeight + (isStandalone ? 32 : 0)).withTrimmedRight (sidebarWidth).reduced (6));
 }
 
 juce::Rectangle<int> TTMixEditor::panelBounds() const
 {
     auto area = getLocalBounds().reduced (10);
-    area.removeFromTop (headerHeight);
+    area.removeFromTop (headerHeight + (isStandalone ? 32 : 0));
     area.removeFromRight (sidebarWidth);
     area.removeFromTop (stripHeight);
     auto work = area.reduced (6, 4);
@@ -1036,5 +1117,36 @@ void TTMixEditor::showProfileMenu()
                 });
         }
     });
+}
+
+void TTMixEditor::loadStandaloneFile()
+{
+    profileChooser = std::make_unique<juce::FileChooser> (utf8 ("Ch\xe1\xbb\x8dn file Audio"), juce::File(), "*.wav;*.mp3;*.flac;*.aiff;*.ogg");
+    profileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [this] (const juce::FileChooser& fc) {
+            const auto f = fc.getResult();
+            if (! f.existsAsFile())
+                return;
+            juce::String name;
+            if (processor.loadStandaloneAudio (f, name))
+                processor.setStandalonePlaying (true);
+        });
+}
+
+void TTMixEditor::exportStandaloneMix()
+{
+    if (! processor.hasStandaloneAudio())
+        return;
+    const auto defName = processor.getStandaloneName().upToLastOccurrenceOf (".", false, false) + "_MIX.wav";
+    profileChooser = std::make_unique<juce::FileChooser> (utf8 ("Xu\xe1\xba\xa5t file WAV \xc4\x91\xc3\xa3 Mix"),
+                                                          juce::File::getSpecialLocation (juce::File::userDesktopDirectory).getChildFile (defName),
+                                                          "*.wav");
+    profileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+        [this] (const juce::FileChooser& fc) {
+            const auto out = fc.getResult();
+            if (out == juce::File())
+                return;
+            processor.exportStandaloneMixWav (out);
+        });
 }
 } // namespace ttmix

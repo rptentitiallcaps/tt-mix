@@ -50,7 +50,9 @@ private:
         std::unique_ptr<Knob> freq, gain, q;
     };
 
+    TTMixProcessor& processor;
     EqCurve curve;
+    juce::TextButton autoBtn { "AUTO" };
     std::array<BandColumn, dsp::EqModule::numBands> bands;
     std::unique_ptr<ChoiceBox> hpfSlope;
     std::unique_ptr<Knob> dyn1, dyn2;
@@ -90,6 +92,7 @@ private:
     std::unique_ptr<DeviceScreen> screen;
     juce::String deviceName;
     juce::Label description;
+    juce::TextButton autoBtn { "AUTO" };
     bool columns = false;
     int firstColumnGroup = 0;
 };

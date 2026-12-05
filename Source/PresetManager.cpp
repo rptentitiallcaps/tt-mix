@@ -597,6 +597,12 @@ void PresetManager::applyFactory (const FactoryPreset& preset)
         if (auto* param = apvts.getParameter (id))
             param->setValueNotifyingHost (param->convertTo0to1 (value));
 
+    // Start every module OFFLINE in factory/default presets so the user can mix step-by-step.
+    for (const auto& m : dsp::moduleRegistry())
+        if (m.onId != nullptr && m.onId[0] != '\0')
+            if (auto* pOn = apvts.getParameter (m.onId))
+                pOn->setValueNotifyingHost (0.0f);
+
     processor.setChain (TTMixProcessor::parseChain (preset.order));
 }
 

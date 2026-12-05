@@ -62,10 +62,23 @@ ZaiDieuPanel::ZaiDieuPanel (TTMixProcessor& p) : processor (p)
     resetBtn.onClick = [this] { resetAll(); };
     addAndMakeVisible (resetBtn);
 
+    zoomOutBtn.setButtonText ("-");
+    zoomOutBtn.onClick = [this] { zoomTimeline (1.45); };
+    addAndMakeVisible (zoomOutBtn);
+
+    zoomInBtn.setButtonText ("+");
+    zoomInBtn.onClick = [this] { zoomTimeline (1.0 / 1.45); };
+    addAndMakeVisible (zoomInBtn);
+
     hostSyncBtn.setButtonText (utf8 ("KH\xe1\xbb\x9aP DAW"));
     hostSyncBtn.setClickingTogglesState (true);
     hostSyncBtn.onClick = [this] { toggleHostSync(); };
     addAndMakeVisible (hostSyncBtn);
+
+    toMixBtn.setButtonText (utf8 ("\xe2\x86\x92 MIX"));
+    toMixBtn.setColour (juce::TextButton::textColourOffId, colours::accent);
+    toMixBtn.onClick = [this] { sendToStandaloneMix(); };
+    addAndMakeVisible (toMixBtn);
 
     setWantsKeyboardFocus (true);
 
@@ -251,6 +264,33 @@ void ZaiDieuPanel::joinSelected()
     }
     else if (! undoStack.empty())
         undoStack.pop_back();
+}
+
+void ZaiDieuPanel::zoomTimeline (double factor, double anchorSec)
+{
+    const double sr = std::max (1.0, editor.getSampleRate());
+    const double totalSec = editor.getNumSamples() > 0 ? (double) editor.getNumSamples() / sr : 12.0;
+    const double maxDur = std::max (12.0, totalSec);
+    const double oldDur = viewDurSec;
+    const double newDur = std::clamp (oldDur * factor, 1.0, maxDur);
+    const double anchor = anchorSec >= 0.0 ? anchorSec : (viewStartSec + oldDur * 0.5);
+    const double rel = oldDur > 1.0e-6 ? (anchor - viewStartSec) / oldDur : 0.5;
+    viewDurSec = newDur;
+    viewStartSec = std::clamp (anchor - rel * newDur, 0.0, std::max (0.0, totalSec - newDur));
+    repaint();
+}
+
+void ZaiDieuPanel::sendToStandaloneMix()
+{
+    if (editor.getNumSamples() <= 0)
+        return;
+    std::vector<float> rendered;
+    editor.render (rendered);
+    if (! rendered.empty())
+    {
+        processor.loadStandaloneFromMono (rendered, editor.getSampleRate(), "ZAI DIEU");
+        processor.setStandalonePlaying (true);
+    }
 }
 
 void ZaiDieuPanel::timerCallback()
@@ -556,8 +596,39 @@ void ZaiDieuPanel::paint (juce::Graphics& g)
     }
 
     const auto& blobs = editor.getBlobs();
+    const auto& src = editor.getSource();
     const double sr = std::max (1.0, editor.getSampleRate());
     const float center = (float) slCenter.getValue() / 100.0f;
+
+    // Subtle time ruler ticks along top of Piano Roll.
+    {
+        const double stepSec = viewDurSec <= 3.0 ? 0.5 : (viewDurSec <= 10.0 ? 1.0 : (viewDurSec <= 25.0 ? 2.0 : 5.0));
+        const double firstTick = std::ceil (viewStartSec / stepSec) * stepSec;
+        g.setFont (hudFont (9.0f));
+        for (double t = firstTick; t <= viewStartSec + viewDurSec; t += stepSec)
+        {
+            const float tx = xOfTime (t, r);
+            if (tx < r.getX() + keyW || tx > r.getRight())
+                continue;
+            g.setColour (juce::Colours::white.withAlpha (0.07f));
+            g.drawVerticalLine ((int) tx, r.getY(), r.getBottom());
+            g.setColour (colours::textDim.withAlpha (0.75f));
+            const int mm = (int) t / 60;
+            const double ss = t - mm * 60;
+            const juce::String lbl = stepSec < 1.0 ? juce::String (t, 1) + "s"
+                                                   : juce::String (mm) + ":" + juce::String ((int) ss).paddedLeft ('0', 2);
+            g.drawText (lbl, (int) tx + 2, (int) r.getY() + 2, 36, 11, juce::Justification::centredLeft);
+        }
+    }
+
+    // Track peak for clear waveform scaling inside blobs.
+    float srcPeak = 0.05f;
+    if (! src.empty())
+    {
+        const size_t stride = std::max<size_t> (1, src.size() / 4096);
+        for (size_t i = 0; i < src.size(); i += stride)
+            srcPeak = std::max (srcPeak, std::abs (src[i]));
+    }
 
     for (int i = 0; i < (int) blobs.size(); ++i)
     {
@@ -575,9 +646,30 @@ void ZaiDieuPanel::paint (juce::Graphics& g)
         const auto col = err < 0.15f ? colours::good : (err < 0.35f ? colours::accent : juce::Colour (0xffef4444));
         const bool sel = (i == selectedBlobIdx);
 
-        const auto box = juce::Rectangle<float> (x0, yEff - 8.0f, x1 - x0, 16.0f);
-        g.setColour (col.withAlpha (sel ? 0.45f : 0.26f));
+        const auto box = juce::Rectangle<float> (x0, yEff - 10.0f, x1 - x0, 20.0f);
+        g.setColour (col.withAlpha (sel ? 0.36f : 0.20f));
         g.fillRoundedRectangle (box, 6.0f);
+
+        // Draw real audio waveform envelope inside each Melodyne blob!
+        if (! src.empty() && b.endSample > b.startSample)
+        {
+            const int bw = std::max (2, (int) (x1 - x0) - 4);
+            const int nBlobSamp = b.endSample - b.startSample;
+            g.setColour (col.withAlpha (sel ? 0.90f : 0.72f));
+            for (int px = 0; px < bw; px += 2)
+            {
+                const int sA = b.startSample + (int) ((int64_t) px * nBlobSamp / bw);
+                const int sB = std::min ((int) src.size(), b.startSample + (int) ((int64_t) (px + 2) * nBlobSamp / bw) + 1);
+                float pk = 0.0f;
+                const int step = std::max (1, (sB - sA) / 16);
+                for (int s = std::max (0, sA); s < sB; s += step)
+                    pk = std::max (pk, std::abs (src[(size_t) s]));
+                const float hAmp = std::clamp (pk / srcPeak, 0.08f, 1.0f) * 8.5f;
+                const float wx = x0 + 2.0f + (float) px;
+                g.drawVerticalLine ((int) wx, yEff - hAmp, yEff + hAmp);
+            }
+        }
+
         g.setColour (sel ? juce::Colours::white : col);
         g.drawRoundedRectangle (box, 6.0f, sel ? 1.8f : 1.2f);
     }
@@ -607,28 +699,33 @@ void ZaiDieuPanel::paint (juce::Graphics& g)
 void ZaiDieuPanel::resized()
 {
     auto top = getLocalBounds().reduced (10, 8).removeFromTop (28);
-    top.removeFromLeft (80);
-    keyTag.setBounds (top.removeFromLeft (64).reduced (1));
-    top.removeFromLeft (4);
-    autoPitchBtn.setBounds (top.removeFromLeft (78).reduced (1));
+    top.removeFromLeft (78);
+    keyTag.setBounds (top.removeFromLeft (60).reduced (1));
     top.removeFromLeft (3);
-    lockScaleBtn.setBounds (top.removeFromLeft (66).reduced (1));
-    top.removeFromLeft (3);
-    splitBtn.setBounds (top.removeFromLeft (42).reduced (1));
+    autoPitchBtn.setBounds (top.removeFromLeft (74).reduced (1));
     top.removeFromLeft (2);
-    joinBtn.setBounds (top.removeFromLeft (38).reduced (1));
-    top.removeFromLeft (3);
-    resetBtn.setBounds (top.removeFromLeft (38).reduced (1));
+    lockScaleBtn.setBounds (top.removeFromLeft (62).reduced (1));
+    top.removeFromLeft (2);
+    splitBtn.setBounds (top.removeFromLeft (38).reduced (1));
+    top.removeFromLeft (2);
+    joinBtn.setBounds (top.removeFromLeft (34).reduced (1));
+    top.removeFromLeft (2);
+    resetBtn.setBounds (top.removeFromLeft (34).reduced (1));
+    top.removeFromLeft (4);
+    zoomOutBtn.setBounds (top.removeFromLeft (22).reduced (1));
+    zoomInBtn.setBounds (top.removeFromLeft (22).reduced (1));
 
-    exportBtn.setBounds (top.removeFromRight (48).reduced (1));
+    exportBtn.setBounds (top.removeFromRight (46).reduced (1));
+    top.removeFromRight (2);
+    loadBtn.setBounds (top.removeFromRight (42).reduced (1));
     top.removeFromRight (3);
-    loadBtn.setBounds (top.removeFromRight (44).reduced (1));
-    top.removeFromRight (4);
-    playBtn.setBounds (top.removeFromRight (60).reduced (1));
+    toMixBtn.setBounds (top.removeFromRight (48).reduced (1));
     top.removeFromRight (3);
-    recBtn.setBounds (top.removeFromRight (56).reduced (1));
-    top.removeFromRight (4);
-    hostSyncBtn.setBounds (top.removeFromRight (74).reduced (1));
+    playBtn.setBounds (top.removeFromRight (56).reduced (1));
+    top.removeFromRight (2);
+    recBtn.setBounds (top.removeFromRight (52).reduced (1));
+    top.removeFromRight (3);
+    hostSyncBtn.setBounds (top.removeFromRight (68).reduced (1));
 
     auto bot = getLocalBounds().reduced (10, 8).removeFromBottom (54);
     auto guArea = bot.removeFromLeft (210).reduced (2, 12);
@@ -786,12 +883,18 @@ bool ZaiDieuPanel::keyPressed (const juce::KeyPress& k)
     return false;
 }
 
-void ZaiDieuPanel::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel)
+void ZaiDieuPanel::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
     if (editor.getNumSamples() <= 0)
         return;
+    if (e.mods.isCommandDown() || e.mods.isAltDown())
+    {
+        const double anchor = timeOfX (e.position.x, rollBounds());
+        zoomTimeline (wheel.deltaY > 0.0f ? (1.0 / 1.3) : 1.3, anchor);
+        return;
+    }
     const double totalSec = (double) editor.getNumSamples() / std::max (1.0, editor.getSampleRate());
-    viewStartSec = std::clamp (viewStartSec - (double) wheel.deltaY * 2.5, 0.0, std::max (0.0, totalSec - viewDurSec));
+    viewStartSec = std::clamp (viewStartSec - (double) wheel.deltaY * (viewDurSec * 0.2), 0.0, std::max (0.0, totalSec - viewDurSec));
     repaint();
 }
 } // namespace ttmix::ui

@@ -69,6 +69,7 @@ public:
     const std::vector<PitchFrame>& getFrames() const noexcept { return frames; }
     std::vector<NoteBlob>& getBlobs() noexcept { return blobs; }
     const std::vector<NoteBlob>& getBlobs() const noexcept { return blobs; }
+    const std::vector<float>& getSource() const noexcept { return source; }
     double getSampleRate() const noexcept { return sr; }
     int getNumSamples() const noexcept { return (int) source.size(); }
 

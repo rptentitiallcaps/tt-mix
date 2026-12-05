@@ -40,6 +40,8 @@ private:
     void applyMasterTarget (int targetIdx);
     void showProfileMenu();
     void updateContextualButtons();
+    void loadStandaloneFile();
+    void exportStandaloneMix();
 
     TTMixProcessor& processor;
     ui::TTLookAndFeel lookAndFeel;
@@ -54,6 +56,13 @@ private:
     juce::TextButton autoUnmaskBtn, targetYtBtn, targetSpBtn, targetClubBtn;
     std::unique_ptr<juce::FileChooser> profileChooser;
     uint32_t lastSharedSyncSeq = 0;
+
+    // Standalone-only Studio Bar (Import -> Play/Loop/Seek -> Export 24-bit WAV Mix)
+    bool isStandalone = false;
+    juce::TextButton stLoadBtn, stPlayBtn, stLoopBtn, stExportBtn;
+    juce::Slider stSeek;
+    juce::Label stInfoLabel;
+    bool stSeeking = false;
     juce::TextButton abA { "A" }, abB { "B" };
     juce::TextButton undoButton, redoButton;
     ui::Switch bypass;

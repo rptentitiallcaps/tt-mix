@@ -117,6 +117,22 @@ public:
 
   float readParam(const char *id) const noexcept;
 
+    // Context-aware per-module AUTO engine (analyzes audio + Role + Instrument + Genre).
+    void autoTuneModule (int moduleIndex);
+
+    // Standalone Studio Player & Offline Mix Bounce (only used in Standalone mode).
+    bool loadStandaloneAudio (const juce::File& file, juce::String& outName);
+    bool loadStandaloneFromMono (const std::vector<float>& mono, double sr, const juce::String& name);
+    bool hasStandaloneAudio() const noexcept { return standaloneLen.load() > 0; }
+    void setStandalonePlaying (bool on) noexcept;
+    bool isStandalonePlaying() const noexcept { return standalonePlaying.load(); }
+    void setStandaloneLoop (bool on) noexcept { standaloneLoop.store (on); }
+    bool isStandaloneLoop() const noexcept { return standaloneLoop.load(); }
+    void seekStandaloneNorm (double norm01) noexcept;
+    double getStandaloneProgress() const noexcept;
+    double getStandaloneDurationSec() const noexcept;
+    juce::String getStandaloneName() const;
+    bool exportStandaloneMixWav (const juce::File& destFile);
     // ZAI DIEU (Melodyne) lock-free live capture, audition & DAW host-sync playback.
     void startZaiCapture();
     void stopZaiCapture();
@@ -220,6 +236,19 @@ private:
     static constexpr double zaiMaxSeconds = 60.0;
     std::vector<float> zaiCaptureBuf, zaiPlayBuf;
     juce::SpinLock zaiLock;
+    // Standalone Studio full-track audio player (pre-loaded on message thread, lock-free tryLock on audio thread).
+    juce::AudioBuffer<float> standaloneBuf;
+    double standaloneFileSr = 48000.0;
+    juce::String standaloneFileName;
+    juce::SpinLock standaloneLock;
+    std::atomic<bool> standalonePlaying { false }, standaloneLoop { true };
+    std::atomic<int> standalonePos { 0 }, standaloneLen { 0 };
+
+    // Cached offline audio analysis for per-module AUTO even before live playback.
+    std::atomic<float> offlineLufs { -100.0f }, offlinePeakDb { -100.0f };
+    std::array<std::atomic<float>, 6> offlineBands {};
+    void analyzeBufferForAuto (const juce::AudioBuffer<float>& buf, double sr);
+
     std::atomic<bool> zaiCapturing { false }, zaiCaptureReady { false }, zaiPlaying { false };
     std::atomic<bool> zaiHostSync { false }, zaiRouteThruChain { true };
     std::atomic<int> zaiCaptureLen { 0 }, zaiPlayPos { 0 }, zaiPlayLen { 0 };
