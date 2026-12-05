@@ -15,12 +15,14 @@ const std::map<std::string, int>& ranks()
         { "denoise", 0 }, { "gate", 1 }, { "breath", 2 },
         // Pitch: correct on the dry voice, then build voices from it.
         { "tune", 10 }, { "formant", 11 }, { "harmony", 12 }, { "vocoder", 13 },
+        // Auto level ride before EQ & compression.
+        { "rider", 15 },
         // Corrective EQ.
         { "eq", 20 }, { "trackeq", 21 }, { "unmask", 22 },
         // Dynamics.
-        { "comp", 30 }, { "trans", 31 }, { "parallel", 32 }, { "deess", 33 }, { "glue", 34 }, { "mband", 35 },
+        { "comp", 30 }, { "opto", 31 }, { "trans", 32 }, { "parallel", 33 }, { "deess", 34 }, { "glue", 35 }, { "mband", 36 },
         // Colour.
-        { "sat", 40 }, { "amp", 41 }, { "tele", 42 },
+        { "air", 38 }, { "sat", 40 }, { "amp", 41 }, { "tele", 42 },
         // Rhythm / movement.
         { "rfilter", 50 },
         // Space.
@@ -30,7 +32,7 @@ const std::map<std::string, int>& ranks()
         // Master tone and width.
         { "refmatch", 80 }, { "mseq", 81 }, { "imager", 82 },
         // Safety.
-        { "lim", 90 }, { "dither", 99 },
+        { "clipper", 88 }, { "lim", 90 }, { "dither", 99 },
     };
     return r;
 }

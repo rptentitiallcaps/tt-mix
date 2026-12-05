@@ -149,7 +149,7 @@ struct StereoDelayCore
 class Delay final : public ModuleDsp
 {
 public:
-    enum { sync, division, time, feedback, wet, pingPong, lowCut, highCut, duck };
+    enum { sync, division, time, feedback, wet, pingPong, lowCut, highCut, duck, mod, analog };
 
     void prepare (double sr, int, int) override
     {
@@ -164,6 +164,7 @@ public:
         core.reset();
         env.env = 0.0f;
         wetS.snap (-1.0f);
+        modPhase = 0.0;
     }
     void process (const float* v, const ProcessContext& ctx, float* const* ch, int nch, int n) noexcept override
     {
@@ -179,17 +180,33 @@ public:
         }
         wetS.set (v[wet] / 100.0f);
         fbS.set (std::min (0.95f, v[feedback] / 100.0f));
-        core.setFilters (v[lowCut], std::max (v[highCut], v[lowCut] * 1.5f));
+        const float analogAmt = v[analog] / 100.0f;
+        const float effHighCut = std::max (1200.0f, v[highCut] * (1.0f - 0.65f * analogAmt));
+        core.setFilters (v[lowCut], std::max (effHighCut, v[lowCut] * 1.5f));
         const bool pp = isOn (v[pingPong]) && nch > 1;
         const float duckAmt = v[duck] / 100.0f;
+        const float modDepthSamples = (v[mod] / 100.0f) * (float) (core.sampleRate * 0.0025);
+        const double modInc = 0.55 / core.sampleRate;
 
         for (int i = 0; i < n; ++i)
         {
-            const float d = core.timeS.next();
+            const float dBase = core.timeS.next();
+            const float lfo = (float) std::sin (kTwoPi * modPhase);
+            modPhase += modInc;
+            if (modPhase >= 1.0) modPhase -= 1.0;
+
+            const float dL = clampf (dBase + modDepthSamples * lfo, 1.0f, (float) core.lines[0].maxDelay() - 2.0f);
+            const float dR = clampf (dBase - modDepthSamples * lfo, 1.0f, (float) core.lines[0].maxDelay() - 2.0f);
             const float fb = fbS.next();
-            const float l = core.lines[0].read (d - 1.0f);
-            const float r = nch > 1 ? core.lines[1].read (d - 1.0f) : 0.0f;
-            const float fl = core.filter (0, l), fr = nch > 1 ? core.filter (1, r) : 0.0f;
+            const float l = core.lines[0].read (dL - 1.0f);
+            const float r = nch > 1 ? core.lines[1].read (dR - 1.0f) : 0.0f;
+            float fl = core.filter (0, l), fr = nch > 1 ? core.filter (1, r) : 0.0f;
+            if (analogAmt > 0.01f)
+            {
+                const float drv = 1.0f + analogAmt * 2.2f;
+                fl = std::tanh (fl * drv) / drv;
+                fr = std::tanh (fr * drv) / drv;
+            }
 
             const float inL = ch[0][i];
             const float inR = nch > 1 ? ch[1][i] : 0.0f;
@@ -219,6 +236,7 @@ private:
     StereoDelayCore core;
     Smooth wetS, fbS;
     EnvFollower env;
+    double modPhase = 0.0;
 };
 
 // ---- Throw delay --------------------------------------------------------------------
@@ -462,6 +480,8 @@ ModuleInfo makeDelayInfo()
                  P::hz ("delay_lowcut", "Delay Low Cut", "Low Cut", 20.0f, 2000.0f, 200.0f),
                  P::hz ("delay_highcut", "Delay High Cut", "High Cut", 1000.0f, 20000.0f, 8000.0f),
                  P::pct ("delay_duck", "Delay Duck", "Duck", 0.0f, 100.0f, 0.0f),
+                 P::pct ("delay_mod", "Delay Modulation", "Mod", 0.0f, 100.0f, 0.0f),
+                 P::pct ("delay_analog", "Delay Analog", "Analog", 0.0f, 100.0f, 0.0f),
              },
              [] { return std::make_unique<Delay>(); }, MeterKind::None };
 }

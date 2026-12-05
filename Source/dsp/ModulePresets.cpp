@@ -213,6 +213,26 @@ const std::vector<ModulePresetSpec>& modulePresets()
         { "vocoder", "Qu\xc3\xa3ng 8", { { "vocoder_chord", 1 }, { "vocoder_bands", 2 } } },
         { "vocoder", "Theo n\xe1\xbb\x91t MIDI", { { "vocoder_carrier", 1 }, { "vocoder_bands", 3 }, { "vocoder_mix", 80 } } },
         { "vocoder", "Th\xc3\xac th\xe1\xba\xa7m", { { "vocoder_carrier", 3 }, { "vocoder_sibilance", 60 }, { "vocoder_mix", 60 } } },
+
+        // ---- Vocal Rider ----
+        { "rider", "Vocal nh\xe1\xba\xb9", { { "rider_target", -18 }, { "rider_range", 4 }, { "rider_speed", 0 } } },
+        { "rider", "Rap nhanh", { { "rider_target", -14 }, { "rider_range", 8 }, { "rider_speed", 1 } } },
+        { "rider", "Theo nh\xe1\xba\xa1" "c (Ext SC)", { { "rider_target", -16 }, { "rider_range", 10 }, { "rider_ext", 1 } } },
+
+        // ---- Opto Comp ----
+        { "opto", "Vocal m\xc6\xb0\xe1\xbb\xa3t", { { "opto_peak", 35 }, { "opto_gain", 3 }, { "opto_mode", 0 }, { "opto_emph", 20 } } },
+        { "opto", "Gh\xc3\xacm ch\xe1\xba\xb7t", { { "opto_peak", 60 }, { "opto_gain", 6 }, { "opto_mode", 1 }, { "opto_emph", 35 } } },
+        { "opto", "Bass tr\xc3\xb2n", { { "opto_peak", 45 }, { "opto_gain", 4 }, { "opto_mode", 0 }, { "opto_emph", 0 } } },
+
+        // ---- Air EQ ----
+        { "air", "Tho\xc3\xa1ng vocal 20k", { { "air_band", 3 }, { "air_gain", 3.5f }, { "air_sub", 0.0f } } },
+        { "air", "S\xc3\xa1ng m\xe1\xbb\x8bn 40k", { { "air_band", 4 }, { "air_gain", 5.0f }, { "air_sub", 1.0f } } },
+        { "air", "R\xc3\xb5 l\xe1\xbb\x9di 10k", { { "air_band", 2 }, { "air_gain", 2.5f }, { "air_sub", 0.5f } } },
+
+        // ---- Clipper ----
+        { "clipper", "Master s\xe1\xba\xa1" "ch", { { "clip_drive", 2.5f }, { "clip_ceiling", -0.5f }, { "clip_soft", 40 } } },
+        { "clipper", "Trap to", { { "clip_drive", 6.0f }, { "clip_ceiling", -0.3f }, { "clip_soft", 20 } } },
+        { "clipper", "Tr\xe1\xbb\x91ng \xc4\x91\xe1\xba\xadp", { { "clip_drive", 4.5f }, { "clip_ceiling", -1.0f }, { "clip_soft", 55 } } },
     };
     return list;
 }

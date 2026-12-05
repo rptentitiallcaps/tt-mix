@@ -63,7 +63,7 @@ public:
     int getLatencySamples() const noexcept override { return lim.getLatencySamples(); }
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
-        lim.setParams ({ true, v[0], v[1], v[2] });
+        lim.setParams ({ true, v[0], v[1], v[2], isOn (v[3]) });
         lim.process (ch, std::min (nch, 2), n);
         pushMeterMax (lim.popGainReductionDb());
     }
@@ -134,6 +134,7 @@ ModuleInfo makeLimiterInfo()
                  P::db ("lim_input", "Limiter Input", "Input", 0.0f, 24.0f, 0.0f),
                  P::db ("lim_ceiling", "Limiter Ceiling", "Ceiling", -12.0f, 0.0f, -1.0f),
                  P::ms ("lim_release", "Limiter Release", "Release", 1.0f, 500.0f, 50.0f, 50.0f),
+                 P::toggle ("lim_auto", "Limiter Auto Release", "Auto Rel", false),
              },
              [] { return std::make_unique<LimAdapter>(); }, MeterKind::GainReduction };
 }

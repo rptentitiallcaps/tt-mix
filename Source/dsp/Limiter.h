@@ -23,6 +23,7 @@ public:
         float inputGainDb = 0.0f;
         float ceilingDb = -1.0f;
         float releaseMs = 50.0f;
+        bool autoRelease = false;
     };
 
     static constexpr double lookaheadMs = 1.5;
@@ -71,7 +72,9 @@ private:
     int boxPos = 0;
 
     double env = 1.0;
+    double slowEnv = 1.0;
     double releaseCoef = 0.0;
+    double autoFastCoef = 0.0, autoSlowCoef = 0.0;
     float inputGain = 1.0f, inputGainTarget = 1.0f;
     float ceiling = 1.0f, ceilingTarget = 1.0f;
     float smoothStep = 0.001f;
