@@ -222,6 +222,8 @@ public:
     void shufflePad (int pad);
     // XAO KIT: the bank becomes a percussion kit (roles, levels, 808 and kick on one note).
     void shuffleKit();
+    // CHIA OUT: routes the bank's 16 pads to Outputs 2..6 by fixed comboLayout() role.
+    void splitOutputsByRole();
     // XAO PHIM: an instrument for the keys, only when the keys are empty.
     void shuffleKeys (bool announce);
     bool keysAreEmpty() const;
@@ -357,7 +359,7 @@ private:
 
     // Pads
     juce::OwnedArray<juce::TextButton> bankButtons;
-    juce::TextButton shuffleKitButton, shuffleKeysButton;
+    juce::TextButton shuffleKitButton, shuffleKeysButton, splitOutButton;
     juce::TextButton keysButton, loopButton, layoutButton;
     juce::ComboBox repeatBox;
     KeysSoundBox keysSound { *this };

@@ -80,12 +80,12 @@ set(TTSAMPLER_DSP_SOURCES
     Source/sampler/dsp/KitCombo.h
     Source/sampler/dsp/KitCombo.cpp)
 
-# Interface font: Be Vietnam Pro (SIL Open Font License, see Resources/Fonts/OFL.txt).
+# Interface font: Inter (SIL Open Font License 1.1, Helvetica-style neo-grotesque with full Vietnamese).
 juce_add_binary_data(TTMixFonts
     NAMESPACE TTMixFonts
     SOURCES
-        Resources/Fonts/BeVietnamPro-Regular.ttf
-        Resources/Fonts/BeVietnamPro-SemiBold.ttf)
+        Resources/Fonts/Inter-Regular.ttf
+        Resources/Fonts/Inter-SemiBold.ttf)
 
 # Shared core of both plug-ins. INTERFACE libraries: each plug-in compiles the sources
 # itself, so both keep their own JUCE build and nothing is linked twice.

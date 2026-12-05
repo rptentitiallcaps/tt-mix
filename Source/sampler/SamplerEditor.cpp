@@ -177,21 +177,28 @@ void PadButton::paint (juce::Graphics& g)
     const bool selected = editor.getSelectedPad() == pad;
     const bool lit = level > 0.01f || held;
 
-    g.setColour (lit ? juce::Colour (0xff163240) : (selected ? juce::Colour (0xff142530) : juce::Colour (0xff10161c)));
-    g.fillRoundedRectangle (r, 6.0f);
+    // Grading Tools CNC backlit mechanical pad.
+    juce::ColourGradient padGrad (lit ? juce::Colour (0xff3a2a14) : (selected ? juce::Colour (0xff2a261f) : juce::Colour (0xff232730)),
+                                  r.getX(), r.getY(),
+                                  lit ? juce::Colour (0xff1f160a) : juce::Colour (0xff15181e),
+                                  r.getX(), r.getBottom(), false);
+    g.setGradientFill (padGrad);
+    g.fillRoundedRectangle (r, 7.0f);
     if (lit)
     {
-        g.setColour (colours::accent.withAlpha (juce::jlimit (0.15f, 0.5f, level)));
-        g.fillRoundedRectangle (r, 6.0f);
+        g.setColour (colours::accent.withAlpha (juce::jlimit (0.18f, 0.55f, level)));
+        g.fillRoundedRectangle (r, 7.0f);
     }
-    g.setColour (hover ? colours::warn : (selected ? colours::accent : juce::Colour (0xff283741)));
-    g.drawRoundedRectangle (r, 6.0f, selected || hover ? 2.0f : 1.0f);
+    g.setColour (hover ? colours::cyan : (selected ? colours::accent : juce::Colours::white.withAlpha (0.12f)));
+    g.drawRoundedRectangle (r, 7.0f, selected || hover ? 1.8f : 1.0f);
 
     const bool hasSample = kit.getPath (pad).isNotEmpty();
-    g.setColour (hasSample ? tagColour (kit.getTag (pad)) : juce::Colour (0xff1e2a33));
-    g.fillRoundedRectangle (r.reduced (8.0f).withHeight (5.0f), 2.0f);
+    const Tag roleTag = comboLayout()[(size_t) (pad % padsPerBank)];
+    const auto barColour = hasSample ? tagColour (kit.getTag (pad)) : tagColour (roleTag).withAlpha (0.45f);
+    g.setColour (barColour);
+    g.fillRoundedRectangle (r.reduced (8.0f).withHeight (4.0f), 2.0f);
 
-    auto text = r.reduced (9.0f).withTrimmedTop (12.0f);
+    auto text = r.reduced (9.0f).withTrimmedTop (11.0f);
     g.setFont (hudFont (11.5f, true));
     if (kit.isMissing (pad))
         g.setColour (colours::hot);
@@ -202,7 +209,14 @@ void PadButton::paint (juce::Graphics& g)
 
     g.setFont (hudFont (10.0f));
     g.setColour (colours::textDim);
-    g.drawText (noteName (defaultNoteForPad (pad)), text.removeFromBottom (14.0f), juce::Justification::bottomLeft);
+    const int outIdx = kit.getPad (pad).output;
+    auto bottom = text.removeFromBottom (14.0f);
+    g.drawText (noteName (defaultNoteForPad (pad)), bottom, juce::Justification::bottomLeft);
+    if (outIdx > 0)
+    {
+        g.setColour (colours::cyan.withAlpha (0.85f));
+        g.drawText ("O" + String (outIdx + 1), bottom, juce::Justification::bottomRight);
+    }
     if (kit.isLoading (pad))
     {
         g.setColour (colours::accent);
@@ -1409,6 +1423,10 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     shuffleKeysButton.onClick = [this] { shuffleKeys (true); };
     shuffleKeysButton.setTooltip (juce::String::fromUTF8 ("Ch\xe1\xbb\x8dn m\xe1\xbb\x99t nh\xe1\xba\xa1" "c c\xe1\xbb\xa5 c\xc3\xb3 n\xe1\xbb\x91t cho PH\xc3\x8dM, ch\xe1\xbb\x89 khi PH\xc3\x8dM tr\xe1\xbb\x91ng"));
     addAndMakeVisible (shuffleKeysButton);
+    splitOutButton.setButtonText ("CHIA OUT");
+    splitOutButton.onClick = [this] { splitOutputsByRole(); };
+    splitOutButton.setTooltip (juce::String::fromUTF8 ("Chia nhanh 16 pad ra Out 2..6 theo vai (Kick/808/Snare/Hat/Perc)"));
+    addAndMakeVisible (splitOutButton);
     for (int i = 0; i < padsPerBank; ++i)
         addAndMakeVisible (pads.add (new PadButton (*this)));
 
@@ -1735,6 +1753,30 @@ void SamplerEditor::shuffleKit()
         shuffleKeys (false);
     selectPad (base);
     showToast (juce::String (juce::String::fromUTF8 ("X\xc3\x81O KIT: ")) + juce::String (filled) + juce::String::fromUTF8 (" pad") + (keysFilled && ! keysAreEmpty() ? juce::String::fromUTF8 (", PH\xc3\x8dM \xc4\x91\xc3\xa3 c\xc3\xb3 nh\xe1\xba\xa1" "c c\xe1\xbb\xa5") : juce::String()));
+    repaint();
+}
+
+void SamplerEditor::splitOutputsByRole()
+{
+    const int base = bank * padsPerBank;
+    const auto& roles = comboLayout();
+    for (int i = 0; i < padsPerBank; ++i)
+    {
+        auto s = proc.kit.getPad (base + i);
+        switch (roles[(size_t) i])
+        {
+            case Tag::Kick: s.output = 1; break;      // Out 2
+            case Tag::Bass808: s.output = 2; break;   // Out 3
+            case Tag::Snare:
+            case Tag::Clap: s.output = 3; break;      // Out 4
+            case Tag::Hat:
+            case Tag::OpenHat: s.output = 4; break;   // Out 5
+            default: s.output = 5; break;             // Out 6 (Perc / Cymbal / Fx)
+        }
+        proc.kit.setPad (base + i, s);
+    }
+    refreshPanel();
+    showToast (juce::String::fromUTF8 ("CHIA OUT THEO VAI: O2 Kick \xc2\xb7 O3 808 \xc2\xb7 O4 Snare \xc2\xb7 O5 Hat \xc2\xb7 O6 Perc"));
     repaint();
 }
 
@@ -2258,28 +2300,31 @@ void SamplerEditor::paint (juce::Graphics& g)
     g.fillAll (colours::background);
     drawHudBackground (g, getLocalBounds().toFloat());
 
-    // Top bar with the logo.
-    g.setColour (juce::Colour (0xff060c12));
-    g.fillRect (0, 0, getWidth(), 56);
-    g.setColour (colours::outline);
-    g.drawHorizontalLine (56, 0.0f, (float) getWidth());
-    g.setColour (colours::accent);
-    g.drawEllipse (17.0f, 15.0f, 26.0f, 26.0f, 2.5f);
-    g.fillEllipse (25.0f, 23.0f, 10.0f, 10.0f);
+    // Grading Tools raised CNC title bar capsule.
+    const auto bar = juce::Rectangle<float> (10.0f, 8.0f, (float) getWidth() - 20.0f, 44.0f);
+    juce::ColourGradient barGrad (juce::Colour (0xff252a33), bar.getX(), bar.getY(),
+                                  juce::Colour (0xff14171d), bar.getX(), bar.getBottom(), false);
+    g.setGradientFill (barGrad);
+    g.fillRoundedRectangle (bar, 9.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.12f));
+    g.drawRoundedRectangle (bar, 9.0f, 1.0f);
+
+    drawJewelLed (g, juce::Rectangle<float> (10.0f, 10.0f).withCentre ({ 28.0f, bar.getCentreY() }), colours::good);
     g.setColour (colours::text);
-    g.setFont (hudFont (16.0f, true));
-    g.drawText (juce::String::fromUTF8 ("B\xe1\xba\xbeP ANH TRUNG 2"), 54, 10, 240, 22, juce::Justification::centredLeft);
-    g.setColour (colours::textDim);
-    g.setFont (hudFont (10.0f));
-    g.drawText ("// SAMPLER CORE 0.2", 54, 31, 240, 14, juce::Justification::centredLeft);
+    g.setFont (hudFont (15.0f, true));
+    g.drawText (juce::String::fromUTF8 ("B\xe1\xba\xbeP ANH TRUNG 2"), 42, 8, 240, 44, juce::Justification::centredLeft);
 
     // Library panel.
     const auto lib = juce::Rectangle<float> (8.0f, 64.0f, 246.0f, (float) getHeight() - 74.0f);
     drawHudPanel (g, lib, false, 8.0f);
-    g.setFont (hudFont (10.5f));
+    g.setFont (hudFont (10.5f, true));
     g.setColour (colours::textDim);
-    g.drawText (juce::String::fromUTF8 ("// TH\xc6\xaf VI\xe1\xbb\x86N"), 20, 72, 200, 16, juce::Justification::centredLeft);
+    g.drawText (juce::String::fromUTF8 ("TH\xc6\xaf VI\xe1\xbb\x86N"), 20, 72, 200, 16, juce::Justification::centredLeft);
     g.drawText ("FOLDER PACK", 20, addFolderButton.getY(), 120, addFolderButton.getHeight(), juce::Justification::centredLeft);
+
+    g.setColour (colours::textDim.withAlpha (0.6f));
+    g.setFont (hudFont (10.0f));
+    g.drawText ("by ENTITI", getWidth() - 90, getHeight() - 18, 76, 14, juce::Justification::centredRight);
 
     // Pad device (tab PAD only).
     const auto panel = panelArea().toFloat();
@@ -2512,8 +2557,9 @@ void SamplerEditor::resized()
         loopButton.setBounds (px + 116, ky, 60, 26);
         layoutButton.setBounds (px + 182, ky, 96, 26);
         repeatBox.setBounds (px + 284, ky, 68, 26);
-        keysSound.setBounds (px + 14, ky + 34, 232, 28);
-        shuffleKeysButton.setBounds (px + 252, ky + 34, 100, 28);
+        keysSound.setBounds (px + 14, ky + 34, 166, 28);
+        shuffleKeysButton.setBounds (px + 186, ky + 34, 82, 28);
+        splitOutButton.setBounds (px + 274, ky + 34, 78, 28);
     }
     outKnobLabel.setBounds (px + 254, below, 70, 18);
     outKnob.setBounds (px + 254, below + 18, 70, knobH);

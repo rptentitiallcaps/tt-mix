@@ -4,26 +4,31 @@
 
 namespace ttmix::ui
 {
-// Holographic HUD palette: thin glowing cyan lines on a near-black blue background.
+// Grading Tools CNC Monolith + Steampunk palette: machined gunmetal chassis, obsidian glass, Nixie amber.
 namespace colours
 {
-    inline const juce::Colour background { 0xff04070c };
-    inline const juce::Colour panel { 0xff08111a };
-    inline const juce::Colour panelLight { 0xff0d1c28 };
-    inline const juce::Colour outline { 0xff1b4152 };
-    inline const juce::Colour grid { 0xff0e2430 };
-    inline const juce::Colour accent { 0xff3ce4ff };
-    inline const juce::Colour accentDim { 0xff1a6478 };
-    inline const juce::Colour text { 0xffd4f6ff };
-    inline const juce::Colour textDim { 0xff5d8c9c };
-    inline const juce::Colour good { 0xff3ce4ff };
-    inline const juce::Colour warn { 0xffffb347 };
-    inline const juce::Colour hot { 0xffff4d5e };
+    inline const juce::Colour background { 0xff0e1014 };
+    inline const juce::Colour panel { 0xff15181e };
+    inline const juce::Colour panelLight { 0xff1f242d };
+    inline const juce::Colour outline { 0xff2e3440 };
+    inline const juce::Colour grid { 0xff1c212b };
+    inline const juce::Colour accent { 0xfff59e28 };
+    inline const juce::Colour accentDim { 0xff8c5812 };
+    inline const juce::Colour text { 0xffedf2f7 };
+    inline const juce::Colour textDim { 0xff8b94a3 };
+    inline const juce::Colour good { 0xff4ade80 };
+    inline const juce::Colour warn { 0xfff59e0b };
+    inline const juce::Colour hot { 0xffef4444 };
+    inline const juce::Colour cyan { 0xff38bdf8 };
+    inline const juce::Colour brass { 0xffb5893e };
 }
 
-// Interface font (Be Vietnam Pro, embedded). bold = the SemiBold weight, for emphasis.
+// Interface font (Inter, SIL OFL 1.1 Helvetica-style neo-grotesque, embedded). bold = SemiBold.
 juce::Typeface::Ptr interfaceTypeface (bool semiBold);
 juce::Font hudFont (float height, bool bold = false);
+
+// Draw a 3D domed jewel LED lamp (used on title bar and Grading Tools action slabs).
+void drawJewelLed (juce::Graphics&, juce::Rectangle<float> bounds, juce::Colour baseColour);
 
 // Stroke a path with a soft glow around it.
 void strokeGlow (juce::Graphics&, const juce::Path&, juce::Colour, float thickness, float glowAlpha = 0.25f);

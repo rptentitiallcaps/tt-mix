@@ -102,8 +102,40 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
     addAndMakeVisible (frequencyButton);
 
     loudness.onReset = [this] { processor.getLoudness().requestReset(); };
-    for (auto* c : std::initializer_list<juce::Component*> { &inMeter, &outMeter, &loudness, &inGain, &outGain, &phase, &mono,
-                                                              &inputLight, &levelMatch })
+    gainLink.setClickingTogglesState (true);
+    gainLink.setTooltip (utf8 ("Kh\xc3\xb3" "a ng\xc6\xb0\xe1\xbb\xa3" "c Input v\xc3\xa0 Output \xc4\x91\xe1\xbb\x83 \xc4\x91\xe1\xba\xa9y b\xc3\xa3o ho\xc3\xa0 kh\xc3\xb4ng l\xc3\xa0m to ti\xe1\xba\xbfng"));
+    lastInGain = inGain.getSlider().getValue();
+    lastOutGain = outGain.getSlider().getValue();
+    inGain.getSlider().onValueChange = [this]
+    {
+        const double v = inGain.getSlider().getValue();
+        const double delta = v - lastInGain;
+        lastInGain = v;
+        if (gainLink.getToggleState() && ! linkingGain && std::abs (delta) > 1e-6)
+        {
+            linkingGain = true;
+            auto& out = outGain.getSlider();
+            out.setValue (juce::jlimit (out.getMinimum(), out.getMaximum(), out.getValue() - delta), juce::sendNotificationSync);
+            lastOutGain = out.getValue();
+            linkingGain = false;
+        }
+    };
+    outGain.getSlider().onValueChange = [this]
+    {
+        const double v = outGain.getSlider().getValue();
+        const double delta = v - lastOutGain;
+        lastOutGain = v;
+        if (gainLink.getToggleState() && ! linkingGain && std::abs (delta) > 1e-6)
+        {
+            linkingGain = true;
+            auto& in = inGain.getSlider();
+            in.setValue (juce::jlimit (in.getMinimum(), in.getMaximum(), in.getValue() - delta), juce::sendNotificationSync);
+            lastInGain = in.getValue();
+            linkingGain = false;
+        }
+    };
+    for (auto* c : std::initializer_list<juce::Component*> { &inMeter, &outMeter, &loudness, &inGain, &outGain, &gainLink,
+                                                              &phase, &mono, &inputLight, &levelMatch })
         addAndMakeVisible (c);
 
     // Developer aid (Standalone only): TTMIX_DEV_CHAIN="eq,harmony" opens with that chain,
@@ -419,37 +451,34 @@ void TTMixEditor::paint (juce::Graphics& g)
     drawHudBackground (g, getLocalBounds().toFloat());
 
     auto area = getLocalBounds();
-    auto header = area.removeFromTop (headerHeight);
+    auto header = area.removeFromTop (headerHeight).reduced (10, 6).toFloat();
 
-    // Header bar with a glowing baseline.
-    g.setColour (colours::panel.withAlpha (0.9f));
-    g.fillRect (header);
-    juce::Path base;
-    base.startNewSubPath (0.0f, (float) header.getBottom() - 1.0f);
-    base.lineTo ((float) getWidth(), (float) header.getBottom() - 1.0f);
-    strokeGlow (g, base, colours::accentDim, 1.0f, 0.2f);
+    // Grading Tools raised CNC title bar capsule.
+    juce::ColourGradient barGrad (juce::Colour (0xff252a33), header.getX(), header.getY(),
+                                  juce::Colour (0xff14171d), header.getX(), header.getBottom(), false);
+    g.setGradientFill (barGrad);
+    g.fillRoundedRectangle (header, 9.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.12f));
+    g.drawRoundedRectangle (header, 9.0f, 1.0f);
 
-    // Logo: ring mark + wordmark.
+    // Glowing emerald jewel LED + SemiBold wordmark.
     const auto logo = title.getBounds().toFloat();
-    const auto ringC = juce::Point<float> (logo.getX() + 16.0f, logo.getCentreY());
-    juce::Path ring;
-    ring.addCentredArc (ringC.x, ringC.y, 11.0f, 11.0f, 0.0f, 0.4f, juce::MathConstants<float>::twoPi - 0.4f, true);
-    strokeGlow (g, ring, colours::accent, 1.6f, 0.35f);
-    g.setColour (colours::accent);
-    g.fillEllipse (juce::Rectangle<float> (6.0f, 6.0f).withCentre (ringC));
+    drawJewelLed (g, juce::Rectangle<float> (10.0f, 10.0f).withCentre ({ logo.getX() + 14.0f, logo.getCentreY() }), colours::good);
 
     g.setColour (colours::text);
     g.setFont (hudFont (14.0f, true));
-    g.drawText (utf8 ("B\xe1\xba\xbeP ANH TRUNG"), logo.withTrimmedLeft (34.0f).withTrimmedBottom (12.0f), juce::Justification::bottomLeft);
-    g.setColour (colours::textDim);
-    g.setFont (hudFont (9.5f));
-    g.drawText ("// MIX CORE 0.2", logo.withTrimmedLeft (35.0f).withTrimmedTop (21.0f), juce::Justification::topLeft);
+    g.drawText (utf8 ("B\xe1\xba\xbeP ANH TRUNG"), logo.withTrimmedLeft (28.0f), juce::Justification::centredLeft);
 
     auto side = area.removeFromRight (sidebarWidth);
-    drawHudPanel (g, side.reduced (6, 8).toFloat(), false, 12.0f);
+    drawHudPanel (g, side.reduced (6, 8).toFloat(), false, 10.0f);
 
     area.removeFromTop (stripHeight);
-    drawHudPanel (g, area.reduced (10).toFloat(), false, 14.0f);
+    drawHudPanel (g, area.reduced (10).toFloat(), false, 10.0f);
+
+    // Subtle Grading Tools signature.
+    g.setColour (colours::textDim.withAlpha (0.6f));
+    g.setFont (hudFont (10.0f));
+    g.drawText ("by ENTITI", getWidth() - 90, getHeight() - 18, 76, 14, juce::Justification::centredRight);
 }
 
 void TTMixEditor::resized()
@@ -490,6 +519,7 @@ void TTMixEditor::resized()
     auto knobs = side.removeFromTop (92);
     inGain.setBounds (knobs.removeFromLeft (knobs.getWidth() / 2));
     outGain.setBounds (knobs);
+    gainLink.setBounds (inGain.getRight() - 22, inGain.getY() + 2, 44, 18);
     side.removeFromTop (4);
     inputLight.setBounds (side.removeFromTop (22));
     side.removeFromTop (4);
