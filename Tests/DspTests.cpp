@@ -3219,6 +3219,16 @@ int main (int argc, char** argv)
         check (snap.valid && snap.keyTonic == 2 && snap.isMinor && std::abs (snap.bpm - 128.0) < 0.1,
                "SharedSync cross-plugin song key/BPM round-trip", snap.bpm);
     }
+    {
+        // Vietnamese Pentatonic Scales (Nam / Ai & Oan)
+        using ttmix::sampler::Scale;
+        check (ttmix::sampler::inScale (60 + 10, (int) Scale::PentaSouth, 0)
+               && ! ttmix::sampler::inScale (60 + 4, (int) Scale::PentaSouth, 0),
+               "Scales: Ngu cung Nam includes Bb and excludes E", 1.0);
+        check (ttmix::sampler::inScale (60 + 3, (int) Scale::PentaOan, 0)
+               && ! ttmix::sampler::inScale (60 + 2, (int) Scale::PentaOan, 0),
+               "Scales: Ngu cung Oan includes Eb and excludes D", 1.0);
+    }
 
     std::printf (failures == 0 ? "All DSP tests passed\n" : "%d DSP test(s) failed\n", failures);
     return failures == 0 ? 0 : 1;

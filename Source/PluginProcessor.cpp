@@ -1299,6 +1299,8 @@ void TTMixProcessor::autoTuneModule (int moduleIndex)
     const bool isBalladOrAcoustic = (genre == (int) dsp::rules::Ballad || genre == (int) dsp::rules::Cinematic);
     const bool isVocal = (role == (int) Role::Vocal);
     const bool isMaster = (role == (int) Role::Master);
+    const bool isFolkOrWind = (role == (int) Role::Instrument
+                               && (inst == (int) dsp::rules::Folk || inst == (int) dsp::rules::Woodwind));
 
     undoManager.beginNewTransaction();
 
@@ -1317,21 +1319,23 @@ void TTMixProcessor::autoTuneModule (int moduleIndex)
                                                                              || inst == (int) dsp::rules::Instrument::Bass808
                                                                              || inst == (int) dsp::rules::Instrument::Bass));
         setP (ids::eqBand (0, "on").toRawUTF8(), 1.0f);
-        setP (ids::eqBand (0, "freq").toRawUTF8(), keepSub ? 28.0f : (isVocal ? (isTrapOrRap ? 95.0f : 82.0f) : 110.0f));
+        setP (ids::eqBand (0, "freq").toRawUTF8(), keepSub ? 28.0f : (isFolkOrWind ? 130.0f : (isVocal ? (isTrapOrRap ? 95.0f : 82.0f) : 110.0f)));
         setP ("eq_hpf_slope", 1.0f);
 
         const float mudCut = std::clamp (-(1.2f + std::max (0.0f, mudExcess) * 0.45f), -4.5f, -1.0f);
         setP (ids::eqBand (2, "on").toRawUTF8(), 1.0f);
-        setP (ids::eqBand (2, "freq").toRawUTF8(), isVocal ? 280.0f : 240.0f);
+        setP (ids::eqBand (2, "freq").toRawUTF8(), isVocal ? 280.0f : (isFolkOrWind ? 320.0f : 240.0f));
         setP (ids::eqBand (2, "gain").toRawUTF8(), isMaster ? mudCut * 0.4f : mudCut);
         setP ("eq_dyn1", isVocal ? -1.8f : -1.0f);
 
-        const float presGain = harshExcess > 2.5f ? std::clamp (-harshExcess * 0.4f, -3.0f, -0.8f)
-                                                  : (isVocal ? (isTrapOrRap ? 2.0f : 1.2f) : 0.5f);
+        const float presGain = (isFolkOrWind && harshExcess > 1.2f)
+                                   ? std::clamp (-harshExcess * 0.55f, -3.5f, -1.2f)
+                                   : (harshExcess > 2.5f ? std::clamp (-harshExcess * 0.4f, -3.0f, -0.8f)
+                                                         : (isVocal ? (isTrapOrRap ? 2.0f : 1.2f) : (isFolkOrWind ? -0.8f : 0.5f)));
         setP (ids::eqBand (4, "on").toRawUTF8(), 1.0f);
-        setP (ids::eqBand (4, "freq").toRawUTF8(), 3200.0f);
+        setP (ids::eqBand (4, "freq").toRawUTF8(), isFolkOrWind ? 2600.0f : 3200.0f);
         setP (ids::eqBand (4, "gain").toRawUTF8(), isMaster ? presGain * 0.4f : presGain);
-        setP ("eq_dyn2", harshExcess > 1.5f ? -2.0f : -1.0f);
+        setP ("eq_dyn2", (isFolkOrWind || harshExcess > 1.5f) ? -2.2f : -1.0f);
 
         const float airBoost = std::clamp (airDeficit * 0.35f, 0.5f, isMaster ? 1.8f : 3.2f);
         setP (ids::eqBand (6, "on").toRawUTF8(), 1.0f);
@@ -1345,12 +1349,12 @@ void TTMixProcessor::autoTuneModule (int moduleIndex)
     }
     else if (key == "comp")
     {
-        const float thr = std::clamp (lufs - (isTrapOrRap ? 4.0f : 2.5f), -32.0f, -8.0f);
+        const float thr = std::clamp (lufs - (isTrapOrRap ? 4.0f : (isFolkOrWind ? 1.5f : 2.5f)), -32.0f, -8.0f);
         setP ("comp_threshold", thr);
-        setP ("comp_ratio", isTrapOrRap ? 4.0f : (isBalladOrAcoustic ? 2.8f : 3.5f));
-        setP ("comp_attack", isVocal ? 10.0f : 22.0f);
-        setP ("comp_release", isTrapOrRap ? 65.0f : 95.0f);
-        setP ("comp_makeup", std::clamp (crestDb * 0.25f, 1.5f, 4.5f));
+        setP ("comp_ratio", isFolkOrWind ? 2.2f : (isTrapOrRap ? 4.0f : (isBalladOrAcoustic ? 2.8f : 3.5f)));
+        setP ("comp_attack", isFolkOrWind ? 25.0f : (isVocal ? 10.0f : 22.0f));
+        setP ("comp_release", isFolkOrWind ? 140.0f : (isTrapOrRap ? 65.0f : 95.0f));
+        setP ("comp_makeup", std::clamp (crestDb * (isFolkOrWind ? 0.16f : 0.25f), 1.0f, 4.5f));
         setP ("comp_mode", isVocal ? 1.0f : 0.0f);
     }
     else if (key == "opto")
@@ -1372,9 +1376,9 @@ void TTMixProcessor::autoTuneModule (int moduleIndex)
     }
     else if (key == "sat")
     {
-        setP ("sat_type", isVocal ? 4.0f : 1.0f);
-        setP ("sat_drive", isTrapOrRap ? 4.5f : (isBalladOrAcoustic ? 2.2f : 3.2f));
-        setP ("sat_mix", isMaster ? 15.0f : (isTrapOrRap ? 28.0f : 20.0f));
+        setP ("sat_type", (isVocal || isFolkOrWind) ? 4.0f : 1.0f);
+        setP ("sat_drive", isFolkOrWind ? 2.0f : (isTrapOrRap ? 4.5f : (isBalladOrAcoustic ? 2.2f : 3.2f)));
+        setP ("sat_mix", isMaster ? 15.0f : (isFolkOrWind ? 16.0f : (isTrapOrRap ? 28.0f : 20.0f)));
     }
     else if (key == "lim")
     {
@@ -1468,8 +1472,8 @@ void TTMixProcessor::autoTuneModule (int moduleIndex)
     }
     else if (key == "reverb")
     {
-        setP ("reverb_wet", isTrapOrRap ? 9.0f : (isBalladOrAcoustic ? 18.0f : 13.0f));
-        setP ("reverb_decay", isTrapOrRap ? 1.0f : (isBalladOrAcoustic ? 1.9f : 1.35f));
+        setP ("reverb_wet", isFolkOrWind ? 20.0f : (isTrapOrRap ? 9.0f : (isBalladOrAcoustic ? 18.0f : 13.0f)));
+        setP ("reverb_decay", isFolkOrWind ? 2.0f : (isTrapOrRap ? 1.0f : (isBalladOrAcoustic ? 1.9f : 1.35f)));
     }
     else if (key == "gate")
     {

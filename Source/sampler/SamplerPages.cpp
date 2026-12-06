@@ -964,9 +964,32 @@ KeysView::KeysView (SamplerEditor& e) : editor (e), keyboard (keyState, e.proc.k
     for (auto* k : { &rootKnob, &glideKnob, &bendKnob })
         addAndMakeVisible (k);
 
-    const String scaleNames[] = { juce::String::fromUTF8 ("T\xe1\xba\xaeT"), juce::String::fromUTF8 ("NG\xc5\xa8 CUNG B\xe1\xba\xae" "C"), juce::String::fromUTF8 ("NG\xc5\xa8 CUNG TR\xc6\xaf\xe1\xbb\x9eNG"), juce::String::fromUTF8 ("NG\xc5\xa8 CUNG TH\xe1\xbb\xa8"), juce::String::fromUTF8 ("TR\xc6\xaf\xe1\xbb\x9eNG"), juce::String::fromUTF8 ("TH\xe1\xbb\xa8") };
+    const String scaleNames[] = {
+        juce::String::fromUTF8 ("T\xe1\xba\xaeT"),
+        juce::String::fromUTF8 ("NG\xc5\xa8 CUNG B\xe1\xba\xae" "C"),
+        juce::String::fromUTF8 ("NG\xc5\xa8 CUNG TR\xc6\xaf\xe1\xbb\x9eNG"),
+        juce::String::fromUTF8 ("NG\xc5\xa8 CUNG TH\xe1\xbb\xa8"),
+        juce::String::fromUTF8 ("TR\xc6\xaf\xe1\xbb\x9eNG"),
+        juce::String::fromUTF8 ("TH\xe1\xbb\xa8"),
+        juce::String::fromUTF8 ("NG\xc5\xa8 CUNG NAM"),
+        juce::String::fromUTF8 ("NG\xc5\xa8 CUNG O\xc3\x81N")
+    };
     for (int i = 0; i < numScales; ++i)
         scaleBox.addItem (scaleNames[i], i + 1);
+
+    folkPresetBtn.setButtonText (juce::String::fromUTF8 ("D\xc3\x82N T\xe1\xbb\x98" "C"));
+    folkPresetBtn.setColour (juce::TextButton::buttonColourId, ui::colours::accent);
+    folkPresetBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff0b0d11));
+    folkPresetBtn.onClick = [this] {
+        edit ([] (KeysSettings& k) {
+            k.mode = 2;          // Slide / Legato (Dan Bau, Dan Nhi, Sao Truc)
+            k.glideMs = 75.0f;
+            k.bendRange = 5;     // ±5 semitones expressive pitch bend
+            if (k.scale == 0)
+                k.scale = (int) Scale::PentaNorth;
+        });
+    };
+    addAndMakeVisible (folkPresetBtn);
     scaleBox.onChange = [this] { edit ([this] (KeysSettings& k) { k.scale = scaleBox.getSelectedId() - 1; }); };
     const char* keyNames[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
     for (int i = 0; i < 12; ++i)
@@ -1222,6 +1245,7 @@ void KeysView::resized()
     playToggle.setBounds (face.getRight() - 150, face.getY(), 150, 28);
     splitToggle.setBounds (playToggle.getX() - 8 - 70, face.getY(), 70, 28);
     multiToggle.setBounds (splitToggle.getX() - 8 - 100, face.getY(), 100, 28);
+    folkPresetBtn.setBounds (multiToggle.getX() - 8 - 76, face.getY(), 76, 28);
     clearSound.setBounds (multiToggle.getX() - 8 - 80, face.getY(), 80, 28);
 
     auto body = face.withTrimmedTop (44);

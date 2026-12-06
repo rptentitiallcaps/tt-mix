@@ -15,6 +15,8 @@ enum class Scale : int
     PentaMinor,    // C Eb F G Bb
     Major,
     Minor,
+    PentaSouth,    // ngu cung Nam / Ai: C D F G Bb
+    PentaOan,      // ngu cung Oan: C Eb F G Bb
     NumScales
 };
 constexpr int numScales = (int) Scale::NumScales;
@@ -29,6 +31,8 @@ inline uint16_t scaleMask (int scale) noexcept
         (1 << 0) | (1 << 3) | (1 << 5) | (1 << 7) | (1 << 10),
         (1 << 0) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 9) | (1 << 11),
         (1 << 0) | (1 << 2) | (1 << 3) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 10),
+        (1 << 0) | (1 << 2) | (1 << 5) | (1 << 7) | (1 << 10),
+        (1 << 0) | (1 << 3) | (1 << 5) | (1 << 7) | (1 << 10),
     };
     return scale >= 0 && scale < numScales ? masks[(size_t) scale] : masks[0];
 }

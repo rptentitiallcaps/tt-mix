@@ -737,16 +737,31 @@ void SamplerEngine::renderChunk (float* const* outs, int numPairs, int numSample
         const double ratio = s->sampleRate / sampleRate * speed;
         const double padSemis = (v.play.baked ? pad.fine * 0.01 : pad.tune + pad.fine * 0.01 + v.play.extraSemis) + modSemis;
         const float bendSemis = v.keyNote >= 0 ? bendSmoothed * (float) snapshot->keys.bendRange : 0.0f;
-        auto pitchInc = [&] { return std::pow (2.0, (padSemis + (v.keyNote >= 0 ? v.semis + bendSemis : 0.0f)) / 12.0) * ratio; };
+        // Kong Audio QIN RV-inspired Folk Expression on Keys: delayed vibrato (blooms after 140 ms)
+        // driven by Mod Wheel / Aftertouch, plus gentle soft-bow attack at very low velocity.
+        float folkVibSemis = 0.0f;
+        float folkExprGain = 1.0f;
+        if (v.keyNote >= 0)
+        {
+            const float expr = std::max (modWheel, aftertouch);
+            if (expr > 0.01f)
+            {
+                const double vibEnv = std::clamp ((v.time - 0.14) / 0.22, 0.0, 1.0);
+                folkVibSemis = (float) (std::sin (6.283185307179586 * 5.2 * v.time) * 0.42 * vibEnv * (double) expr);
+                folkExprGain = 1.0f + 0.16f * expr;
+            }
+        }
+        auto pitchInc = [&] { return std::pow (2.0, (padSemis + (v.keyNote >= 0 ? v.semis + bendSemis + folkVibSemis : 0.0f)) / 12.0) * ratio; };
         v.inc = pitchInc();
 
-        const float attackStep = (float) (1.0 / std::max (1.0, pad.attackMs * 0.001 * sampleRate));
+        const float softVelAttackMs = (v.keyNote >= 0 && v.velocity < 0.35f) ? (0.35f - v.velocity) * 45.0f : 0.0f;
+        const float attackStep = (float) (1.0 / std::max (1.0, (pad.attackMs + softVelAttackMs) * 0.001 * sampleRate));
         const float decayCoef = coefFor (sampleRate, std::max (5.0f, pad.decayMs));
         const float releaseCoef = coefFor (sampleRate, std::max (5.0f, pad.releaseMs));
         const float sustain = clampf (pad.sustain, 0.0f, 1.0f);
 
-        // State-variable low-pass (TPT), smoothed cutoff per block.
-        const float targetCut = clampf (pad.cutoffHz * std::exp2 (mods[(int) ModTarget::Cutoff] * modCutoffRange), 40.0f, 20000.0f);
+        // State-variable low-pass (TPT), smoothed cutoff per block (+ coupled Folk Expression brightness).
+        const float targetCut = clampf (pad.cutoffHz * folkExprGain * std::exp2 (mods[(int) ModTarget::Cutoff] * modCutoffRange), 40.0f, 20000.0f);
         v.cutoff += 0.5f * (targetCut - v.cutoff);
         const bool filterOn = v.cutoff < 19500.0f;
         const float g = (float) std::tan (3.14159265 * std::min ((double) v.cutoff, sampleRate * 0.45) / sampleRate);
