@@ -38,6 +38,7 @@ public:
             for (auto& m : c.subMins)
                 m.assign ((size_t) bins, 1.0e30f);
             c.gain.assign ((size_t) bins, 1.0f);
+            c.prevGamma.assign ((size_t) bins, 1.0f);
         }
         work.assign ((size_t) size * 2, 0.0f);
         rawGain.assign ((size_t) bins, 1.0f);
@@ -57,6 +58,7 @@ public:
             c.subFrame = 0;
             c.subIndex = 0;
             std::fill (c.gain.begin(), c.gain.end(), 1.0f);
+            std::fill (c.prevGamma.begin(), c.prevGamma.end(), 1.0f);
             c.frames = 0;
         }
         pos = 0;
@@ -96,7 +98,7 @@ private:
 
     struct Chan
     {
-        std::vector<float> in, out, floor, gain, smooth, current;
+        std::vector<float> in, out, floor, gain, prevGamma, smooth, current;
         std::array<std::vector<float>, numSub> subMins;
         int frames = 0, subFrame = 0, subIndex = 0;
     };
@@ -130,8 +132,15 @@ private:
             fl *= 4.0f; // the minimum of noisy power sits ~6 dB under its mean
             s.floor[(size_t) k] = fl;
 
-            // Power spectral subtraction, limited to the chosen maximum reduction.
-            rawGain[(size_t) k] = std::max (minGain, std::sqrt (std::max (0.0f, 1.0f - fl * thr / p)));
+            // Ephraim-Malah Decision-Directed Wiener/MMSE gain: dramatically reduces musical noise.
+            const float noiseP = std::max (1.0e-20f, fl * thr);
+            const float gamma = std::min (1.0e4f, p / noiseP);
+            const float prevG = s.gain[(size_t) k];
+            const float xi = std::max (1.0e-4f, 0.85f * prevG * prevG * s.prevGamma[(size_t) k]
+                                                + 0.15f * std::max (0.0f, gamma - 1.0f));
+            s.prevGamma[(size_t) k] = gamma;
+            const float mmseG = xi / (1.0f + xi);
+            rawGain[(size_t) k] = std::max (minGain, clampf (mmseG, 0.0f, 1.0f));
         }
 
         float sumDb = 0.0f;

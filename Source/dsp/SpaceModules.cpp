@@ -363,6 +363,7 @@ public:
         sizeS.snap (-1.0f);
         lastLow = -1.0f;
         lfo = 0.0;
+        duckEnv = 0.0f;
     }
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
@@ -412,16 +413,18 @@ public:
                 x = y;
             }
 
-            // Read every line, damp, apply decay gain.
+            // Valhalla-style quadrature LFO modulation across 4 FDN lines + vocal auto-ducking.
             std::array<float, numLines> out {};
             float sum = 0.0f;
-            lfo += 0.7 / sampleRate;
+            lfo += 0.65 / sampleRate;
             if (lfo >= 1.0)
                 lfo -= 1.0;
-            const float mod = 6.0f * (float) std::sin (kTwoPi * lfo);
+            const float modSin = 7.5f * (float) std::sin (kTwoPi * lfo);
+            const float modCos = 6.5f * (float) std::cos (kTwoPi * lfo);
             for (int k = 0; k < numLines; ++k)
             {
-                const float len = baseMs[k] * sf * msToSamples + (k == 1 ? mod : k == 6 ? -mod : 0.0f);
+                const float mOff = (k == 1) ? modSin : (k == 3) ? modCos : (k == 5) ? -modCos : (k == 6) ? -modSin : 0.0f;
+                const float len = baseMs[k] * sf * msToSamples + mOff;
                 const float g = gains[(size_t) k];
                 float y = lines[(size_t) k].read (len - 1.0f);
                 damp[(size_t) k] += dampCoef * (y - damp[(size_t) k]);
@@ -440,11 +443,20 @@ public:
                 lines[(size_t) k].push (std::abs (vIn) < 1.0e-18f ? 0.0f : vIn);
             }
 
+            // Subtle auto-ducking on reverb tail while dry vocal is active (keeps lyrics clear).
+            const float inAbs = std::max (std::abs (inL), std::abs (inR));
+            const float duckCoef = inAbs > duckEnv ? onePoleCoef (sampleRate, 15.0) : onePoleCoef (sampleRate, 180.0);
+            duckEnv += duckCoef * (inAbs - duckEnv);
+            if (duckEnv < 1.0e-18f)
+                duckEnv = 0.0f;
+            const float duckGain = 1.0f / (1.0f + duckEnv * 1.35f);
+
             const float l = (out[0] - out[2] + out[4] - out[6]) * 0.5f;
             const float r = (out[1] - out[3] + out[5] - out[7]) * 0.5f;
             const float w = widthS.next();
             const float mid = 0.5f * (l + r), side = 0.5f * (l - r) * w;
-            const float wl = (mid + side) * wetS.cur, wr = (mid - side) * wetS.cur;
+            const float effWet = wetS.cur * duckGain;
+            const float wl = (mid + side) * effWet, wr = (mid - side) * effWet;
             wetS.next();
 
             ch[0][i] = inL + wl;
@@ -463,6 +475,7 @@ private:
     Smooth sizeS, preS, wetS, widthS;
     float lastLow = -1.0f;
     double lfo = 0.0;
+    float duckEnv = 0.0f;
 };
 } // namespace
 

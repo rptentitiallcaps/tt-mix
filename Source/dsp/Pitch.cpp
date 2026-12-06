@@ -30,6 +30,9 @@ void PitchDetector::reset() noexcept
     counter = 0;
     decimPhase = false;
     lp1 = lp2 = 0.0f;
+    prevIn = 0.0f;
+    zcrCount = 0;
+    lastGoodTau = 0.0f;
     voiced = false;
     hz = period = confidence = 0.0f;
     medPeriods.fill (0.0f);
@@ -39,6 +42,10 @@ void PitchDetector::reset() noexcept
 
 bool PitchDetector::push (float x) noexcept
 {
+    if ((x >= 0.0f) != (prevIn >= 0.0f))
+        ++zcrCount;
+    prevIn = x;
+
     // Two one-pole low-passes (about 0.2 * sample rate) before keeping every second sample.
     lp1 += 0.55f * (x - lp1);
     lp2 += 0.55f * (lp1 - lp2);
@@ -53,6 +60,7 @@ bool PitchDetector::push (float x) noexcept
     {
         counter = 0;
         analyse();
+        zcrCount = 0;
         return true;
     }
     return false;
@@ -71,7 +79,9 @@ void PitchDetector::analyse() noexcept
     }
 
     const double rms = std::sqrt (energy / window);
-    if (rms < 0.0018) // about -55 dBFS: catch soft/breathy vocals while ignoring silence
+    const float zcrRate = (float) zcrCount / (float) std::max (1, hop);
+    // Reject silence (-55 dBFS) and unvoiced sibilants/fricatives (s, x, t, ch: high ZCR > 0.24).
+    if (rms < 0.0018 || zcrRate > 0.24f)
     {
         medVoiced[(size_t) medPos] = false;
         medPeriods[(size_t) medPos] = 0.0f;
@@ -98,18 +108,34 @@ void PitchDetector::analyse() noexcept
         diff[(size_t) tau] = running > 0.0 ? (float) (d * tau / running) : 1.0f;
     }
 
+    // Neptune/Auto-Tune Continuity Prior: find the first clear YIN dip (fundamental, never sub-octave)
+    // and only prefer a dip continuous with the previous voiced period when its score is comparable.
     const float threshold = voiced ? 0.24f : 0.18f;
-    int best = -1;
+    int firstBest = -1;
+    int contBest = -1;
+    float contBestVal = 1.0e9f;
     for (int tau = tauMin; tau < tauMax; ++tau)
     {
         if (diff[(size_t) tau] < threshold)
         {
             while (tau + 1 < tauMax && diff[(size_t) tau + 1] < diff[(size_t) tau])
                 ++tau;
-            best = tau;
-            break;
+            if (firstBest < 0)
+                firstBest = tau;
+            if (voiced && lastGoodTau > 2.0f && std::abs ((float) tau - lastGoodTau) <= lastGoodTau * 0.15f)
+            {
+                if (diff[(size_t) tau] < contBestVal)
+                {
+                    contBestVal = diff[(size_t) tau];
+                    contBest = tau;
+                }
+            }
         }
     }
+    int best = firstBest;
+    if (contBest >= 0 && firstBest >= 0 && diff[(size_t) firstBest] >= 0.06f
+        && contBestVal <= diff[(size_t) firstBest] + 0.06f)
+        best = contBest;
 
     if (best < 0)
     {
@@ -132,6 +158,7 @@ void PitchDetector::analyse() noexcept
     }
 
     const float rawPeriod = refined * 2.0f;
+    lastGoodTau = refined;
     medVoiced[(size_t) medPos] = true;
     medPeriods[(size_t) medPos] = rawPeriod;
     medPos = (medPos + 1) % 3;
@@ -316,35 +343,46 @@ bool PsolaEngine::push (const float* frame) noexcept
 void PsolaEngine::placeMarks() noexcept
 {
     const int hop = det.getHop();
-    const int centre = hop * 2 + 64;
+    const int centre = det.getAnalysisCentre();
     const float unvoicedPeriod = (float) (sampleRate * 0.004);
 
     for (int guard = 0; guard < 8; ++guard)
     {
-        // Pitch estimate that describes the audio around the pending mark.
-        long long k = (pendingMark + centre) / hop - 1;
+        // Exact hop alignment with YIN analysis window centre.
+        long long k = (pendingMark + centre) / hop;
         k = std::clamp (k, (long long) hopIndex - ratioHistory + 2, (long long) hopIndex);
         const size_t hk = (size_t) (((k % ratioHistory) + ratioHistory) % ratioHistory);
         const bool voiced = voicedHist[hk] && periodHist[hk] > 4.0f;
         const float period = voiced ? periodHist[hk] : unvoicedPeriod;
-        const int search = voiced ? (int) (period * 0.2f) : 0;
+        const int search = voiced ? (int) (period * 0.22f) : 0;
+        const int corrHalf = voiced ? std::max (4, (int) (period * 0.25f)) : 0;
 
-        if (pendingMark + search >= inPos)
+        if (pendingMark + search + corrHalf >= inPos)
             return;
 
         long long pos = pendingMark;
         if (voiced && search > 0)
         {
-            // Align with the strongest positive peak nearby (a glottal pulse).
-            const long long lastPos = markCount > 0 ? marks[(markCount - 1) % marks.size()].pos : -1000000;
-            const long long from = std::max (pendingMark - search, lastPos + (long long) (period * 0.6f));
+            // Phase-Locked Cross-Correlation against previous voiced mark (zero left/right bias).
+            const bool hasPrev = markCount > 0 && marks[(markCount - 1) % marks.size()].voiced;
+            const long long lastPos = hasPrev ? marks[(markCount - 1) % marks.size()].pos : -1000000;
+            const long long from = std::max (pendingMark - search, lastPos + (long long) (period * 0.65f));
+            const int corrStep = std::max (1, corrHalf / 4);
+
             float best = -1.0e9f;
             for (long long p = from; p <= pendingMark + search; ++p)
             {
-                const float s = lpRing[(size_t) (p & mask)];
-                if (s > best)
+                float score = lpRing[(size_t) (p & mask)];
+                if (hasPrev)
                 {
-                    best = s;
+                    float dot = 0.0f;
+                    for (int d = -corrHalf; d <= corrHalf; d += corrStep)
+                        dot += lpRing[(size_t) ((p + d) & mask)] * lpRing[(size_t) ((lastPos + d) & mask)];
+                    score = dot * 4.0f + score * 0.35f;
+                }
+                if (score > best)
+                {
+                    best = score;
                     pos = p;
                 }
             }
@@ -381,7 +419,7 @@ void PsolaEngine::placeGrain (Voice& v) noexcept
     }
 
     const int hop = det.getHop();
-    long long k = (s + hop * 2 + 64) / hop - 1;
+    long long k = (s + det.getAnalysisCentre()) / hop;
     k = std::clamp (k, (long long) hopIndex - ratioHistory + 2, (long long) hopIndex);
     const size_t hk = (size_t) (((k % ratioHistory) + ratioHistory) % ratioHistory);
 
@@ -391,6 +429,7 @@ void PsolaEngine::placeGrain (Voice& v) noexcept
     const float period = m->period;
     const float synthPeriod = period / ratio;
 
+    // Complete Hann overlap for both up- and down-shifts (clamped cleanly to lookBack).
     float half = std::max (period, synthPeriod);
     half = std::min (half, ((float) lookBack - period * 0.5f) / formant - 2.0f);
     half = std::min (half, (float) (latency - lookBack - 2));

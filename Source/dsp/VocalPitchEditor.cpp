@@ -363,12 +363,31 @@ void VocalPitchEditor::render (std::vector<float>& output) const
 
     const int nTotal = (int) source.size();
     const int fadeSamples = std::max (64, (int) std::lround (sr * 0.015)); // 15 ms smooth Hann crossfade
+    const int transSamples = std::max (64, (int) std::lround (sr * 0.022)); // 22 ms Melodyne-style pitch transition
 
-    for (const auto& b : blobs)
+    for (size_t bi = 0; bi < blobs.size(); ++bi)
     {
+        const auto& b = blobs[bi];
         const float shiftSemis = (b.targetMidi - b.medianMidi) * std::clamp (b.pitchCenter, 0.0f, 1.0f);
         const bool needsPitch = std::abs (shiftSemis) > 0.08f || std::abs (b.vibratoScale - 1.0f) > 0.02f || b.pitchDrift > 0.05f;
         const float blobGain = std::pow (10.0f, b.gainDb / 20.0f);
+
+        // Smooth pitch transition targets when adjacent blobs are close (< 60 ms apart).
+        float prevEdgeShift = shiftSemis;
+        float nextEdgeShift = shiftSemis;
+        const int maxGap = (int) std::lround (sr * 0.060);
+        if (bi > 0 && (b.startSample - blobs[bi - 1].endSample) <= maxGap)
+        {
+            const auto& pb = blobs[bi - 1];
+            const float ps = (pb.targetMidi - pb.medianMidi) * std::clamp (pb.pitchCenter, 0.0f, 1.0f);
+            prevEdgeShift = 0.5f * (ps + shiftSemis);
+        }
+        if (bi + 1 < blobs.size() && (blobs[bi + 1].startSample - b.endSample) <= maxGap)
+        {
+            const auto& nb = blobs[bi + 1];
+            const float ns = (nb.targetMidi - nb.medianMidi) * std::clamp (nb.pitchCenter, 0.0f, 1.0f);
+            nextEdgeShift = 0.5f * (ns + shiftSemis);
+        }
 
         if (! needsPitch)
         {
@@ -411,8 +430,21 @@ void VocalPitchEditor::render (std::vector<float>& output) const
             const float origMidi = frames[(size_t) fi].voiced ? frames[(size_t) fi].midiNote : b.medianMidi;
 
             // Separate vibrato/deviation from median and scale it cleanly (preserves Vietnamese luyen lay).
+            float localShift = shiftSemis;
+            const int dStart = curSample - b.startSample;
+            const int dEnd = b.endSample - curSample;
+            if (dStart < transSamples)
+            {
+                const float t = 0.5f * (1.0f - std::cos (kPi * (float) std::max (0, dStart) / (float) transSamples));
+                localShift = prevEdgeShift + (shiftSemis - prevEdgeShift) * t;
+            }
+            else if (dEnd < transSamples)
+            {
+                const float t = 0.5f * (1.0f - std::cos (kPi * (float) std::max (0, dEnd) / (float) transSamples));
+                localShift = nextEdgeShift + (shiftSemis - nextEdgeShift) * t;
+            }
             const float dev = (origMidi - b.medianMidi) * std::clamp (b.vibratoScale, 0.0f, 2.0f) * (1.0f - 0.5f * b.pitchDrift);
-            const float targetMidi = b.medianMidi + shiftSemis + dev;
+            const float targetMidi = b.medianMidi + localShift + dev;
             const float targetF0 = std::clamp (midiToHz (targetMidi), 55.0f, 1200.0f);
             const double targetPeriod = sr / (double) targetF0;
 

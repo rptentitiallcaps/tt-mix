@@ -25,6 +25,7 @@ public:
     float getPeriod() const noexcept { return period; } // in input samples
     float getConfidence() const noexcept { return confidence; }
     int getHop() const noexcept { return hop; }
+    int getAnalysisCentre() const noexcept { return window; } // center of YIN window in input samples
 
 private:
     void analyse() noexcept;
@@ -39,6 +40,9 @@ private:
     float decimAcc = 0.0f;
     bool decimPhase = false;
     float lp1 = 0.0f, lp2 = 0.0f;
+    float prevIn = 0.0f;
+    int zcrCount = 0;
+    float lastGoodTau = 0.0f;
 
     bool voiced = false;
     float hz = 0.0f, period = 0.0f, confidence = 0.0f;

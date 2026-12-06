@@ -85,6 +85,14 @@ public:
         return d <= 0.0 ? 0 : (int) std::min (1.0e9, std::ceil (d - 1.0e-6));
     }
 
+    // MPC-style velocity groove: subtle accent on even grid steps, softer ghost feel on swung off-beats.
+    float velocityScale() const noexcept
+    {
+        if (swing <= 0.01f)
+            return 1.0f;
+        return isOddNext() ? (1.0f - 0.24f * swing) : 1.0f;
+    }
+
     // The repeat due at this point played: schedules the next.
     void fired() noexcept
     {

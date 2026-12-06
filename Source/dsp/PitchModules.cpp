@@ -27,6 +27,7 @@ public:
         engine.reset();
         correction = 0.0f;
         average = -1.0f;
+        notePitch = -1.0f;
         previous = -1.0f;
         lockedTarget = -1;
         mixS.snap (-1.0f);
@@ -68,9 +69,10 @@ private:
         if (! det.isVoiced())
         {
             average = -1.0f;
+            notePitch = -1.0f;
             previous = -1.0f;
             lockedTarget = -1;
-            // Relax correction smoothly toward 0 during unvoiced/silence to prevent pitch pops on next note.
+            // Relax correction smoothly toward 0 during unvoiced/silence to prevent pitch pops.
             correction *= 0.85f;
             if (std::abs (correction) < 0.005f)
                 correction = 0.0f;
@@ -80,16 +82,22 @@ private:
         const float pitch = hzToMidi (det.getHz());
         const int k = choiceIndex (v[key], 12);
         const int maskBits = scaleMask (choiceIndex (v[scale], 7));
-        const int m = choiceIndex (v[mode], 3); // 0 natural, 1 hard, 2 keep ornaments
+        const int m = choiceIndex (v[mode], 3); // 0 natural (Neptune), 1 hard (Auto-Tune), 2 ornament
 
+        // Neptune Pitch-Contour Separation:
+        //   - notePitch: slow note center (~45 ms) that snaps immediately on real note changes (>0.7 st)
+        //   - vibrato: fast pitch expression around notePitch
         if (average < 0.0f)
             average = pitch;
+        if (notePitch < 0.0f || std::abs (pitch - notePitch) > 0.70f)
+            notePitch = pitch;
+        else
+            notePitch += (1.0f - std::exp (-hopSeconds / 0.045f)) * (pitch - notePitch);
+
         const float avgCoef = 1.0f - std::exp (-hopSeconds / (0.12f + v[speed] * 0.001f));
         average += avgCoef * (pitch - average);
 
-        // Pitch the correction is measured from: the note itself, or its slow average so
-        // ornaments, vibrato and slides around the note survive (useful for folk singing).
-        const float reference = m == 2 ? average : pitch;
+        const float reference = (m == 2) ? average : ((m == 0) ? notePitch : pitch);
 
         int target = nearestScaleNote (reference, k, maskBits);
         const bool midiMode = isOn (v[midi]) && ctx.heldNotes != nullptr;
@@ -106,8 +114,8 @@ private:
         }
         else
         {
-            // Antares-style Note Hysteresis: prevent rapid note-boundary flutter/warble.
-            const float hyst = m == 1 ? 0.10f : 0.18f;
+            // Antares/Neptune Note Hysteresis: prevent boundary flutter between adjacent scale notes.
+            const float hyst = m == 1 ? 0.08f : 0.14f;
             if (lockedTarget >= 0 && ((maskBits >> (((lockedTarget - k) % 12 + 12) % 12)) & 1) != 0)
             {
                 const float distLocked = std::abs ((float) lockedTarget - reference);
@@ -120,26 +128,23 @@ private:
 
         float wanted = (float) target - reference;
 
-        // Antares-style Flex-Tune in Natural mode: preserve subtle vibrato within 10 cents.
         if (m == 0 && ! midiMode)
         {
+            // Neptune Natural: 100% lock the note center to target (with 8-cent Flex-Tune),
+            // while Humanize controls how much natural vibrato/expression is preserved.
             const float absW = std::abs (wanted);
-            if (absW < 0.10f)
-                wanted *= (absW / 0.10f) * (absW / 0.10f);
-        }
-
-        // Humanize (Natural / Ornament only; Hard mode locks cleanly without suppression).
-        if (m != 1 && previous >= 0.0f)
-        {
-            const float movement = std::abs (pitch - previous) / hopSeconds; // semitones per second
-            wanted *= 1.0f - clampf (v[humanize] / 100.0f * movement / 90.0f, 0.0f, 0.65f);
+            if (absW < 0.08f)
+                wanted *= (absW / 0.08f) * (absW / 0.08f);
+            const float vibrato = pitch - notePitch;
+            const float keepVib = clampf (v[humanize] / 100.0f, 0.0f, 0.85f);
+            wanted -= vibrato * (1.0f - keepVib);
         }
         previous = pitch;
 
         const float ms = m == 1 ? 0.0f : v[speed];
         const float coef = ms <= 0.5f ? 1.0f : 1.0f - std::exp (-hopSeconds * 1000.0f / ms);
         correction += coef * (wanted - correction);
-        const float maxCorr = (m == 0 && ! midiMode) ? 2.0f : 6.0f;
+        const float maxCorr = (m == 0 && ! midiMode) ? 3.5f : 6.0f;
         correction = clampf (correction, -maxCorr, maxCorr);
     }
 
@@ -147,7 +152,7 @@ private:
     int channels = 2;
     PsolaEngine engine;
     Smooth mixS;
-    float correction = 0.0f, average = -1.0f, previous = -1.0f;
+    float correction = 0.0f, average = -1.0f, notePitch = -1.0f, previous = -1.0f;
     int lockedTarget = -1;
 };
 

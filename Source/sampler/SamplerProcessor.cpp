@@ -442,11 +442,12 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             num -= n;
             if (num == 0)
                 return; // a repeat due exactly here waits for this point's events (a note-off wins)
+            const float grooveScale = repeater.velocityScale();
             repeater.fired();
             const double t = (double) (samplesPlayed + start) / currentRate;
             for (int p = 0; p < numPads; ++p)
             {
-                const float vel = juce::jmax (uiHeld[(size_t) p], midiHeld[(size_t) p]);
+                const float vel = juce::jmax (uiHeld[(size_t) p], midiHeld[(size_t) p]) * grooveScale;
                 if (vel > 0.0f)
                 {
                     engine.noteOn (p, vel);

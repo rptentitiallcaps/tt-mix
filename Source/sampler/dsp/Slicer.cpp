@@ -79,11 +79,16 @@ std::vector<float> spectralFlux (const float* x, int64_t length)
             buf[(size_t) i] = src[i] * window[(size_t) i];
         fft.performFrequencyOnlyForwardTransform (buf.data(), true);
         float sum = 0.0f;
+        const float invHalf = 1.0f / (float) (fftSize / 2);
         for (int k = 1; k <= fftSize / 2; ++k)
         {
             const float m = std::log1p (100.0f * buf[(size_t) k]);
             if (f > 0)
-                sum += std::max (0.0f, m - prev[(size_t) k]);
+            {
+                // High-Frequency Content (HFC) weighting sharpens drum/pluck attacks over sub-bass.
+                const float hfcW = 1.0f + 0.5f * ((float) k * invHalf);
+                sum += std::max (0.0f, m - prev[(size_t) k]) * hfcW;
+            }
             prev[(size_t) k] = m;
         }
         flux[(size_t) f] = sum;
