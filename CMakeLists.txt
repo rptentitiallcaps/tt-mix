@@ -52,7 +52,9 @@ set(TTMIX_DSP_SOURCES
     Source/dsp/ModulePresets.h
     Source/dsp/ModulePresets.cpp
     Source/dsp/VocalPitchEditor.h
-    Source/dsp/VocalPitchEditor.cpp)
+    Source/dsp/VocalPitchEditor.cpp
+    Source/dsp/SpatialStage.h
+    Source/dsp/SpatialStage.cpp)
 
 # Sampler DSP (Bep Anh Trung 2): real-time code, no UI headers, tested in TTMixTests.
 set(TTSAMPLER_DSP_SOURCES
@@ -147,7 +149,9 @@ target_sources(TTMix PRIVATE
     Source/ui/Device.cpp
     Source/ui/GuidePanels.h
     Source/ui/ZaiDieuPanel.h
-    Source/ui/ZaiDieuPanel.cpp)
+    Source/ui/ZaiDieuPanel.cpp
+    Source/ui/SpaceStagePanel.h
+    Source/ui/SpaceStagePanel.cpp)
 
 target_include_directories(TTMix PRIVATE Source)
 

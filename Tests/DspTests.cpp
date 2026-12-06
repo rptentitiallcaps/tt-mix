@@ -11,6 +11,7 @@
 #include "dsp/Modules.h"
 #include "dsp/ModulePresets.h"
 #include "dsp/VocalPitchEditor.h"
+#include "dsp/SpatialStage.h"
 #include "SharedSync.h"
 #include "sampler/dsp/NoteRepeat.h"
 #include "sampler/dsp/SamplerEngine.h"
@@ -3228,6 +3229,74 @@ int main (int argc, char** argv)
         check (ttmix::sampler::inScale (60 + 3, (int) Scale::PentaOan, 0)
                && ! ttmix::sampler::inScale (60 + 2, (int) Scale::PentaOan, 0),
                "Scales: Ngu cung Oan includes Eb and excludes D", 1.0);
+    }
+    {
+        // SpatialStage 3D tests: bit-exact bypass, hard-right Binaural ILD/ITD, symmetric Speaker mode
+        ttmix::dsp::SpatialStage stage;
+        stage.prepare (48000.0);
+        std::vector<float> l (4096, 0.0f), r (4096, 0.0f);
+        for (size_t i = 0; i < l.size(); ++i)
+            l[i] = r[i] = 0.4f * std::sin (2.0f * 3.14159265f * 1000.0f * (float) i / 48000.0f);
+
+        // 1. Off = bit-exact identity
+        auto l0 = l, r0 = r;
+        float* ch0[2] = { l0.data(), r0.data() };
+        ttmix::dsp::SpatialStage::Settings pOff;
+        pOff.on = false;
+        stage.process (pOff, ch0, 2, (int) l0.size());
+        float maxDiff = 0.0f;
+        for (size_t i = 0; i < l.size(); ++i)
+            maxDiff = std::max (maxDiff, std::max (std::abs (l0[i] - l[i]), std::abs (r0[i] - r[i])));
+        check (maxDiff == 0.0f, "SpatialStage: off is bit-exact identity", maxDiff);
+
+        // 2. Hard right (x = +1.0, Binaural) makes Right louder than Left and stays finite
+        stage.reset();
+        auto l1 = l, r1 = r;
+        float* ch1[2] = { l1.data(), r1.data() };
+        ttmix::dsp::SpatialStage::Settings pRight;
+        pRight.on = true;
+        pRight.x = 1.0f;
+        pRight.y = 0.22f;
+        pRight.z = 0.0f;
+        pRight.room = 1;
+        pRight.roomAmt = 25.0f;
+        pRight.mode = 0; // Binaural
+        pRight.mix = 100.0f;
+        stage.process (pRight, ch1, 2, (int) l1.size());
+        double eL = 0.0, eR = 0.0;
+        bool finite1 = true;
+        for (size_t i = 1024; i < l1.size(); ++i)
+        {
+            if (! std::isfinite (l1[i]) || ! std::isfinite (r1[i])) finite1 = false;
+            eL += (double) l1[i] * l1[i];
+            eR += (double) r1[i] * r1[i];
+        }
+        check (finite1 && eR > eL * 1.5, "SpatialStage: hard-right Binaural makes R louder than L", eR / std::max (eL, 1e-12));
+
+        // 3. Speaker mode centered (mode = 1, x = 0) produces symmetric finite output
+        stage.reset();
+        auto l2 = l, r2 = r;
+        float* ch2[2] = { l2.data(), r2.data() };
+        ttmix::dsp::SpatialStage::Settings pSpk;
+        pSpk.on = true;
+        pSpk.x = 0.0f;
+        pSpk.y = 0.22f;
+        pSpk.z = 0.0f;
+        pSpk.room = 0; // Dry
+        pSpk.roomAmt = 0.0f;
+        pSpk.mode = 1; // Speaker stereo
+        pSpk.mix = 100.0f;
+        stage.process (pSpk, ch2, 2, (int) l2.size());
+        double eL2 = 0.0, eR2 = 0.0;
+        bool finite2 = true;
+        for (size_t i = 1024; i < l2.size(); ++i)
+        {
+            if (! std::isfinite (l2[i]) || ! std::isfinite (r2[i])) finite2 = false;
+            eL2 += (double) l2[i] * l2[i];
+            eR2 += (double) r2[i] * r2[i];
+        }
+        const double ratio = eL2 / std::max (eR2, 1e-12);
+        check (finite2 && std::abs (ratio - 1.0) < 0.02, "SpatialStage: Speaker centered is symmetric", ratio);
     }
 
     std::printf (failures == 0 ? "All DSP tests passed\n" : "%d DSP test(s) failed\n", failures);

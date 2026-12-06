@@ -6,6 +6,7 @@
 #include "ui/ExtraPanels.h"
 #include "ui/GuidePanels.h"
 #include "ui/ZaiDieuPanel.h"
+#include "ui/SpaceStagePanel.h"
 #include "ui/Widgets.h"
 
 namespace ttmix
@@ -39,6 +40,7 @@ private:
     void showOverview (bool show);
     void showFrequencyMap (bool show);
     void showPitchView (bool show);
+    void showSpaceView (bool show);
     void toggleAutoUnmask();
     void applyMasterTarget (int targetIdx);
     void showProfileMenu();
@@ -80,9 +82,12 @@ private:
     juce::TextButton overviewButton { "OVERVIEW" };
     ui::FrequencyMap frequencyMap;
     ui::ZaiDieuPanel zaiDieuPanel;
+    ui::SpaceStagePanel spaceStagePanel;
     juce::TextButton frequencyButton;
     juce::TextButton pitchButton;
+    juce::TextButton spaceButton { "3D" };
     bool pitchViewOpen = false;
+    bool spaceViewOpen = false;
     int selectedModule = -1;
     int shownChainVersion = -1;
 

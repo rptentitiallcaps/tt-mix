@@ -21,6 +21,7 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
       overview (p),
       frequencyMap (p),
       zaiDieuPanel (p),
+      spaceStagePanel (p),
       tubeDrive (p.getApvts(), "sat_drive", "DRIVE"),
       tubeAir (p.getApvts(), "air_gain", "AIR"),
       tubeDeess (p.getApvts(), "deess_threshold", "DE-ESS"),
@@ -190,12 +191,23 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
 
     pitchButton.setButtonText (utf8 ("ZAI \xc4\x90I\xe1\xbb\x86U"));
     pitchButton.setClickingTogglesState (true);
+    pitchButton.setWantsKeyboardFocus (false);
     pitchButton.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff38bdf8));
     pitchButton.setColour (juce::TextButton::textColourOnId, juce::Colour (0xfffde68a));
     pitchButton.setTooltip (utf8 ("ZAI \xc4\x90I\xe1\xbb\x86U"));
     pitchButton.onClick = [this] { showPitchView (pitchButton.getToggleState()); };
     addAndMakeVisible (pitchButton);
     addChildComponent (zaiDieuPanel);
+
+    spaceButton.setClickingTogglesState (true);
+    spaceButton.setWantsKeyboardFocus (false);
+    spaceButton.setColour (juce::TextButton::textColourOffId, ui::colours::accent);
+    spaceButton.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff0b0d11));
+    spaceButton.setColour (juce::TextButton::buttonOnColourId, ui::colours::accent);
+    spaceButton.setTooltip (utf8 ("Kh\xc3\xb4ng gian 3D: \xc4\x91\xe1\xba\xb7t v\xe1\xbb\x8b tr\xc3\xad X/Y/Z v\xc3\xa0 ph\xc3\xb2ng \xc3\xa2m thanh v\xc3\xb2m"));
+    spaceButton.onClick = [this] { showSpaceView (spaceButton.getToggleState()); };
+    addAndMakeVisible (spaceButton);
+    addChildComponent (spaceStagePanel);
 
     for (auto* c : std::initializer_list<juce::Component*> { &tubeDrive, &tubeAir, &tubeDeess })
         addAndMakeVisible (c);
@@ -352,7 +364,7 @@ void TTMixEditor::selectModule (int moduleIndex)
     if (panel != nullptr)
     {
         addChildComponent (*panel);
-        panel->setVisible (! overview.isVisible() && ! frequencyMap.isVisible() && ! pitchViewOpen);
+        panel->setVisible (! overview.isVisible() && ! frequencyMap.isVisible() && ! pitchViewOpen && ! spaceViewOpen);
         panel->setBounds (panelBounds());
     }
 }
@@ -523,9 +535,15 @@ void TTMixEditor::showOverview (bool show)
         pitchViewOpen = false;
         zaiDieuPanel.setVisible (false);
     }
+    if (show && spaceViewOpen)
+    {
+        spaceButton.setToggleState (false, juce::dontSendNotification);
+        spaceViewOpen = false;
+        spaceStagePanel.setVisible (false);
+    }
     overview.setVisible (show);
     strip.setVisible (! show);
-    const bool deviceVis = ! show && ! frequencyMap.isVisible() && ! pitchViewOpen;
+    const bool deviceVis = ! show && ! frequencyMap.isVisible() && ! pitchViewOpen && ! spaceViewOpen;
     if (panel != nullptr)
         panel->setVisible (deviceVis);
     for (auto* k : std::initializer_list<juce::Component*> { &tubeDrive, &tubeAir, &tubeDeess })
@@ -549,10 +567,16 @@ void TTMixEditor::showFrequencyMap (bool show)
         pitchViewOpen = false;
         zaiDieuPanel.setVisible (false);
     }
+    if (show && spaceViewOpen)
+    {
+        spaceButton.setToggleState (false, juce::dontSendNotification);
+        spaceViewOpen = false;
+        spaceStagePanel.setVisible (false);
+    }
     frequencyMap.setVisible (show);
     frequencyMap.setActive (show);
     strip.setVisible (true);
-    const bool deviceVis = ! show && ! overview.isVisible() && ! pitchViewOpen;
+    const bool deviceVis = ! show && ! overview.isVisible() && ! pitchViewOpen && ! spaceViewOpen;
     if (panel != nullptr)
         panel->setVisible (deviceVis);
     for (auto* k : std::initializer_list<juce::Component*> { &tubeDrive, &tubeAir, &tubeDeess })
@@ -574,10 +598,47 @@ void TTMixEditor::showPitchView (bool show)
         frequencyMap.setVisible (false);
         frequencyMap.setActive (false);
     }
+    if (show && spaceViewOpen)
+    {
+        spaceButton.setToggleState (false, juce::dontSendNotification);
+        spaceViewOpen = false;
+        spaceStagePanel.setVisible (false);
+    }
     pitchViewOpen = show;
     zaiDieuPanel.setVisible (show);
     strip.setVisible (true);
-    const bool deviceVis = ! show && ! overview.isVisible() && ! frequencyMap.isVisible();
+    const bool deviceVis = ! show && ! overview.isVisible() && ! frequencyMap.isVisible() && ! spaceViewOpen;
+    if (panel != nullptr)
+        panel->setVisible (deviceVis);
+    for (auto* k : std::initializer_list<juce::Component*> { &tubeDrive, &tubeAir, &tubeDeess })
+        k->setVisible (deviceVis);
+    emptyHint.setVisible (deviceVis && processor.getChain().empty());
+    repaint();
+}
+
+void TTMixEditor::showSpaceView (bool show)
+{
+    if (show && overview.isVisible())
+    {
+        overviewButton.setToggleState (false, juce::dontSendNotification);
+        overview.setVisible (false);
+    }
+    if (show && frequencyMap.isVisible())
+    {
+        frequencyButton.setToggleState (false, juce::dontSendNotification);
+        frequencyMap.setVisible (false);
+        frequencyMap.setActive (false);
+    }
+    if (show && pitchViewOpen)
+    {
+        pitchButton.setToggleState (false, juce::dontSendNotification);
+        pitchViewOpen = false;
+        zaiDieuPanel.setVisible (false);
+    }
+    spaceViewOpen = show;
+    spaceStagePanel.setVisible (show);
+    strip.setVisible (true);
+    const bool deviceVis = ! show && ! overview.isVisible() && ! frequencyMap.isVisible() && ! pitchViewOpen;
     if (panel != nullptr)
         panel->setVisible (deviceVis);
     for (auto* k : std::initializer_list<juce::Component*> { &tubeDrive, &tubeAir, &tubeDeess })
@@ -664,7 +725,7 @@ void TTMixEditor::timerCallback()
     inMeter.setLevel (inPk);
     outMeter.setLevel (outPk);
     lastOutPeakVis = 0.78f * lastOutPeakVis + 0.22f * outPk;
-    if (! overview.isVisible() && ! frequencyMap.isVisible())
+    if (! overview.isVisible() && ! frequencyMap.isVisible() && ! pitchViewOpen && ! spaceViewOpen)
     {
         repaint (miniSpecBounds);
         repaint (tubeBayBounds);
@@ -828,7 +889,7 @@ void TTMixEditor::paint (juce::Graphics& g)
     }
 
     // Always-On Obsidian 7-Zone + Nixie LUFS screen (when in Device view)
-    const bool showDevice = ! overview.isVisible() && ! frequencyMap.isVisible() && ! pitchViewOpen;
+    const bool showDevice = ! overview.isVisible() && ! frequencyMap.isVisible() && ! pitchViewOpen && ! spaceViewOpen;
     if (showDevice && ! miniSpecBounds.isEmpty())
     {
         const auto sr = miniSpecBounds.toFloat();
@@ -969,16 +1030,16 @@ void TTMixEditor::resized()
     auto area = getLocalBounds().reduced (10);
 
     auto header = area.removeFromTop (headerHeight).reduced (8, 9);
-    title.setBounds (header.removeFromLeft (126));
-    roleBox.setBounds (header.removeFromLeft (118));
+    title.setBounds (header.removeFromLeft (122));
+    roleBox.setBounds (header.removeFromLeft (112));
     header.removeFromLeft (4);
     prevPreset.setBounds (header.removeFromLeft (22));
-    presetBox.setBounds (header.removeFromLeft (132).reduced (2, 0));
+    presetBox.setBounds (header.removeFromLeft (124).reduced (2, 0));
     nextPreset.setBounds (header.removeFromLeft (22));
     header.removeFromLeft (4);
     savePreset.setBounds (header.removeFromLeft (38));
     header.removeFromLeft (3);
-    profileBtn.setBounds (header.removeFromLeft (48));
+    profileBtn.setBounds (header.removeFromLeft (46));
     header.removeFromLeft (4);
     const auto ctxArea = header.removeFromLeft (134);
     autoUnmaskBtn.setBounds (ctxArea.withWidth (76));
@@ -988,17 +1049,19 @@ void TTMixEditor::resized()
     targetClubBtn.setBounds (masterCtx.removeFromLeft (46).reduced (1, 0));
     updateContextualButtons();
 
-    bypass.setBounds (header.removeFromRight (88));
+    bypass.setBounds (header.removeFromRight (82));
     header.removeFromRight (4);
-    redoButton.setBounds (header.removeFromRight (42));
+    redoButton.setBounds (header.removeFromRight (38));
     header.removeFromRight (2);
-    undoButton.setBounds (header.removeFromRight (42));
-    header.removeFromRight (6);
-    pitchButton.setBounds (header.removeFromRight (76));
+    undoButton.setBounds (header.removeFromRight (38));
+    header.removeFromRight (5);
+    spaceButton.setBounds (header.removeFromRight (34));
     header.removeFromRight (3);
-    overviewButton.setBounds (header.removeFromRight (72));
+    pitchButton.setBounds (header.removeFromRight (68));
     header.removeFromRight (3);
-    frequencyButton.setBounds (header.removeFromRight (60));
+    overviewButton.setBounds (header.removeFromRight (66));
+    header.removeFromRight (3);
+    frequencyButton.setBounds (header.removeFromRight (54));
     header.removeFromRight (4);
     abB.setBounds (header.removeFromRight (26));
     header.removeFromRight (2);
@@ -1079,6 +1142,7 @@ void TTMixEditor::resized()
     emptyHint.setBounds (panelBounds());
     frequencyMap.setBounds (area.reduced (6));
     zaiDieuPanel.setBounds (area.reduced (6));
+    spaceStagePanel.setBounds (area.reduced (6));
     overview.setBounds (getLocalBounds().reduced (10).withTrimmedTop (headerHeight + (isStandalone ? 28 : 0)).withTrimmedRight (sidebarWidth).reduced (6));
 }
 
