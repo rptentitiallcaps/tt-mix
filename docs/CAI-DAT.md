@@ -20,4 +20,17 @@ Windows có thể cảnh báo vì file chưa ký số. Bản này dùng cá nhâ
 
 - Preset có sẵn hiện theo vai trò đang chọn (Vocal, Nhạc cụ, Bus, Master).
 - Danh sách preset và hướng dẫn từng module: [HUONG-DAN.md](HUONG-DAN.md).
-- Preset tự lưu nằm ở `Documents\Bep Anh Trung\Presets\` (file `.ttpreset`), copy sang máy khác được.
+- Preset tự lưu nằm ở `Documents\Bep Anh Trung\Presets\` (Windows) hoặc `~/Documents/Bep Anh Trung/Presets/` (macOS), copy sang máy khác được.
+
+---
+
+# Cài đặt Bếp Anh Trung & Bếp Anh Trung 2 trên macOS (10.13+ Intel & Apple Silicon)
+
+1. Tải file `BepAnhTrung-macOS.zip` (và/hoặc `BepAnhTrung2-macOS.zip`) từ mục **Actions** của repo, giải nén toàn bộ vào một thư mục.
+2. **Cách nhanh (1 click):** Chuột phải vào `CAI-DAT-MAC.command` → chọn **Open** (lần đầu macOS hỏi xác nhận thì bấm **Open**). Script sẽ tự động:
+   - Cài **VST3** vào `~/Library/Audio/Plug-Ins/VST3/` (Ableton, FL Studio, Cubase, Reaper...).
+   - Cài **AU (.component)** vào `~/Library/Audio/Plug-Ins/Components/` (Logic Pro, GarageBand).
+   - Cài **Standalone (.app)** vào `~/Applications/`.
+   - Gỡ cảnh báo Gatekeeper (`xattr -cr`) và ký ad-hoc để không bị báo *"file bị hỏng"*.
+3. Nếu macOS vẫn chặn chạy script, mở **Terminal**, gõ `bash ` rồi kéo thả file `CAI-DAT-MAC.command` vào cửa sổ Terminal và nhấn **Enter**.
+4. Mở lại DAW và quét lại plug-in. Bản cài là **Universal Binary** (chạy native trên cả chip Apple Silicon M1–M4 lẫn Mac Intel từ macOS 10.13 High Sierra trở lên).

@@ -665,13 +665,13 @@ bool TTMixEditor::keyPressed (const juce::KeyPress& key)
         }
         return false; // in DAW VST3, let the DAW handle Spacebar transport
     }
-    if (key == juce::KeyPress ('z', juce::ModifierKeys::ctrlModifier, 0))
+    if (key == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0))
     {
         processor.getUndoManager().undo();
         return true;
     }
-    if (key == juce::KeyPress ('y', juce::ModifierKeys::ctrlModifier, 0)
-        || key == juce::KeyPress ('z', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::shiftModifier, 0))
+    if (key == juce::KeyPress ('y', juce::ModifierKeys::commandModifier, 0)
+        || key == juce::KeyPress ('z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0))
     {
         processor.getUndoManager().redo();
         return true;

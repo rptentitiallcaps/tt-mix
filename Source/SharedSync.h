@@ -15,6 +15,11 @@
     #define NOMINMAX
   #endif
   #include <windows.h>
+#elif defined(__APPLE__) || defined(__linux__)
+  #include <fcntl.h>
+  #include <sys/mman.h>
+  #include <sys/stat.h>
+  #include <unistd.h>
 #endif
 
 namespace ttmix
@@ -94,6 +99,30 @@ private:
                 return;
             }
         }
+#elif defined(__APPLE__) || defined(__linux__)
+        shmFd = ::shm_open ("/BepAnhTrungSharedSync_v1", O_CREAT | O_RDWR, 0666);
+        if (shmFd >= 0)
+        {
+            if (::ftruncate (shmFd, (off_t) sizeof (SharedSongState)) == 0)
+            {
+                void* view = ::mmap (nullptr, sizeof (SharedSongState), PROT_READ | PROT_WRITE, MAP_SHARED, shmFd, 0);
+                if (view != MAP_FAILED && view != nullptr)
+                {
+                    state = reinterpret_cast<SharedSongState*> (view);
+                    if (state->magic.load (std::memory_order_acquire) != 0x42415432u)
+                    {
+                        state->seq.store (0, std::memory_order_relaxed);
+                        state->keyTonic.store (-1, std::memory_order_relaxed);
+                        state->isMinor.store (1, std::memory_order_relaxed);
+                        state->bpmX100.store (0, std::memory_order_relaxed);
+                        state->magic.store (0x42415432u, std::memory_order_release);
+                    }
+                    return;
+                }
+            }
+            ::close (shmFd);
+            shmFd = -1;
+        }
 #endif
         state = &fallback;
     }
@@ -105,6 +134,11 @@ private:
             UnmapViewOfFile (state);
         if (mapping != nullptr)
             CloseHandle (mapping);
+#elif defined(__APPLE__) || defined(__linux__)
+        if (state != nullptr && state != &fallback)
+            ::munmap (state, sizeof (SharedSongState));
+        if (shmFd >= 0)
+            ::close (shmFd);
 #endif
     }
 
@@ -112,6 +146,8 @@ private:
     SharedSongState fallback;
 #if defined(_WIN32)
     HANDLE mapping = nullptr;
+#elif defined(__APPLE__) || defined(__linux__)
+    int shmFd = -1;
 #endif
 };
 } // namespace ttmix

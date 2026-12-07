@@ -2786,7 +2786,7 @@ bool SamplerEditor::keyPressed (const juce::KeyPress& key)
 
     // Dedicated loop shortcuts (always active outside text inputs, zero clash with piano keys):
     // Ctrl+L = toggle LAP O, [ / ] = shorter / longer loop bars, Shift+L = cycle launch mode.
-    if (key == juce::KeyPress ('l', juce::ModifierKeys::ctrlModifier, 0))
+    if (key == juce::KeyPress ('l', juce::ModifierKeys::commandModifier, 0))
     {
         const int cur = proc.kit.getPad (selectedPad).loopBars;
         setLoopBars (selectedPad, cur > 0 ? 0 : lastLoopBars);

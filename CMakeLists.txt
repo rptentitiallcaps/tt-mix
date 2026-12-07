@@ -1,5 +1,14 @@
 cmake_minimum_required(VERSION 3.22)
 
+if(APPLE)
+    if(NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET OR CMAKE_OSX_DEPLOYMENT_TARGET STREQUAL "")
+        set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Minimum macOS version (High Sierra+)")
+    endif()
+    if(NOT DEFINED CMAKE_OSX_ARCHITECTURES OR CMAKE_OSX_ARCHITECTURES STREQUAL "")
+        set(CMAKE_OSX_ARCHITECTURES "x86_64;arm64" CACHE STRING "Universal Binary (Intel + Apple Silicon)")
+    endif()
+endif()
+
 project(TTMix VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -113,11 +122,18 @@ set(BEP_COMMON_DEFINITIONS
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0)
 
+if(APPLE)
+    set(BEP_PLUGIN_FORMATS VST3 AU Standalone)
+else()
+    set(BEP_PLUGIN_FORMATS VST3 Standalone)
+endif()
+
 juce_add_plugin(TTMix
     COMPANY_NAME "tai thung studio"
+    BUNDLE_ID "com.taithungstudio.bepanhtrung"
     PLUGIN_MANUFACTURER_CODE Ttst
     PLUGIN_CODE Ttmx
-    FORMATS VST3 Standalone
+    FORMATS ${BEP_PLUGIN_FORMATS}
     PRODUCT_NAME "Bep Anh Trung"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT TRUE
@@ -125,6 +141,8 @@ juce_add_plugin(TTMix
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD FALSE
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "Bep Anh Trung can quyen micro de thu am live trong ZAI DIEU."
     VST3_CATEGORIES Fx Dynamics EQ)
 
 target_sources(TTMix PRIVATE
@@ -172,9 +190,10 @@ target_link_libraries(TTMix
 # Bep Anh Trung 2: sampling instrument (VSTi). Codes and the state tag are permanent.
 juce_add_plugin(BepAnhTrung2
     COMPANY_NAME "tai thung studio"
+    BUNDLE_ID "com.taithungstudio.bepanhtrung2"
     PLUGIN_MANUFACTURER_CODE Ttst
     PLUGIN_CODE Bat2
-    FORMATS VST3 Standalone
+    FORMATS ${BEP_PLUGIN_FORMATS}
     PRODUCT_NAME "Bep Anh Trung 2"
     IS_SYNTH TRUE
     NEEDS_MIDI_INPUT TRUE

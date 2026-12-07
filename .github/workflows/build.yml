@@ -87,3 +87,87 @@ jobs:
 
       - name: DSP tests
         run: ./build/TTMixTests_artefacts/Release/TTMixTests
+
+  macos:
+    name: macOS 10.13+ Universal (2 plug-in, VST3 + AU + Standalone)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Configure (Universal x86_64 + arm64, macOS 10.13+)
+        run: >
+          cmake -S . -B build -G Xcode
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
+          -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64"
+          -DTTMIX_BUILD_TESTS=ON
+
+      - name: Build Release
+        run: cmake --build build --config Release --parallel
+
+      - name: Verify Universal Binary slices
+        run: |
+          lipo -info "build/TTMix_artefacts/Release/VST3/Bep Anh Trung.vst3/Contents/MacOS/Bep Anh Trung"
+          lipo -info "build/BepAnhTrung2_artefacts/Release/VST3/Bep Anh Trung 2.vst3/Contents/MacOS/Bep Anh Trung 2"
+
+      - name: DSP tests
+        run: ./build/TTMixTests_artefacts/Release/TTMixTests
+
+      - name: Ad-hoc sign bundles
+        run: |
+          for b in \
+            "build/TTMix_artefacts/Release/VST3/Bep Anh Trung.vst3" \
+            "build/TTMix_artefacts/Release/AU/Bep Anh Trung.component" \
+            "build/TTMix_artefacts/Release/Standalone/Bep Anh Trung.app" \
+            "build/BepAnhTrung2_artefacts/Release/VST3/Bep Anh Trung 2.vst3" \
+            "build/BepAnhTrung2_artefacts/Release/AU/Bep Anh Trung 2.component" \
+            "build/BepAnhTrung2_artefacts/Release/Standalone/Bep Anh Trung 2.app"; do
+            codesign --force --deep --sign - "$b"
+          done
+
+      - name: Validate VST3 plug-ins (pluginval)
+        run: |
+          curl -fsSL -L https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip -o pluginval.zip
+          unzip -q pluginval.zip -d pluginval
+          PV="./pluginval/pluginval.app/Contents/MacOS/pluginval"
+          "$PV" --strictness-level 10 --validate-in-process --timeout-ms 600000 "build/TTMix_artefacts/Release/VST3/Bep Anh Trung.vst3"
+          "$PV" --strictness-level 10 --validate-in-process --timeout-ms 600000 "build/BepAnhTrung2_artefacts/Release/VST3/Bep Anh Trung 2.vst3"
+
+      - name: Validate AU plug-ins (auval)
+        run: |
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          cp -R "build/TTMix_artefacts/Release/AU/Bep Anh Trung.component" "$HOME/Library/Audio/Plug-Ins/Components/"
+          cp -R "build/BepAnhTrung2_artefacts/Release/AU/Bep Anh Trung 2.component" "$HOME/Library/Audio/Plug-Ins/Components/"
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -v aumf Ttmx Ttst
+          auval -v aumu Bat2 Ttst
+
+      - name: Package Bep Anh Trung (macOS)
+        run: |
+          mkdir -p dist-mac
+          cp -R "build/TTMix_artefacts/Release/VST3/Bep Anh Trung.vst3" dist-mac/
+          cp -R "build/TTMix_artefacts/Release/AU/Bep Anh Trung.component" dist-mac/
+          cp -R "build/TTMix_artefacts/Release/Standalone/Bep Anh Trung.app" dist-mac/
+          tr -d '\r' < scripts/CAI-DAT-MAC.command > dist-mac/CAI-DAT-MAC.command
+          chmod +x dist-mac/CAI-DAT-MAC.command
+          cp docs/CAI-DAT.md dist-mac/
+          cp docs/HUONG-DAN.md dist-mac/
+
+      - name: Package Bep Anh Trung 2 (macOS)
+        run: |
+          mkdir -p dist2-mac
+          cp -R "build/BepAnhTrung2_artefacts/Release/VST3/Bep Anh Trung 2.vst3" dist2-mac/
+          cp -R "build/BepAnhTrung2_artefacts/Release/AU/Bep Anh Trung 2.component" dist2-mac/
+          cp -R "build/BepAnhTrung2_artefacts/Release/Standalone/Bep Anh Trung 2.app" dist2-mac/
+          tr -d '\r' < scripts/CAI-DAT-MAC.command > dist2-mac/CAI-DAT-MAC.command
+          chmod +x dist2-mac/CAI-DAT-MAC.command
+          cp docs/CAI-DAT.md dist2-mac/
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: BepAnhTrung-macOS
+          path: dist-mac
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: BepAnhTrung2-macOS
+          path: dist2-mac
