@@ -414,12 +414,12 @@ void SpaceStagePanel::drawAsciiTopView (juce::Graphics& g, juce::Rectangle<float
         if (&s == processor.getHubSlot() || ! s.used.load())
             continue;
         drawOrb (s.spaceX.load(), s.spaceY.load(), s.spaceZ.load(), hub.getName (i),
-                 roleColour (s.role.load(), s.instrument.load()), false);
+                 juce::Colour (s.colourArgb.load (std::memory_order_relaxed)), false);
     }
 
     // Draw this track's active orb
     const juce::String selfName = processor.getTrackName().isNotEmpty() ? processor.getTrackName() : utf8 ("K\xc3\xaanh n\xc3\xa0y");
-    drawOrb (sx, sy, sz, selfName, roleColour (processor.getRole(), processor.getInstrument()), true);
+    drawOrb (sx, sy, sz, selfName, juce::Colour (processor.getTrackColourArgb()), true);
 
     // Telemetry HUD + View Tag
     const int az = (int) std::lround (std::atan2 (sx, std::max (0.05f, sy)) * 180.0f / 3.14159265f);
@@ -515,11 +515,11 @@ void SpaceStagePanel::drawAsciiFrontView (juce::Graphics& g, juce::Rectangle<flo
         if (&s == processor.getHubSlot() || ! s.used.load())
             continue;
         drawFrontOrb (s.spaceX.load(), s.spaceY.load(), s.spaceZ.load(), hub.getName (i),
-                      roleColour (s.role.load(), s.instrument.load()), false);
+                      juce::Colour (s.colourArgb.load (std::memory_order_relaxed)), false);
     }
 
     const juce::String selfName = processor.getTrackName().isNotEmpty() ? processor.getTrackName() : utf8 ("K\xc3\xaanh n\xc3\xa0y");
-    drawFrontOrb (sx, sy, sz, selfName, roleColour (processor.getRole(), processor.getInstrument()), true);
+    drawFrontOrb (sx, sy, sz, selfName, juce::Colour (processor.getTrackColourArgb()), true);
 
     const auto tagR = juce::Rectangle<float> (r.getRight() - 92.0f, r.getY() + 7.0f, 82.0f, 20.0f);
     g.setColour (juce::Colour (0xe0080a0f));

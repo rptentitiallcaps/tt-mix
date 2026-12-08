@@ -49,6 +49,7 @@ jobs:
           Copy-Item "build\TTMix_artefacts\Release\Standalone\Bep Anh Trung.exe" dist\
           Copy-Item docs\CAI-DAT.md dist\
           Copy-Item docs\HUONG-DAN.md dist\
+          Copy-Item -Recurse scripts\daw dist\daw-scripts
 
       - name: Package Bep Anh Trung 2
         shell: pwsh
@@ -151,6 +152,7 @@ jobs:
           chmod +x dist-mac/CAI-DAT-MAC.command
           cp docs/CAI-DAT.md dist-mac/
           cp docs/HUONG-DAN.md dist-mac/
+          cp -R scripts/daw dist-mac/daw-scripts
 
       - name: Package Bep Anh Trung 2 (macOS)
         run: |

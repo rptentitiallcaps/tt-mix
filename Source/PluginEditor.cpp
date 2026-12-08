@@ -852,9 +852,10 @@ void TTMixEditor::paint (juce::Graphics& g)
     g.setColour (juce::Colours::white.withAlpha (0.12f));
     g.drawRoundedRectangle (header, 9.0f, 1.0f);
 
-    // Glowing emerald jewel LED + SemiBold wordmark
+    // Glowing track-colour jewel LED + SemiBold wordmark
     const auto logo = title.getBounds().toFloat();
-    drawJewelLed (g, juce::Rectangle<float> (10.0f, 10.0f).withCentre ({ logo.getX() + 12.0f, logo.getCentreY() }), colours::good);
+    drawJewelLed (g, juce::Rectangle<float> (10.0f, 10.0f).withCentre ({ logo.getX() + 12.0f, logo.getCentreY() }),
+                  juce::Colour (processor.getTrackColourArgb()));
 
     g.setColour (colours::text);
     g.setFont (hudFont (13.5f, true));

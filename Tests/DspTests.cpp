@@ -12,6 +12,7 @@
 #include "dsp/ModulePresets.h"
 #include "dsp/VocalPitchEditor.h"
 #include "dsp/SpatialStage.h"
+#include "dsp/TrackClassifier.h"
 #include "SharedSync.h"
 #include "sampler/dsp/NoteRepeat.h"
 #include "sampler/dsp/SamplerEngine.h"
@@ -3297,6 +3298,22 @@ int main (int argc, char** argv)
         }
         const double ratio = eL2 / std::max (eR2, 1e-12);
         check (finite2 && std::abs (ratio - 1.0) < 0.02, "SpatialStage: Speaker centered is symmetric", ratio);
+    }
+    {
+        // TrackClassifier (Vietnamese + English Auto-Bus & colour classification)
+        using ttmix::dsp::BusGroup;
+        const auto cVox = ttmix::dsp::classifyTrackName ("Gi\xe1\xbb\x8dng h\xc3\xa1t ch\xc3\xadnh Lead");
+        const auto cKick = ttmix::dsp::classifyTrackName ("Kick Punchy 01");
+        const auto c808 = ttmix::dsp::classifyTrackName ("808 Sub Slide");
+        const auto cSao = ttmix::dsp::classifyTrackName ("S\xc3\xa1o tr\xc3\xba" "c VN");
+        const auto cNhi = ttmix::dsp::classifyTrackName ("\xc4\x90\xc3\xa0n nh\xe1\xbb\x8b c\xe1\xbb\x95 phong");
+        const auto cFx  = ttmix::dsp::classifyTrackName ("Riser Impact FX");
+        check (cVox.matched && cVox.role == 0 && cVox.bus == BusGroup::Vocal, "TrackClassifier: Vietnamese vocal -> VOCAL bus", (double) cVox.bus);
+        check (cKick.matched && cKick.instrument == 1 && cKick.bus == BusGroup::Drums, "TrackClassifier: Kick -> DRUMS bus", (double) cKick.bus);
+        check (c808.matched && c808.instrument == 5 && c808.bus == BusGroup::Bass, "TrackClassifier: 808 -> BASS bus", (double) c808.bus);
+        check (cSao.matched && cSao.instrument == 14 && cSao.bus == BusGroup::Music, "TrackClassifier: Sao truc -> MUSIC bus (Woodwind)", (double) cSao.instrument);
+        check (cNhi.matched && cNhi.instrument == 15 && cNhi.bus == BusGroup::Music, "TrackClassifier: Dan nhi -> MUSIC bus (Folk)", (double) cNhi.instrument);
+        check (cFx.matched && cFx.instrument == 16 && cFx.bus == BusGroup::Fx, "TrackClassifier: Riser FX -> FX bus", (double) cFx.bus);
     }
 
     std::printf (failures == 0 ? "All DSP tests passed\n" : "%d DSP test(s) failed\n", failures);

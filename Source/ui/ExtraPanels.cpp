@@ -1,4 +1,5 @@
 #include "ExtraPanels.h"
+#include "dsp/TrackClassifier.h"
 #include "dsp/MixRules.h"
 #include "dsp/Modules.h"
 
@@ -225,7 +226,20 @@ void RefMatchPanel::paint (juce::Graphics& g)
 
 MixOverview::MixOverview (TTMixProcessor& p) : processor (p)
 {
+    autoBusBtn.setButtonText ("AUTO GOM BUS");
+    autoBusBtn.setWantsKeyboardFocus (false);
+    autoBusBtn.setColour (juce::TextButton::buttonColourId, colours::accent);
+    autoBusBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff0b0d11));
+    autoBusBtn.setTooltip (utf8 ("T\xe1\xbb\xb1 \xc4\x91\xe1\xbb\x99ng ph\xc3\xa2n lo\xe1\xba\xa1i m\xe1\xbb\x8di track theo t\xc3\xaan v\xc3\xa0o 5 nh\xc3\xb3m Bus \xe1\xba\xa3o & \xc4\x91\xc3\xa1nh m\xc3\xa0u chu\xe1\xba\xa9n"));
+    autoBusBtn.onClick = [this]
+    {
+        InstanceHub::get().autoGroupAllSlots();
+        refresh();
+    };
+    addAndMakeVisible (autoBusBtn);
+
     resetPeaks.setButtonText ("Reset peak");
+    resetPeaks.setWantsKeyboardFocus (false);
     resetPeaks.onClick = []
     {
         auto& hub = InstanceHub::get();
@@ -233,12 +247,48 @@ MixOverview::MixOverview (TTMixProcessor& p) : processor (p)
             hub.at (i).peakDb.store (-100.0f);
     };
     addAndMakeVisible (resetPeaks);
+
+    for (int b = 0; b < InstanceHub::numBuses; ++b)
+    {
+        auto& ui = busUi[(size_t) b];
+        ui.trim.setSliderStyle (juce::Slider::LinearHorizontal);
+        ui.trim.setTextBoxStyle (juce::Slider::TextBoxRight, false, 44, 18);
+        ui.trim.setRange (-12.0, 6.0, 0.1);
+        ui.trim.setDoubleClickReturnValue (true, 0.0);
+        ui.trim.setTextValueSuffix (" dB");
+        ui.trim.setWantsKeyboardFocus (false);
+        ui.trim.onValueChange = [b, &sl = ui.trim] {
+            InstanceHub::get().bus (b).trimDb.store ((float) sl.getValue(), std::memory_order_relaxed);
+        };
+        addAndMakeVisible (ui.trim);
+
+        ui.mute.setClickingTogglesState (true);
+        ui.mute.setWantsKeyboardFocus (false);
+        ui.mute.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffef4444));
+        ui.mute.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+        ui.mute.onClick = [b, &btn = ui.mute] {
+            InstanceHub::get().bus (b).mute.store (btn.getToggleState(), std::memory_order_relaxed);
+        };
+        addAndMakeVisible (ui.mute);
+
+        ui.solo.setClickingTogglesState (true);
+        ui.solo.setWantsKeyboardFocus (false);
+        ui.solo.setColour (juce::TextButton::buttonOnColourId, colours::accent);
+        ui.solo.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff0b0d11));
+        ui.solo.onClick = [b, &btn = ui.solo] {
+            InstanceHub::get().bus (b).solo.store (btn.getToggleState(), std::memory_order_relaxed);
+        };
+        addAndMakeVisible (ui.solo);
+    }
 }
 
 void MixOverview::refresh()
 {
     auto& hub = InstanceHub::get();
     rows.clear();
+    for (auto& ui : busUi)
+        ui.trackCount = 0;
+
     for (int i = 0; i < InstanceHub::maxSlots; ++i)
     {
         auto& s = hub.at (i);
@@ -249,6 +299,10 @@ void MixOverview::refresh()
         r.name = hub.getName (i);
         r.role = s.role.load();
         r.instrument = s.instrument.load();
+        r.busGroup = s.busGroup.load (std::memory_order_relaxed);
+        r.colourArgb = s.colourArgb.load (std::memory_order_relaxed);
+        if (r.busGroup >= 0 && r.busGroup < InstanceHub::numBuses)
+            busUi[(size_t) r.busGroup].trackCount++;
         r.shortTerm = s.shortTerm.load();
         r.integrated = s.integrated.load();
         r.peak = s.peakDb.load();
@@ -262,12 +316,61 @@ void MixOverview::refresh()
         r.idle = idleTicks[(size_t) i] > 30;
         rows.push_back (r);
     }
+
+    for (int b = 0; b < InstanceHub::numBuses; ++b)
+    {
+        auto& ui = busUi[(size_t) b];
+        const auto& st = hub.bus (b);
+        if (! ui.trim.isMouseButtonDown())
+            ui.trim.setValue (st.trimDb.load (std::memory_order_relaxed), juce::dontSendNotification);
+        ui.mute.setToggleState (st.mute.load (std::memory_order_relaxed), juce::dontSendNotification);
+        ui.solo.setToggleState (st.solo.load (std::memory_order_relaxed), juce::dontSendNotification);
+    }
     repaint();
 }
 
 void MixOverview::resized()
 {
-    resetPeaks.setBounds (getLocalBounds().removeFromTop (30).removeFromRight (110).reduced (2));
+    auto top = getLocalBounds().reduced (16, 10).removeFromTop (24);
+    resetPeaks.setBounds (top.removeFromRight (92).reduced (1));
+    top.removeFromRight (6);
+    autoBusBtn.setBounds (top.removeFromRight (112).reduced (1));
+
+    auto busRow = getLocalBounds().reduced (16, 10).withTrimmedTop (30).removeFromTop (64);
+    const int gap = 6;
+    const int cardW = (busRow.getWidth() - gap * (InstanceHub::numBuses - 1)) / InstanceHub::numBuses;
+    for (int b = 0; b < InstanceHub::numBuses; ++b)
+    {
+        auto card = busRow.removeFromLeft (cardW);
+        busUi[(size_t) b].cardRect = card.toFloat();
+        auto inner = card.reduced (7, 6);
+        auto hdr = inner.removeFromTop (20);
+        busUi[(size_t) b].solo.setBounds (hdr.removeFromRight (22).reduced (1));
+        busUi[(size_t) b].mute.setBounds (hdr.removeFromRight (22).reduced (1));
+        inner.removeFromTop (4);
+        busUi[(size_t) b].trim.setBounds (inner);
+        if (b < InstanceHub::numBuses - 1)
+            busRow.removeFromLeft (gap);
+    }
+}
+
+void MixOverview::mouseUp (const juce::MouseEvent& e)
+{
+    const auto pt = e.position;
+    auto& hub = InstanceHub::get();
+    for (const auto& r : rows)
+    {
+        if (r.busBadgeRect.contains (pt) && r.slot >= 0 && r.slot < InstanceHub::maxSlots)
+        {
+            const int next = (r.busGroup + 1) % (InstanceHub::numBuses + 1);
+            auto& sl = hub.at (r.slot);
+            sl.busGroup.store (next, std::memory_order_relaxed);
+            sl.colourArgb.store (dsp::colourForRoleAndBus (r.role, r.instrument, (dsp::BusGroup) next),
+                                 std::memory_order_relaxed);
+            refresh();
+            return;
+        }
+    }
 }
 
 void MixOverview::paint (juce::Graphics& g)
@@ -277,19 +380,53 @@ void MixOverview::paint (juce::Graphics& g)
     drawHudPanel (g, area, false, 14.0f);
     area = area.reduced (16.0f, 10.0f);
 
+    auto titleRow = area.removeFromTop (24.0f);
     g.setColour (colours::accent);
     g.setFont (hudFont (13.0f, true));
-    g.drawText ("// MIX OVERVIEW", area.removeFromTop (24.0f), Justification::centredLeft);
+    g.drawText ("// MIX OVERVIEW  -  VIRTUAL AUTO-BUS", titleRow.removeFromLeft (280.0f), Justification::centredLeft);
+    if (InstanceHub::get().anyBusSolo())
+    {
+        auto soloBadge = titleRow.removeFromLeft (86.0f).reduced (0.0f, 3.0f);
+        g.setColour (colours::accent);
+        g.fillRoundedRectangle (soloBadge, 4.0f);
+        g.setColour (Colour (0xff0b0d11));
+        g.setFont (hudFont (9.5f, true));
+        g.drawText ("BUS SOLO", soloBadge, Justification::centred);
+    }
+
+    // 5 CNC Virtual Auto-Bus VCA cards
+    area.removeFromTop (6.0f);
+    area.removeFromTop (64.0f);
+    for (int b = 0; b < InstanceHub::numBuses; ++b)
+    {
+        const auto& ui = busUi[(size_t) b];
+        const auto cr = ui.cardRect;
+        const auto col = Colour (dsp::busGroupColourArgb ((dsp::BusGroup) b));
+        g.setGradientFill (ColourGradient (Colour (0xff1c2028), cr.getX(), cr.getY(),
+                                           Colour (0xff12151b), cr.getX(), cr.getBottom(), false));
+        g.fillRoundedRectangle (cr, 7.0f);
+        g.setColour (col.withAlpha (ui.trackCount > 0 ? 0.65f : 0.25f));
+        g.drawRoundedRectangle (cr, 7.0f, 1.0f);
+        g.setColour (col);
+        g.fillRoundedRectangle (cr.withHeight (3.0f).reduced (6.0f, 0.0f), 1.5f);
+
+        auto lbl = cr.reduced (7.0f, 6.0f).removeFromTop (20.0f).withTrimmedRight (48.0f);
+        g.setFont (hudFont (10.5f, true));
+        g.setColour (col);
+        g.drawText (String (dsp::busGroupName ((dsp::BusGroup) b)) + " (" + String (ui.trackCount) + ")",
+                    lbl, Justification::centredLeft);
+    }
+    area.removeFromTop (8.0f);
 
     const auto roles = roleNames();
-    const float cols[] = { 0.22f, 0.10f, 0.09f, 0.09f, 0.08f, 0.14f, 0.28f };
-    const char* headers[] = { "TRACK", "ROLE", "SHORT-T", "INTEGR.", "PEAK", "VOCAL BANDS", "G\xe1\xbb\xa2I \xc3\x9d C\xc3\x82N B\xe1\xba\xb0NG" };
+    const float cols[] = { 0.20f, 0.08f, 0.09f, 0.08f, 0.08f, 0.08f, 0.13f, 0.26f };
+    const char* headers[] = { "TRACK", "BUS", "ROLE", "SHORT-T", "INTEGR.", "PEAK", "VOCAL BANDS", "G\xe1\xbb\xa2I \xc3\x9d C\xc3\x82N B\xe1\xba\xb0NG" };
     auto header = area.removeFromTop (20.0f);
     g.setFont (hudFont (10.0f));
     g.setColour (colours::textDim);
     {
         auto h = header;
-        for (int c = 0; c < 7; ++c)
+        for (int c = 0; c < 8; ++c)
             g.drawText (String::fromUTF8 (headers[c]), h.removeFromLeft (header.getWidth() * cols[c]), Justification::centredLeft);
     }
 
@@ -315,30 +452,49 @@ void MixOverview::paint (juce::Graphics& g)
     const float rowH = jmin (30.0f, area.getHeight() / (float) rows.size());
     for (size_t ri = 0; ri < rows.size(); ++ri)
     {
-        const auto& r = rows[ri];
+        auto& r = rows[ri];
         auto row = area.removeFromTop (rowH);
+        const auto trkCol = Colour (r.colourArgb);
         if (r.self)
         {
-            g.setColour (colours::accent.withAlpha (0.08f));
+            g.setColour (trkCol.withAlpha (0.10f));
             g.fillRect (row);
         }
+        // Track colour bar on left edge
+        g.setColour (trkCol);
+        g.fillRoundedRectangle (row.getX(), row.getY() + 4.0f, 3.5f, row.getHeight() - 8.0f, 1.5f);
+
         auto cell = [&] (int c) { return row.removeFromLeft (header.getWidth() * cols[c]); };
         const auto fmt = [] (float v) { return v <= -99.0f ? String ("--") : String (v, 1); };
 
         g.setFont (hudFont (12.0f, r.self));
         g.setColour (r.idle ? colours::textDim : colours::text);
-        g.drawText (r.name + (r.self ? "  <" : "") + (r.idle ? "  (idle)" : ""), cell (0), Justification::centredLeft);
+        g.drawText (r.name + (r.self ? "  <" : "") + (r.idle ? "  (idle)" : ""),
+                    cell (0).withTrimmedLeft (8.0f), Justification::centredLeft);
+
+        // Clickable Virtual Bus badge
+        auto busCell = cell (1).reduced (2.0f, 4.0f);
+        r.busBadgeRect = busCell;
+        g.setColour (trkCol.withAlpha (0.20f));
+        g.fillRoundedRectangle (busCell, 4.0f);
+        g.setColour (trkCol.withAlpha (0.75f));
+        g.drawRoundedRectangle (busCell, 4.0f, 0.9f);
+        g.setFont (hudFont (9.0f, true));
+        g.drawText (dsp::busGroupName ((dsp::BusGroup) jlimit (0, InstanceHub::numBuses, r.busGroup)),
+                    busCell, Justification::centred);
+
+        g.setFont (hudFont (11.5f));
         g.setColour (colours::textDim);
         g.drawFittedText (r.role == (int) Role::Instrument && r.instrument > 0 ? instrumentNames()[r.instrument]
                                                                              : roles[jlimit (0, roles.size() - 1, r.role)],
-                          cell (1).toNearestInt(), Justification::centredLeft, 1, 0.8f);
+                          cell (2).toNearestInt(), Justification::centredLeft, 1, 0.8f);
         g.setColour (colours::accent);
-        g.drawText (fmt (r.shortTerm), cell (2), Justification::centredLeft);
-        g.drawText (fmt (r.integrated), cell (3), Justification::centredLeft);
+        g.drawText (fmt (r.shortTerm), cell (3), Justification::centredLeft);
+        g.drawText (fmt (r.integrated), cell (4), Justification::centredLeft);
         g.setColour (r.peak > -1.0f ? colours::hot : colours::text);
-        g.drawText (fmt (r.peak), cell (4), Justification::centredLeft);
+        g.drawText (fmt (r.peak), cell (5), Justification::centredLeft);
 
-        auto bands = cell (5).reduced (0.0f, rowH * 0.2f);
+        auto bands = cell (6).reduced (0.0f, rowH * 0.2f);
         if (r.role == (int) Role::Vocal)
         {
             const float w = bands.getWidth() / 6.0f;
@@ -353,7 +509,7 @@ void MixOverview::paint (juce::Graphics& g)
             }
         }
 
-        auto hintCell = cell (6);
+        auto hintCell = cell (7);
         g.setFont (hudFont (11.5f));
         if ((int) ri == reference)
         {

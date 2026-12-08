@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "dsp/TrackClassifier.h"
 #include "SharedSync.h"
 #include "dsp/DspUtil.h"
 #include "dsp/MixRules.h"
@@ -67,6 +68,7 @@ void TTMixProcessor::valueTreePropertyChanged(
 }
 
 TTMixProcessor::~TTMixProcessor() {
+  aliveToken->store(false, std::memory_order_release);
   apvts.state.removeListener(this);
   InstanceHub::get().release(hubSlot);
 }
@@ -117,11 +119,13 @@ void TTMixProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
   inGainSmooth.reset(sampleRate, 0.02);
   outGainSmooth.reset(sampleRate, 0.02);
   phaseSmooth.reset(sampleRate, 0.01);
+  busGainSmooth.reset(sampleRate, 0.02);
   inGainSmooth.setCurrentAndTargetValue(
       juce::Decibels::decibelsToGain(pInGain->load()));
   outGainSmooth.setCurrentAndTargetValue(
       juce::Decibels::decibelsToGain(pOutGain->load()));
   phaseSmooth.setCurrentAndTargetValue(pPhase->load() > 0.5f ? -1.0f : 1.0f);
+  busGainSmooth.setCurrentAndTargetValue(1.0f);
   levelMatchSmooth.reset(sampleRate, 0.4);
   levelMatchSmooth.setCurrentAndTargetValue(1.0f);
   inPower = outPower = 0.0;
@@ -625,9 +629,16 @@ void TTMixProcessor::processBlock(juce::AudioBuffer<float> &buffer,
   // Output stage.
   outGainSmooth.setTargetValue(
       juce::Decibels::decibelsToGain(pOutGain->load()));
+  const float vcaTarget = (hubSlot != nullptr)
+                              ? InstanceHub::get().effectiveBusGainLinear(
+                                    hubSlot->busGroup.load(std::memory_order_relaxed))
+                              : 1.0f;
+  busGainSmooth.setTargetValue(vcaTarget);
+
   for (int i = 0; i < numSamples; ++i) {
-    const float g =
-        outGainSmooth.getNextValue() * levelMatchSmooth.getNextValue();
+    const float g = outGainSmooth.getNextValue() *
+                    levelMatchSmooth.getNextValue() *
+                    busGainSmooth.getNextValue();
     for (int ch = 0; ch < numChannels; ++ch)
       channels[ch][i] *= g;
   }
@@ -708,12 +719,59 @@ dsp::ModuleDsp *TTMixProcessor::getModuleDsp(int index) noexcept {
              : nullptr;
 }
 
+void TTMixProcessor::setBusGroup(int g) noexcept {
+  if (hubSlot == nullptr)
+    return;
+  const int clamped = juce::jlimit(0, InstanceHub::numBuses, g);
+  hubSlot->busGroup.store(clamped, std::memory_order_relaxed);
+  hubSlot->colourArgb.store(
+      dsp::colourForRoleAndBus(getRole(), getInstrument(),
+                               (dsp::BusGroup)clamped),
+      std::memory_order_relaxed);
+}
+
 void TTMixProcessor::updateTrackProperties(const TrackProperties &properties) {
+  if (properties.colour.has_value() && hubSlot != nullptr) {
+    hubSlot->dawColourArgb.store(properties.colour->getARGB(),
+                                 std::memory_order_relaxed);
+    hubSlot->hasDawColour.store(true, std::memory_order_relaxed);
+  }
   if (properties.name.has_value()) {
     trackName = *properties.name;
-    juce::MessageManager::callAsync([slot = hubSlot, name = trackName] {
-      InstanceHub::get().setName(slot, name);
-    });
+    const auto cls = dsp::classifyTrackName(trackName.toStdString());
+    if (hubSlot != nullptr) {
+      if (cls.matched) {
+        hubSlot->busGroup.store((int)cls.bus, std::memory_order_relaxed);
+        hubSlot->colourArgb.store(cls.colourArgb, std::memory_order_relaxed);
+      } else {
+        const auto defBus =
+            dsp::defaultBusForRole(getRole(), getInstrument());
+        hubSlot->busGroup.store((int)defBus, std::memory_order_relaxed);
+        hubSlot->colourArgb.store(
+            hubSlot->hasDawColour.load(std::memory_order_relaxed)
+                ? hubSlot->dawColourArgb.load(std::memory_order_relaxed)
+                : dsp::colourForRoleAndBus(getRole(), getInstrument(), defBus),
+            std::memory_order_relaxed);
+      }
+    }
+    const bool shouldAutoRole =
+        cls.matched && !stateLoaded.load(std::memory_order_relaxed) &&
+        !autoClassifiedOnce.exchange(true);
+    juce::MessageManager::callAsync(
+        [this, alive = aliveToken, slot = hubSlot, name = trackName, cls,
+         shouldAutoRole] {
+          if (!alive->load(std::memory_order_acquire))
+            return;
+          InstanceHub::get().setName(slot, name);
+          if (shouldAutoRole) {
+            if (auto *pR = apvts.getParameter(ids::role))
+              pR->setValueNotifyingHost(pR->convertTo0to1((float)cls.role));
+            if (cls.role == (int)Role::Instrument)
+              if (auto *pI = apvts.getParameter(ids::instrument))
+                pI->setValueNotifyingHost(
+                    pI->convertTo0to1((float)cls.instrument));
+          }
+        });
   }
 }
 
@@ -890,6 +948,7 @@ void TTMixProcessor::getStateInformation(juce::MemoryBlock &destData) {
 }
 
 void TTMixProcessor::setStateInformation(const void *data, int sizeInBytes) {
+  stateLoaded.store(true, std::memory_order_relaxed);
   if (auto xml = getXmlFromBinary(data, sizeInBytes))
     loadStateFromXml(*xml, false);
 }

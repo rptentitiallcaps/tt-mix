@@ -104,6 +104,9 @@ public:
 
   InstanceHub::Slot *getHubSlot() noexcept { return hubSlot; }
   juce::String getTrackName() const { return trackName; }
+  uint32_t getTrackColourArgb() const noexcept { return hubSlot != nullptr ? hubSlot->colourArgb.load (std::memory_order_relaxed) : 0xfff59e28u; }
+  int getBusGroup() const noexcept { return hubSlot != nullptr ? hubSlot->busGroup.load (std::memory_order_relaxed) : 0; }
+  void setBusGroup(int g) noexcept;
 
   // Extra (non-parameter) module data kept in the saved state, e.g. a reference
   // curve.
@@ -234,7 +237,10 @@ private:
 
   juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative>
       inGainSmooth, outGainSmooth;
-  juce::SmoothedValue<float> phaseSmooth;
+  juce::SmoothedValue<float> phaseSmooth, busGainSmooth;
+  std::atomic<bool> stateLoaded{false}, autoClassifiedOnce{false};
+  std::shared_ptr<std::atomic<bool>> aliveToken =
+      std::make_shared<std::atomic<bool>>(true);
 
   double currentSampleRate = 44100.0;
   float wetStep = 0.001f;

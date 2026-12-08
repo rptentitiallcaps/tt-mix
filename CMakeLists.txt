@@ -63,7 +63,8 @@ set(TTMIX_DSP_SOURCES
     Source/dsp/VocalPitchEditor.h
     Source/dsp/VocalPitchEditor.cpp
     Source/dsp/SpatialStage.h
-    Source/dsp/SpatialStage.cpp)
+    Source/dsp/SpatialStage.cpp
+    Source/dsp/TrackClassifier.h)
 
 # Sampler DSP (Bep Anh Trung 2): real-time code, no UI headers, tested in TTMixTests.
 set(TTSAMPLER_DSP_SOURCES
