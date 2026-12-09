@@ -115,8 +115,10 @@ private:
         const float hopSeconds = (float) hop / (float) sampleRate;
         const int framesPerSub = std::max (2, (int) (0.19f / hopSeconds));
         const float thr = std::pow (10.0f, v[threshold] / 10.0f);
+        const float thr4 = 4.0f * thr;
         const float minGain = dbToGain (-v[reduction]);
         const float release = 0.5f + 0.45f * clampf (v[smoothing] / 100.0f, 0.0f, 1.0f);
+        const float oneMinusRel = 1.0f - release;
 
         for (int k = 0; k < bins; ++k)
         {
@@ -129,11 +131,10 @@ private:
             float fl = cur;
             for (const auto& m : s.subMins)
                 fl = std::min (fl, m[(size_t) k]);
-            fl *= 4.0f; // the minimum of noisy power sits ~6 dB under its mean
-            s.floor[(size_t) k] = fl;
+            s.floor[(size_t) k] = fl * 4.0f;
 
             // Ephraim-Malah Decision-Directed Wiener/MMSE gain: dramatically reduces musical noise.
-            const float noiseP = std::max (1.0e-20f, fl * thr);
+            const float noiseP = std::max (1.0e-20f, fl * thr4);
             const float gamma = std::min (1.0e4f, p / noiseP);
             const float prevG = s.gain[(size_t) k];
             const float xi = std::max (1.0e-4f, 0.85f * prevG * prevG * s.prevGamma[(size_t) k]
@@ -143,7 +144,7 @@ private:
             rawGain[(size_t) k] = std::max (minGain, clampf (mmseG, 0.0f, 1.0f));
         }
 
-        float sumDb = 0.0f;
+        float sumGain = 0.0f;
         for (int k = 0; k < bins; ++k)
         {
             // Light smoothing across neighbouring bins avoids "musical noise".
@@ -152,10 +153,10 @@ private:
             const float c = rawGain[(size_t) std::min (bins - 1, k + 1)];
             const float target = 0.25f * a + 0.5f * b + 0.25f * c;
             float& g = s.gain[(size_t) k];
-            g = target > g ? target : g * release + target * (1.0f - release);
+            g = target > g ? target : g * release + target * oneMinusRel;
             work[(size_t) (2 * k)] *= g;
             work[(size_t) (2 * k + 1)] *= g;
-            sumDb += gainToDb (g, -60.0f);
+            sumGain += g;
         }
         ++s.frames;
         if (++s.subFrame >= framesPerSub)
@@ -171,7 +172,7 @@ private:
         for (int i = 0; i < size; ++i)
             s.out[(size_t) ((pos + i) & (size - 1))] += work[(size_t) i] * window[(size_t) i] * scale;
 
-        return -sumDb / (float) bins;
+        return -gainToDb (sumGain / (float) bins, -60.0f);
     }
 
     double sampleRate = 44100.0;

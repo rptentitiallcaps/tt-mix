@@ -9,7 +9,7 @@ namespace ttmix::sampler
 namespace
 {
     constexpr float silence = 1.0e-5f;
-    constexpr int endFadeFrames = 48;     // short fade at the end point, in source frames
+    constexpr int endFadeFrames = 72;     // 1.5 ms anti-click fade at slice end, in source frames
     constexpr int diskChunk = 8192;       // frames read per voice per pass
     constexpr double loopFadeSeconds = 0.006; // Lap o: crossfade where the loop starts again
 
@@ -755,7 +755,8 @@ void SamplerEngine::renderChunk (float* const* outs, int numPairs, int numSample
         v.inc = pitchInc();
 
         const float softVelAttackMs = (v.keyNote >= 0 && v.velocity < 0.35f) ? (0.35f - v.velocity) * 45.0f : 0.0f;
-        const float attackStep = (float) (1.0 / std::max (1.0, (pad.attackMs + softVelAttackMs) * 0.001 * sampleRate));
+        const float sliceFadeMs = (v.startFrame > 0 && pad.attackMs < 1.5f) ? 1.5f : 0.0f;
+        const float attackStep = (float) (1.0 / std::max (1.0, (std::max (pad.attackMs, sliceFadeMs) + softVelAttackMs) * 0.001 * sampleRate));
         const float decayCoef = coefFor (sampleRate, std::max (5.0f, pad.decayMs));
         const float releaseCoef = coefFor (sampleRate, std::max (5.0f, pad.releaseMs));
         const float sustain = clampf (pad.sustain, 0.0f, 1.0f);

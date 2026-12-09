@@ -240,9 +240,9 @@ Tag classifySound (const SoundFeatures& f, float note)
     {
         if (f.attackMs > 250.0f)
             return Tag::Fx;     // swells in: risers, sweeps
-        if (f.earlyHits >= 3 && f.decaySeconds < 1.0f)
+        if (f.earlyHits >= 3 && f.decaySeconds < 1.0f && f.lowRatio < 0.35f)
             return Tag::Clap;
-        if (f.brightHz > 4500.0f || (f.brightHz > 1800.0f && f.bodyRatio < 0.08f && f.decaySeconds < 0.5f))
+        if (f.brightHz > 4500.0f || (f.brightHz > 1800.0f && f.bodyRatio < 0.12f && f.decaySeconds < 0.5f))
             return f.decaySeconds < 0.15f ? Tag::Hat : (f.decaySeconds < 0.9f ? Tag::OpenHat : Tag::Cymbal);
         if (f.decaySeconds > 1.2f)
             return Tag::Fx;

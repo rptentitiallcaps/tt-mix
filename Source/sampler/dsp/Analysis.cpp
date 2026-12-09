@@ -266,9 +266,9 @@ float detectNote (const float* x, int64_t length, double sampleRate)
     if (found < 0)
         return -1.0f;
 
-    // Octave-error guard (e.g. French Horn / Brass with strong 2nd harmonic):
-    // ONLY switch to 2*found when `found` is an imperfect harmonic dip (> 0.02) and 2*found is strictly cleaner (< 60%).
-    if (found * 2 <= tauMax && cmnd[(size_t) found] > 0.02)
+    // Goertzel sub-harmonic octave-error guard (e.g. French Horn / Brass with strong 2nd harmonic):
+    // Pure sines have ~0 energy at f0/2 so they never drop; real instruments with fundamental at f0/2 snap cleanly.
+    if (found * 2 <= tauMax && w >= found * 2)
     {
         const int lo = std::max (tauMin, (int) std::floor (found * 1.94));
         const int hi = std::min (tauMax, (int) std::ceil (found * 2.06));
@@ -280,8 +280,25 @@ float detectNote (const float* x, int64_t length, double sampleRate)
                 best2Val = cmnd[(size_t) t];
                 best2 = t;
             }
-        if (best2 > 0 && best2Val < cmnd[(size_t) found] * 0.60)
-            found = best2;
+        if (best2 > 0 && best2Val < 0.25)
+        {
+            auto goertzelMag = [&] (double freqHz) {
+                const double omega = 2.0 * 3.14159265358979323846 * freqHz / sampleRate;
+                const double coeff = 2.0 * std::cos (omega);
+                double q0 = 0.0, q1 = 0.0, q2 = 0.0;
+                for (int i = 0; i < w; ++i)
+                {
+                    q0 = coeff * q1 - q2 + (double) s[i];
+                    q2 = q1;
+                    q1 = q0;
+                }
+                return std::sqrt (std::max (0.0, q1 * q1 + q2 * q2 - q1 * q2 * coeff));
+            };
+            const double m1 = goertzelMag (sampleRate / (double) found);
+            const double mHalf = goertzelMag (sampleRate / (double) best2);
+            if (m1 > 1.0e-9 && mHalf > 0.22 * m1)
+                found = best2;
+        }
     }
 
     // Parabolic refinement.

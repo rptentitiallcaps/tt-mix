@@ -3336,9 +3336,18 @@ int main (int argc, char** argv)
 
         ttmix::sampler::SoundFeatures hatRumble;
         hatRumble.seconds = 0.3; hatRumble.attackMs = 20.0f; hatRumble.decaySeconds = 0.25f;
-        hatRumble.lowRatio = 0.70f; hatRumble.bodyRatio = 0.04f; hatRumble.brightHz = 2200.0f; hatRumble.pitched = false;
+        hatRumble.lowRatio = 0.70f; hatRumble.bodyRatio = 0.04f; hatRumble.brightHz = 2200.0f; hatRumble.earlyHits = 4; hatRumble.pitched = false;
         const auto tagHR = ttmix::sampler::classifySound (hatRumble, -1.0f);
-        check (tagHR != ttmix::sampler::Tag::Kick, "SoundClass: bright hat with sub rumble is not Kick", (double) tagHR);
+        check (tagHR == ttmix::sampler::Tag::Hat || tagHR == ttmix::sampler::Tag::OpenHat,
+               "SoundClass: bright hat with sub rumble & multi-hit is Hat/OpenHat", (double) tagHR);
+
+        // Goertzel octave-error guard: C3 (130.81 Hz) with stronger 2nd harmonic C4 (261.63 Hz) must detect C3 (48), not C4 (60)
+        std::vector<float> hornSim ((size_t) sr, 0.0f);
+        for (size_t i = 0; i < hornSim.size(); ++i)
+            hornSim[i] = 0.35f * std::sin (2.0f * 3.14159265f * 130.81f * (float) i / (float) sr)
+                       + 0.70f * std::sin (2.0f * 3.14159265f * 261.63f * (float) i / (float) sr);
+        const float hornNote = ttmix::sampler::detectNote (hornSim.data(), (int64_t) hornSim.size(), sr);
+        check (std::abs (hornNote - 48.0f) < 0.5f, "Analysis: Brass/Horn C3 with strong 2nd harmonic detects C3 (48)", hornNote);
     }
 
     std::printf (failures == 0 ? "All DSP tests passed\n" : "%d DSP test(s) failed\n", failures);
