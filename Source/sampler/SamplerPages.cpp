@@ -998,6 +998,20 @@ KeysView::KeysView (SamplerEditor& e) : editor (e), keyboard (keyState, e.proc.k
         });
     };
     addAndMakeVisible (folkPresetBtn);
+
+    loadSfzBtn.setButtonText (juce::String::fromUTF8 ("N\xe1\xba\xa0P .SFZ"));
+    loadSfzBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff38bdf8));
+    loadSfzBtn.onClick = [this] {
+        sfzChooser = std::make_unique<juce::FileChooser> (juce::String::fromUTF8 ("Ch\xe1\xbb\x8dn file nh\xe1\xba\xa1" "c c\xe1\xbb\xa5 .sfz"),
+                                                          juce::File(), "*.sfz");
+        sfzChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+            [this] (const juce::FileChooser& fc) {
+                const auto f = fc.getResult();
+                if (f.existsAsFile() && editor.proc.kit.loadSfz (f) > 0)
+                    refresh();
+            });
+    };
+    addAndMakeVisible (loadSfzBtn);
     scaleBox.onChange = [this] { edit ([this] (KeysSettings& k) { k.scale = scaleBox.getSelectedId() - 1; }); };
     const char* keyNames[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
     for (int i = 0; i < 12; ++i)
@@ -1253,8 +1267,9 @@ void KeysView::resized()
     playToggle.setBounds (face.getRight() - 150, face.getY(), 150, 28);
     splitToggle.setBounds (playToggle.getX() - 8 - 70, face.getY(), 70, 28);
     multiToggle.setBounds (splitToggle.getX() - 8 - 100, face.getY(), 100, 28);
-    folkPresetBtn.setBounds (multiToggle.getX() - 8 - 76, face.getY(), 76, 28);
-    clearSound.setBounds (multiToggle.getX() - 8 - 80, face.getY(), 80, 28);
+    folkPresetBtn.setBounds (multiToggle.getX() - 8 - 74, face.getY(), 74, 28);
+    loadSfzBtn.setBounds (folkPresetBtn.getX() - 6 - 72, face.getY(), 72, 28);
+    clearSound.setBounds (loadSfzBtn.getX() - 6 - 76, face.getY(), 76, 28);
 
     auto body = face.withTrimmedTop (44);
     auto modeRow = body.removeFromTop (30);

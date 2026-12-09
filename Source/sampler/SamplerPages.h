@@ -198,7 +198,8 @@ private:
     SamplerEditor& editor;
     juce::MidiKeyboardState keyState; // the on-screen keyboard: plays the keys only
     bool hover = false;
-    juce::TextButton playToggle, multiToggle, splitToggle, folkPresetBtn, clearSound;
+    juce::TextButton playToggle, multiToggle, splitToggle, folkPresetBtn, loadSfzBtn, clearSound;
+    std::unique_ptr<juce::FileChooser> sfzChooser;
     juce::OwnedArray<juce::TextButton> modeButtons;
     juce::Slider rootKnob, glideKnob, bendKnob;
     juce::Label rootLabel, glideLabel, bendLabel, scaleLabel, keyLabel, modeLabel;

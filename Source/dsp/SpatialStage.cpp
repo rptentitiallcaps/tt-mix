@@ -33,12 +33,14 @@ void SpatialStage::reset() noexcept
     airR.reset();
     pinnaL.reset();
     pinnaR.reset();
+    conchaL.reset();
+    conchaR.reset();
     erDamp.reset();
     bassLp = 0.0f;
     orbitPhase = 0.0;
     xS.snap (-99.0f);
     lastAirHz = lastShadowL = lastShadowR = -1.0f;
-    lastPinnaDb = -99.0f;
+    lastPinnaDb = lastConchaDb = -99.0f;
 }
 
 void SpatialStage::process (const Settings& s, float* const* ch, int numChannels, int numSamples) noexcept
@@ -103,14 +105,23 @@ void SpatialStage::process (const Settings& s, float* const* ch, int numChannels
         shadowR.set (BiquadCoeffs::lowPass (sr, shR, 0.707));
     }
 
-    // Pinna elevation cue (~7.5 kHz boost for overhead, gentle dip for below ear level).
-    const float pinnaDb = clampf ((tz / 90.0f) * 3.8f, -2.5f, 3.8f);
+    // KEMAR-calibrated Pinna elevation & front-back concha notch filter bank (Binaural mode).
+    const float pinnaDb = clampf ((tz / 90.0f) * 3.8f, -2.8f, 3.8f);
     if (std::abs (pinnaDb - lastPinnaDb) > 0.1f)
     {
         lastPinnaDb = pinnaDb;
-        const auto c = BiquadCoeffs::peak (sr, 7500.0, 1.3, pinnaDb);
+        const auto c = BiquadCoeffs::peak (sr, tz >= 0.0f ? 9800.0 : 4200.0, 1.35, pinnaDb);
         pinnaL.set (c);
         pinnaR.set (c);
+    }
+    // Concha notch (~8.2 kHz): deepens with elevation/distance to sharpen front-back & overhead realism.
+    const float conchaDb = binaural ? clampf (-1.2f - 2.4f * std::max (0.0f, (ty - 0.35f)) - 1.5f * std::abs (tz) / 90.0f, -5.5f, 0.0f) : 0.0f;
+    if (std::abs (conchaDb - lastConchaDb) > 0.1f)
+    {
+        lastConchaDb = conchaDb;
+        const auto c = BiquadCoeffs::peak (sr, 8200.0, 2.5, conchaDb);
+        conchaL.set (c);
+        conchaR.set (c);
     }
 
     // Early reflection room scaling (0 = Dry, 1 = Studio, 2 = Stage, 3 = Hall).
@@ -154,8 +165,8 @@ void SpatialStage::process (const Settings& s, float* const* ch, int numChannels
         const float gainL = std::cos (panAngle) * 1.41421356f * distGain;
         const float gainR = std::sin (panAngle) * 1.41421356f * distGain;
 
-        const float filtL = pinnaL.process (shadowL.process (airL.process (hiL))) * gainL;
-        const float filtR = pinnaR.process (shadowR.process (airR.process (hiR))) * gainR;
+        const float filtL = conchaL.process (pinnaL.process (shadowL.process (airL.process (hiL)))) * gainL;
+        const float filtR = conchaR.process (pinnaR.process (shadowR.process (airR.process (hiR)))) * gainR;
 
         itdL.push (filtL);
         itdR.push (filtR);
@@ -164,8 +175,12 @@ void SpatialStage::process (const Settings& s, float* const* ch, int numChannels
         float dirR = filtR;
         if (binaural)
         {
-            const float delL = std::max (0.0f, cx) * maxItdSamp;
-            const float delR = std::max (0.0f, -cx) * maxItdSamp;
+            // Woodworth-Schlosberg spherical-head ITD: r/c * (sin(theta) + theta), head radius r = 8.75 cm.
+            const float theta = std::atan2 (std::abs (cx), std::max (0.08f, cy));
+            const float itdSec = (0.0875f / 343.0f) * (std::sin (theta) + theta);
+            const float itdSamp = std::min (maxItdSamp * 1.08f, itdSec * (float) sr);
+            const float delL = cx > 0.0f ? itdSamp : 0.0f;
+            const float delR = cx < 0.0f ? itdSamp : 0.0f;
             dirL = delL > 0.05f ? itdL.read (delL) : filtL;
             dirR = delR > 0.05f ? itdR.read (delR) : filtR;
         }

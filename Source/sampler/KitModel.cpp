@@ -1,4 +1,5 @@
 #include "KitModel.h"
+#include "dsp/SfzParser.h"
 #include "SharedSync.h"
 #include "dsp/KeyZones.h"
 #include "SampleLoader.h"
@@ -708,6 +709,58 @@ void KitModel::assignKeyZones (const std::vector<KeyZone>& zones)
         assign (slot, zones[(size_t) z].file, Tag::Keys, false);
     }
     publish();
+}
+
+int KitModel::loadSfz (const juce::File& sfzFile)
+{
+    if (! sfzFile.existsAsFile())
+        return 0;
+    const auto text = sfzFile.loadFileAsString().toStdString();
+    const auto regions = parseSfzText (text);
+    if (regions.empty())
+        return 0;
+
+    const auto baseDir = sfzFile.getParentDirectory();
+    struct Resolved { juce::File file; SfzRegion reg; };
+    std::map<int, std::vector<Resolved>> byRoot;
+    for (const auto& r : regions)
+    {
+        auto f = baseDir.getChildFile (juce::String::fromUTF8 (r.samplePath.c_str()));
+        if (! f.existsAsFile())
+            continue;
+        byRoot[r.rootNote].push_back ({ f, r });
+    }
+    if (byRoot.empty())
+        return 0;
+
+    std::vector<KeyZone> zones;
+    std::vector<std::vector<Resolved>> grouped;
+    zones.reserve ((size_t) std::min<int> (numKeyZones, (int) byRoot.size()));
+    for (auto& [root, list] : byRoot)
+    {
+        if ((int) zones.size() >= numKeyZones)
+            break;
+        std::sort (list.begin(), list.end(), [] (const Resolved& a, const Resolved& b) { return a.reg.loVel < b.reg.loVel; });
+        zones.push_back ({ list.front().file, root });
+        grouped.push_back (list);
+    }
+
+    assignKeyZones (zones);
+    for (int z = 0; z < (int) grouped.size(); ++z)
+    {
+        const int slot = keyZoneBase + z;
+        const auto& list = grouped[(size_t) z];
+        if (list.front().reg.attackSec >= 0.0f)
+            slots[(size_t) slot].settings.attackMs = juce::jlimit (0.0f, 2000.0f, list.front().reg.attackSec * 1000.0f);
+        if (list.front().reg.releaseSec >= 0.0f)
+            slots[(size_t) slot].settings.releaseMs = juce::jlimit (5.0f, 5000.0f, list.front().reg.releaseSec * 1000.0f);
+        for (int l = 1; l < maxLayers && l < (int) list.size(); ++l)
+            assignLayer (slot, l, list[(size_t) l].file);
+    }
+    keys.enabled = true;
+    keys.multi = true;
+    publish();
+    return (int) zones.size();
 }
 
 void KitModel::clearKeyZones()

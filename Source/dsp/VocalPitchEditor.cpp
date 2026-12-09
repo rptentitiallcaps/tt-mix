@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <sstream>
 #include <numeric>
 
 namespace ttmix::dsp
@@ -298,6 +300,63 @@ void VocalPitchEditor::quantizeTimingToGrid (double bpm, int subdivision) noexce
         const int newEnd = std::clamp (newStart + dur, newStart + minLen, maxEnd);
         b.renderStartSample = newStart;
         b.renderEndSample = newEnd;
+    }
+}
+
+std::string VocalPitchEditor::serializeEdits() const
+{
+    std::ostringstream oss;
+    for (const auto& b : blobs)
+    {
+        char buf[160];
+        std::snprintf (buf, sizeof (buf), "%d,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%d,%d;",
+                       b.id, b.targetMidi, b.pitchCenter, b.pitchDrift, b.vibratoScale,
+                       b.gainDb, b.formantShift, b.transitionScale,
+                       b.renderStartSample, b.renderEndSample);
+        oss << buf;
+    }
+    return oss.str();
+}
+
+void VocalPitchEditor::applySerializedEdits (const std::string& data) noexcept
+{
+    if (data.empty() || blobs.empty())
+        return;
+    const int nTotal = (int) source.size();
+    std::size_t pos = 0;
+    while (pos < data.size())
+    {
+        const std::size_t end = data.find (';', pos);
+        const std::string rec = data.substr (pos, end == std::string::npos ? std::string::npos : end - pos);
+        pos = (end == std::string::npos) ? data.size() : end + 1;
+        if (rec.empty())
+            continue;
+
+        int id = 0, rStart = -1, rEnd = -1;
+        float tMidi = 60.0f, pCen = 1.0f, pDrf = 0.0f, vib = 1.0f, gdb = 0.0f, fm = 0.0f, tr = 1.0f;
+        if (std::sscanf (rec.c_str(), "%d,%f,%f,%f,%f,%f,%f,%f,%d,%d",
+                         &id, &tMidi, &pCen, &pDrf, &vib, &gdb, &fm, &tr, &rStart, &rEnd) == 10)
+        {
+            for (auto& b : blobs)
+            {
+                if (b.id == id)
+                {
+                    b.targetMidi = std::clamp (tMidi, 24.0f, 108.0f);
+                    b.pitchCenter = std::clamp (pCen, 0.0f, 1.0f);
+                    b.pitchDrift = std::clamp (pDrf, 0.0f, 1.0f);
+                    b.vibratoScale = std::clamp (vib, 0.0f, 2.0f);
+                    b.gainDb = std::clamp (gdb, -24.0f, 12.0f);
+                    b.formantShift = std::clamp (fm, -12.0f, 12.0f);
+                    b.transitionScale = std::clamp (tr, 0.0f, 2.0f);
+                    if (rStart >= 0 && rEnd > rStart && rEnd <= nTotal)
+                    {
+                        b.renderStartSample = rStart;
+                        b.renderEndSample = rEnd;
+                    }
+                    break;
+                }
+            }
+        }
     }
 }
 

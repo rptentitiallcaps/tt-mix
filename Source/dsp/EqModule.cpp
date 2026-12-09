@@ -68,6 +68,10 @@ void EqModule::reset() noexcept
     for (auto& st : dynDetState)
         st.reset();
     dynEnv = { 0.0f, 0.0f };
+    for (auto& r : firRing)
+        r.fill (0.0f);
+    firPos = 0;
+    firDirty = true;
 }
 
 bool EqModule::advanceSmoothing() noexcept
@@ -143,6 +147,40 @@ void EqModule::updateCoeffs() noexcept
 {
     for (int b = 0; b < numBands; ++b)
         coeffs[(size_t) b] = makeCoeffs (b, current[(size_t) b], sampleRate);
+    firDirty = true;
+}
+
+void EqModule::rebuildLinearFir() noexcept
+{
+    // Symmetric 63-tap zero-phase FIR kernel sampled from the exact 8-band magnitude response (Hann-windowed).
+    constexpr int fftN = 64;
+    constexpr int halfBins = fftN / 2;
+    std::array<double, halfBins + 1> mag {};
+    for (int k = 0; k <= halfBins; ++k)
+    {
+        const double hz = std::max (5.0, (double) k * sampleRate / (double) fftN);
+        double m = 1.0;
+        for (int b = 0; b < numBands; ++b)
+        {
+            const auto& p = current[(size_t) b];
+            const bool active = bandHasGain (b) ? (std::abs (p.gainDb) > 1.0e-4f) : p.on;
+            if (active)
+                m *= coeffs[(size_t) b].magnitude (sampleRate, hz);
+        }
+        mag[(size_t) k] = std::clamp (m, 0.001, 10.0);
+    }
+
+    constexpr double pi = 3.14159265358979323846;
+    for (int n = 0; n < firTaps; ++n)
+    {
+        const int m = n - firHalf;
+        double sum = mag[0] + (m % 2 == 0 ? mag[halfBins] : -mag[halfBins]);
+        for (int k = 1; k < halfBins; ++k)
+            sum += 2.0 * mag[(size_t) k] * std::cos (2.0 * pi * (double) k * (double) m / (double) fftN);
+        const double win = 0.5 - 0.5 * std::cos (2.0 * pi * (double) n / (double) (firTaps - 1));
+        firKernel[(size_t) n] = (float) ((sum / (double) fftN) * win);
+    }
+    firDirty = false;
 }
 
 void EqModule::process (float* const* channels, int numChannels, int numSamples) noexcept
@@ -154,6 +192,33 @@ void EqModule::process (float* const* channels, int numChannels, int numSamples)
         const int n = std::min (chunk, numSamples - start);
         if (advanceSmoothing())
             updateCoeffs();
+
+        if (linearPhase)
+        {
+            if (firDirty)
+                rebuildLinearFir();
+            for (int i = 0; i < n; ++i)
+            {
+                const int wPos = firPos;
+                for (int ch = 0; ch < numChannels; ++ch)
+                {
+                    auto& ring = firRing[(size_t) ch];
+                    ring[(size_t) wPos] = channels[ch][start + i];
+                    float acc = 0.0f;
+                    int idx = wPos;
+                    for (int t = 0; t < firTaps; ++t)
+                    {
+                        acc += ring[(size_t) idx] * firKernel[(size_t) t];
+                        if (--idx < 0)
+                            idx = firTaps - 1;
+                    }
+                    channels[ch][start + i] = acc;
+                }
+                if (++firPos >= firTaps)
+                    firPos = 0;
+            }
+            continue;
+        }
 
         for (int b = 0; b < numBands; ++b)
         {

@@ -92,7 +92,8 @@ set(TTSAMPLER_DSP_SOURCES
     Source/sampler/dsp/Guide.h
     Source/sampler/dsp/Guide.cpp
     Source/sampler/dsp/KitCombo.h
-    Source/sampler/dsp/KitCombo.cpp)
+    Source/sampler/dsp/KitCombo.cpp
+    Source/sampler/dsp/SfzParser.h)
 
 # Interface font: Inter (SIL Open Font License 1.1, Helvetica-style neo-grotesque with full Vietnamese).
 juce_add_binary_data(TTMixFonts

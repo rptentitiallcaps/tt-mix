@@ -31,6 +31,7 @@
 #include "sampler/dsp/KeyZones.h"
 #include "sampler/dsp/SoundClass.h"
 #include "sampler/dsp/KitCombo.h"
+#include "sampler/dsp/SfzParser.h"
 
 #include <algorithm>
 #include <cstring>
@@ -3373,6 +3374,53 @@ int main (int argc, char** argv)
         bool vpeOk = ! vout.empty();
         for (float v : vout) if (! std::isfinite (v)) vpeOk = false;
         check (vpeOk, "VocalPitchEditor: Formant + GridSnap renders cleanly", (double) vout.size());
+
+        // Mục 2, 3, 4 unit tests: ZAI DIEU serialize round-trip, SfzParser, EQ Linear Phase
+        {
+            const std::string ser = vpe2.serializeEdits();
+            if (! vpe2.getBlobs().empty())
+            {
+                const float origFm = vpe2.getBlobs()[0].formantShift;
+                vpe2.getBlobs()[0].formantShift = 0.0f;
+                vpe2.applySerializedEdits (ser);
+                check (std::abs (vpe2.getBlobs()[0].formantShift - origFm) < 0.05f,
+                       "VocalPitchEditor: serializeEdits / applySerializedEdits round-trip", vpe2.getBlobs()[0].formantShift);
+            }
+        }
+        {
+            const std::string sfzSample =
+                "<control>\ndefault_path=Woodwinds\\Bassoon\\\n"
+                "<group> lovel=0 hivel=64 ampeg_release=1.5 // soft layer\n"
+                "<region> sample=Bassoon C3 soft.wav pitch_keycenter=c3 lokey=c3 hikey=d3\n"
+                "<region> sample=Bassoon F#4.wav key=f#4 lovel=65 hivel=127\n";
+            const auto regs = ttmix::sampler::parseSfzText (sfzSample);
+            check (regs.size() == 2
+                   && regs[0].samplePath == "Woodwinds/Bassoon/Bassoon C3 soft.wav"
+                   && regs[0].rootNote == 48
+                   && regs[1].rootNote == 66 && regs[1].loVel == 65,
+                   "SfzParser: parses default_path, spaces, note names, and velocity", (double) regs.size());
+        }
+        {
+            ttmix::dsp::EqModule eqLin;
+            eqLin.prepare (sr);
+            ttmix::dsp::EqModule::Settings es {};
+            eqLin.setTarget (es);
+            eqLin.setExtra (0, 0.0f, 0.0f, true); // Linear Phase flat
+            std::vector<float> el (2048, 0.0f), er (2048, 0.0f);
+            for (size_t i = 0; i < el.size(); ++i)
+                el[i] = er[i] = 0.5f * std::sin (2.0f * 3.14159265f * 1000.0f * (float) i / (float) sr);
+            float* ech[2] = { el.data(), er.data() };
+            eqLin.process (ech, 2, (int) el.size());
+            double sq = 0.0;
+            bool fin = true;
+            for (size_t i = 256; i < el.size(); ++i)
+            {
+                if (! std::isfinite (el[i])) fin = false;
+                sq += (double) el[i] * el[i];
+            }
+            const double rms = std::sqrt (sq / (double) (el.size() - 256));
+            check (fin && std::abs (rms - 0.5 / std::sqrt (2.0)) < 0.05, "EqModule: Linear Phase flat keeps unity gain", rms);
+        }
     }
 
     std::printf (failures == 0 ? "All DSP tests passed\n" : "%d DSP test(s) failed\n", failures);

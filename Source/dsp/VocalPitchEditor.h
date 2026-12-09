@@ -13,6 +13,7 @@
 //      with smooth Hann crossfades at boundaries.
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace ttmix::dsp
@@ -63,6 +64,10 @@ public:
 
     // Quantize blob start/end timing to the nearest 1/subdivision beat grid (never overlapping neighbors).
     void quantizeTimingToGrid (double bpm, int subdivision = 16) noexcept;
+
+    // Compact serialization of per-blob edits for DAW project ExtraState persistence.
+    std::string serializeEdits() const;
+    void applySerializedEdits (const std::string& data) noexcept;
 
     // Split one blob at samplePos (>= 20 ms each half) or join blob i with i+1.
     bool splitBlobAt (int blobIndex, int samplePos);

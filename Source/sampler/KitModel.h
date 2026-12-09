@@ -74,6 +74,7 @@ public:
         int root = -1;
     };
     void assignKeyZones (const std::vector<KeyZone>&);
+    int loadSfz (const juce::File& sfzFile);
     void clearKeyZones();
     int keyZoneCount() const;                       // zones with a file
     int getZoneRoot (int slot) const { return slots[(size_t) slot].root; }

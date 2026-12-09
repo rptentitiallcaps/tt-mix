@@ -41,11 +41,12 @@ private:
     Biquad shadowL, shadowR;
     Biquad airL, airR;
     Biquad pinnaL, pinnaR;
+    Biquad conchaL, conchaR;
     Biquad erDamp;
     float bassLp = 0.0f, bassCoef = 0.015f;
 
     Smooth xS, yS, zS, roomS, mixS;
     double orbitPhase = 0.0;
-    float lastAirHz = -1.0f, lastShadowL = -1.0f, lastShadowR = -1.0f, lastPinnaDb = -99.0f;
+    float lastAirHz = -1.0f, lastShadowL = -1.0f, lastShadowR = -1.0f, lastPinnaDb = -99.0f, lastConchaDb = -99.0f;
 };
 } // namespace ttmix::dsp

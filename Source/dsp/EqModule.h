@@ -35,19 +35,27 @@ public:
     void prepare (double sampleRate) noexcept;
     void reset() noexcept;
     void setTarget (const Settings& s) noexcept { target = s; }
-    void setExtra (int hpfSlopeIndex, float dynBand3Db, float dynBand5Db) noexcept
+    void setExtra (int hpfSlopeIndex, float dynBand3Db, float dynBand5Db, bool useLinearPhase = false) noexcept
     {
         hpfSlope = std::clamp (hpfSlopeIndex, 0, 2);
         dynAmount[0] = dynBand3Db;
         dynAmount[1] = dynBand5Db;
+        if (linearPhase != useLinearPhase)
+        {
+            linearPhase = useLinearPhase;
+            firDirty = true;
+        }
     }
     void process (float* const* channels, int numChannels, int numSamples) noexcept;
 
 private:
     static constexpr int chunk = 32;
+    static constexpr int firTaps = 63;
+    static constexpr int firHalf = firTaps / 2;
 
     bool advanceSmoothing() noexcept;
     void updateCoeffs() noexcept;
+    void rebuildLinearFir() noexcept;
 
     double sampleRate = 44100.0;
     double smoothCoef = 0.0;
@@ -61,5 +69,10 @@ private:
     std::array<BiquadState, 2> dynDetState {};
     std::array<float, 2> dynEnv { 0.0f, 0.0f };
     float dynAtt = 0.01f, dynRel = 0.001f;
+    bool linearPhase = false;
+    bool firDirty = true;
+    std::array<float, firTaps> firKernel {};
+    std::array<std::array<float, firTaps>, maxChannels> firRing {};
+    int firPos = 0;
 };
 } // namespace ttmix::dsp

@@ -31,7 +31,7 @@ public:
         for (size_t b = 0; b < (size_t) EqModule::numBands; ++b)
             s[b] = { isOn (v[b * 4]), v[b * 4 + 1], v[b * 4 + 2], v[b * 4 + 3] };
         eq.setTarget (s);
-        eq.setExtra (choiceIndex (v[32], 3), v[33], v[34]);
+        eq.setExtra (choiceIndex (v[32], 3), v[33], v[34], choiceIndex (v[35], 2) == 1);
         eq.process (ch, std::min (nch, EqModule::maxChannels), n);
     }
 
@@ -104,6 +104,7 @@ ModuleInfo makeEqInfo()
     params.push_back (P::choice ("eq_hpf_slope", "EQ HPF Slope", "HPF Slope", "12 dB|24 dB|48 dB", 0).inGroup ("HP"));
     params.push_back (P::db ("eq_dyn1", "EQ Dyn Band 1", "Dyn 250Hz", -12.0f, 12.0f, 0.0f).inGroup ("1"));
     params.push_back (P::db ("eq_dyn2", "EQ Dyn Band 3", "Dyn 3kHz", -12.0f, 12.0f, 0.0f).inGroup ("3"));
+    params.push_back (P::choice ("eq_phase", "EQ Phase", "Phase", "T\xe1\xbb\x91i thi\xe1\xbb\x83u|Tuy\xe1\xba\xbfn t\xc3\xadnh", 0));
 
     return { "eq", "EQ", "EQ", "EQ 8 b\xc4\x83ng: c\xe1\xba\xaft tr\xe1\xba\xa7m, shelf, 4 peak, l\xe1\xbb\x8d" "c cao", Category::Core,
              "eq_on", true, std::move (params), [] { return std::make_unique<EqAdapter>(); }, MeterKind::None };

@@ -230,6 +230,8 @@ void ZaiDieuPanel::toggleHostSync()
 
 void ZaiDieuPanel::commitToProcessorIfSynced()
 {
+    if (! editor.getBlobs().empty())
+        processor.setExtraState ("zaiEdits", juce::String (editor.serializeEdits()));
     if (! processor.isZaiHostSync() || editor.getNumSamples() <= 0)
         return;
     std::vector<float> rendered;
@@ -455,6 +457,11 @@ void ZaiDieuPanel::loadAudioFile()
             editor.analyze (mono.data(), n, r->sampleRate);
             for (auto& b : editor.getBlobs())
                 b.targetMidi = b.medianMidi; // start untouched until user hits AUTO PITCH or edits
+            const auto prevPath = processor.getExtraState ("zaiSourcePath");
+            if (prevPath == f.getFullPathName())
+                editor.applySerializedEdits (processor.getExtraState ("zaiEdits").toStdString());
+            else
+                processor.setExtraState ("zaiSourcePath", f.getFullPathName());
             estimateKey();
             selectedBlobIdx = editor.getBlobs().empty() ? -1 : 0;
             viewStartSec = editor.getBlobs().empty() ? 0.0 : std::max (0.0, (double) editor.getBlobs().front().startSample / editor.getSampleRate() - 0.5);
@@ -776,6 +783,37 @@ void ZaiDieuPanel::paint (juce::Graphics& g)
                 const float hAmp = std::clamp (pk / srcPeak, 0.08f, 1.0f) * 13.5f;
                 const float wx = x0 + 3.0f + (float) px;
                 g.drawVerticalLine ((int) wx, yEff - hAmp, yEff + hAmp);
+            }
+        }
+
+        // Draw fine continuous Pitch Curve inside each Melodyne blob (shows real vibrato / luyen lay!)
+        const auto& frames = editor.getFrames();
+        if (! frames.empty() && b.lastFrame > b.firstFrame)
+        {
+            const float shift = (b.targetMidi - b.medianMidi) * center;
+            const float vibScale = std::clamp (b.vibratoScale, 0.0f, 2.0f) * (1.0f - 0.5f * b.pitchDrift);
+            juce::Path pitchLine;
+            bool started = false;
+            const int fStart = std::max (0, b.firstFrame);
+            const int fEnd = std::min ((int) frames.size() - 1, b.lastFrame);
+            for (int fi = fStart; fi <= fEnd; ++fi)
+            {
+                const auto& fr = frames[(size_t) fi];
+                if (! fr.voiced)
+                    continue;
+                const double u = (b.endSample > b.startSample)
+                               ? std::clamp ((double) (fr.sampleCenter - b.startSample) / (double) (b.endSample - b.startSample), 0.0, 1.0)
+                               : 0.0;
+                const float fx = x0 + (float) u * (x1 - x0);
+                const float curMidi = b.medianMidi + shift + (fr.midiNote - b.medianMidi) * vibScale;
+                const float fy = std::clamp (yOfMidi (curMidi, r), yEff - 14.0f, yEff + 14.0f);
+                if (! started) { pitchLine.startNewSubPath (fx, fy); started = true; }
+                else           { pitchLine.lineTo (fx, fy); }
+            }
+            if (started)
+            {
+                g.setColour (juce::Colour (0xfffef08a).withAlpha (sel ? 0.98f : 0.80f));
+                g.strokePath (pitchLine, juce::PathStrokeType (1.5f));
             }
         }
 
