@@ -38,6 +38,7 @@ TTMixProcessor::TTMixProcessor()
     pSpaceRoomAmt = apvts.getRawParameterValue (ids::spaceRoomAmt);
     pSpaceMode = apvts.getRawParameterValue (ids::spaceMode);
     pSpaceMix = apvts.getRawParameterValue (ids::spaceMix);
+    pSpaceOrbit = apvts.getRawParameterValue (ids::spaceOrbit);
 
   const auto &infos = modules();
   slots.resize(infos.size());
@@ -607,6 +608,7 @@ void TTMixProcessor::processBlock(juce::AudioBuffer<float> &buffer,
             st.roomAmt = pSpaceRoomAmt != nullptr ? pSpaceRoomAmt->load() : 45.0f;
             st.mode = pSpaceMode != nullptr ? (int) std::lround (pSpaceMode->load()) : 0;
             st.mix = pSpaceMix != nullptr ? pSpaceMix->load() : 100.0f;
+            st.orbit = pSpaceOrbit != nullptr ? pSpaceOrbit->load() : 0.0f;
             spatialStage.process (st, channels, numChannels, numSamples);
         }
     }
@@ -910,6 +912,17 @@ std::unique_ptr<juce::XmlElement> TTMixProcessor::createStateXml() {
   state.setProperty(orderProperty, chainToString(getChain()), nullptr);
   state.setProperty(presetProperty, presets.getCurrentName(), nullptr);
   state.setProperty("pluginVersion", JucePlugin_VersionString, nullptr);
+  if (hubSlot != nullptr) {
+    state.setProperty("virtualBusGroup",
+                      hubSlot->busGroup.load(std::memory_order_relaxed),
+                      nullptr);
+    juce::StringArray trims;
+    auto &hub = InstanceHub::get();
+    for (int b = 0; b < InstanceHub::numBuses; ++b)
+      trims.add(juce::String(hub.bus(b).trimDb.load(std::memory_order_relaxed),
+                             2));
+    state.setProperty("virtualBusTrims", trims.joinIntoString(","), nullptr);
+  }
   return state.createXml();
 }
 
@@ -928,6 +941,19 @@ bool TTMixProcessor::loadStateFromXml(const juce::XmlElement &xml,
 
   if (tree.hasProperty(presetProperty))
     presets.setCurrentName(tree.getProperty(presetProperty).toString());
+
+  if (hubSlot != nullptr && tree.hasProperty("virtualBusGroup")) {
+    setBusGroup((int)tree.getProperty("virtualBusGroup"));
+  }
+  if (tree.hasProperty("virtualBusTrims")) {
+    const auto trims = juce::StringArray::fromTokens(
+        tree.getProperty("virtualBusTrims").toString(), ",", {});
+    auto &hub = InstanceHub::get();
+    for (int b = 0; b < InstanceHub::numBuses && b < trims.size(); ++b)
+      hub.bus(b).trimDb.store(
+          juce::jlimit(-12.0f, 6.0f, trims[b].getFloatValue()),
+          std::memory_order_relaxed);
+  }
 
   if (keepRole) {
     if (auto *param = apvts.getParameter(ids::role))

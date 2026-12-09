@@ -262,6 +262,8 @@ Tag classifySound (const SoundFeatures& f, float note)
         return Tag::Pluck;
     if (f.brightHz > 2000.0f)
         return Tag::Bell;
+    if (f.attackMs < 12.0f && f.sustain < 0.45f && f.brightHz >= 900.0f)
+        return Tag::Guitar;
     return Tag::Keys;
 }
 

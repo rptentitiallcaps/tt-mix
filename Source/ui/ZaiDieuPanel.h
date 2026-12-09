@@ -70,8 +70,10 @@ private:
     bool scaleLocked = true;
     int selectedBlobIdx = -1;
     int draggingBlobIdx = -1;
+    int dragEdgeMode = 0; // 0 = pitch vertical, 1 = left timing edge, 2 = right timing edge
     float dragStartY = 0.0f;
     float dragStartTarget = 60.0f;
+    int dragStartSample = 0;
     float lastAuditionMidi = -999.0f;
     double lastAuditionMs = 0.0;
     double scrubSec = 0.0;
@@ -85,12 +87,12 @@ private:
 
     // Top bar
     juce::Label keyTag;
-    juce::TextButton autoPitchBtn, lockScaleBtn, splitBtn, joinBtn, resetBtn, zoomOutBtn, zoomInBtn, hostSyncBtn, toMixBtn, recBtn, playBtn, loadBtn, unloadBtn, exportBtn;
+    juce::TextButton autoPitchBtn, lockScaleBtn, gridSnapBtn, splitBtn, joinBtn, resetBtn, zoomOutBtn, zoomInBtn, hostSyncBtn, toMixBtn, recBtn, playBtn, loadBtn, unloadBtn, exportBtn;
 
-    // Bottom bar: 3 style presets + 4 simplified Vietnamese sliders
+    // Bottom bar: 3 style presets + 6 simplified Vietnamese sliders
     juce::TextButton guNatBtn, guFirmBtn, guRobBtn;
-    juce::Slider slCenter, slDrift, slVib, slGain;
-    juce::Label lbCenter, lbDrift, lbVib, lbGain;
+    juce::Slider slCenter, slDrift, slVib, slGain, slFormant, slTrans;
+    juce::Label lbCenter, lbDrift, lbVib, lbGain, lbFormant, lbTrans;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ZaiDieuPanel)
 };

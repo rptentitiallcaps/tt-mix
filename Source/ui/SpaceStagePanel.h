@@ -52,9 +52,9 @@ private:
     juce::ComboBox presetBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> powerAtt;
 
-    // Right CNC bays: 4 rooms + 3 CNC rotary knobs
+    // Right CNC bays: 4 rooms + 4 CNC rotary knobs
     std::array<juce::TextButton, 4> roomBtns;
-    Knob knobZ, knobRoom, knobMix;
+    Knob knobZ, knobRoom, knobMix, knobOrbit;
 
     // Cached layout rectangles
     juce::Rectangle<float> topViewRect, frontViewRect, roomBayRect, knobBayRect, peerBayRect;

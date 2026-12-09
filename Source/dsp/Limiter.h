@@ -24,6 +24,7 @@ public:
         float ceilingDb = -1.0f;
         float releaseMs = 50.0f;
         bool autoRelease = false;
+        int style = 0; // 0 = Transparent, 1 = Punchy, 2 = Modern Loud
     };
 
     static constexpr double lookaheadMs = 1.5;

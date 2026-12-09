@@ -37,6 +37,17 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
         { utf8 ("M\xe1\xba\xb7" "c \xc4\x91\xe1\xbb\x8bnh"), -1, {}, "eq,comp,lim" },
 
         // ---- Vocal ----
+        { utf8 ("Vocal - Thu Live (< 2 ms)"), vocal,
+          { { "gate_threshold", -48 }, { "gate_range", 18 },
+            { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 90 }, { "eq_hpf_slope", 1 },
+            { eqBand (2, "freq"), 280 }, { eqBand (2, "gain"), -1.5f },
+            { eqBand (4, "freq"), 3200 }, { eqBand (4, "gain"), 1.5f },
+            { compThreshold, -18 }, { compRatio, 3.0f }, { compAttack, 8 }, { compRelease, 75 }, { compMakeup, 2.5f },
+            { "deess_freq", 6800 }, { "deess_threshold", -22 },
+            { "sat_type", 0 }, { "sat_drive", 2.0f }, { "sat_mix", 18 },
+            { "reverb_wet", 14 }, { "reverb_decay", 1.2f } },
+          "gate,eq,comp,deess,sat,reverb" },
+
         { utf8 ("Vocal - Chu\xe1\xbb\x97i chu\xe1\xba\xa9n m\xe1\xbb\x9bi"), vocal,
           { { "rider_target", -18 }, { "rider_range", 5 },
             { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 85 }, { "eq_hpf_slope", 1 },

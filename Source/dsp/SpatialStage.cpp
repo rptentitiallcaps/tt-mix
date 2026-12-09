@@ -35,6 +35,7 @@ void SpatialStage::reset() noexcept
     pinnaR.reset();
     erDamp.reset();
     bassLp = 0.0f;
+    orbitPhase = 0.0;
     xS.snap (-99.0f);
     lastAirHz = lastShadowL = lastShadowR = -1.0f;
     lastPinnaDb = -99.0f;
@@ -45,11 +46,22 @@ void SpatialStage::process (const Settings& s, float* const* ch, int numChannels
     if (! s.on || numChannels < 2 || numSamples <= 0)
         return;
 
-    const float tx = clampf (s.x, -1.0f, 1.0f);
-    const float ty = clampf (s.y, 0.05f, 1.0f);
+    float tx = clampf (s.x, -1.0f, 1.0f);
+    float ty = clampf (s.y, 0.05f, 1.0f);
     const float tz = clampf (s.z, -45.0f, 90.0f);
     const float tr = clampf (s.roomAmt / 100.0f, 0.0f, 1.0f);
     const float tm = clampf (s.mix / 100.0f, 0.0f, 1.0f);
+    const float orb = clampf (s.orbit / 100.0f, 0.0f, 1.0f);
+    if (orb > 0.005f)
+    {
+        const double hz = 0.06 + 0.44 * (double) orb; // 0.06 .. 0.50 Hz smooth 3D orbit
+        orbitPhase += kTwoPi * hz * ((double) numSamples / sr);
+        if (orbitPhase > kTwoPi)
+            orbitPhase -= kTwoPi;
+        const float rad = 0.12f + 0.45f * orb;
+        tx = clampf (tx + rad * (float) std::sin (orbitPhase), -1.0f, 1.0f);
+        ty = clampf (ty + rad * 0.45f * (float) std::cos (orbitPhase), 0.06f, 1.0f);
+    }
 
     if (xS.cur < -50.0f)
     {

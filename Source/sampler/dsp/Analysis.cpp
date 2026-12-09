@@ -138,18 +138,22 @@ bool detectKey (const float* x, int64_t length, double sampleRate, int& tonic, b
     for (int i = 0; i < size; ++i)
         window[(size_t) i] = 0.5f - 0.5f * std::cos (2.0f * juce::MathConstants<float>::pi * (float) i / size);
 
-    // Bin -> pitch class, for 100..2000 Hz.
+    // Bin -> pitch class, for 65..2000 Hz (also track bass-root chroma 65..260 Hz for Relative Major/Minor).
     std::vector<int> pcOf ((size_t) size / 2 + 1, -1);
+    std::vector<bool> isBassBin ((size_t) size / 2 + 1, false);
     for (int k = 1; k <= size / 2; ++k)
     {
         const double hz = k * sampleRate / size;
-        if (hz >= 100.0 && hz <= 2000.0)
+        if (hz >= 65.0 && hz <= 2000.0)
+        {
             pcOf[(size_t) k] = ((int) std::lround (12.0 * std::log2 (hz / 440.0)) + 69) % 12;
+            isBassBin[(size_t) k] = (hz <= 260.0);
+        }
     }
 
-    std::array<double, 12> chroma {};
+    std::array<double, 12> chroma {}, bassChroma {};
     const int64_t end = std::min<int64_t> (length, (int64_t) (60.0 * sampleRate));
-    double total = 0.0, energy = 0.0;
+    double total = 0.0, bassTotal = 0.0, energy = 0.0;
     for (int64_t pos = 0; pos + size <= end; pos += step)
     {
         std::fill (buf.begin(), buf.end(), 0.0f);
@@ -162,8 +166,14 @@ bool detectKey (const float* x, int64_t length, double sampleRate, int& tonic, b
         for (int k = 1; k <= size / 2; ++k)
             if (pcOf[(size_t) k] >= 0)
             {
-                chroma[(size_t) pcOf[(size_t) k]] += buf[(size_t) k];
+                const int pc = pcOf[(size_t) k];
+                chroma[(size_t) pc] += buf[(size_t) k];
                 total += buf[(size_t) k];
+                if (isBassBin[(size_t) k])
+                {
+                    bassChroma[(size_t) pc] += buf[(size_t) k];
+                    bassTotal += buf[(size_t) k];
+                }
             }
     }
     if (total <= 0.0 || energy / (double) end < 1.0e-7)
@@ -193,9 +203,11 @@ bool detectKey (const float* x, int64_t length, double sampleRate, int& tonic, b
 
     double best = -2.0;
     for (int t = 0; t < 12; ++t)
+    {
+        const double bassBonus = bassTotal > 1.0e-9 ? 0.08 * (bassChroma[(size_t) t] / bassTotal) : 0.0;
         for (int m = 0; m < 2; ++m)
         {
-            const double r = pearson (m == 0 ? major : minorP, t);
+            const double r = pearson (m == 0 ? major : minorP, t) + bassBonus;
             if (r > best)
             {
                 best = r;
@@ -203,6 +215,7 @@ bool detectKey (const float* x, int64_t length, double sampleRate, int& tonic, b
                 minor = m == 1;
             }
         }
+    }
     return best > 0.3;
 }
 

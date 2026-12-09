@@ -3348,6 +3348,31 @@ int main (int argc, char** argv)
                        + 0.70f * std::sin (2.0f * 3.14159265f * 261.63f * (float) i / (float) sr);
         const float hornNote = ttmix::sampler::detectNote (hornSim.data(), (int64_t) hornSim.size(), sr);
         check (std::abs (hornNote - 48.0f) < 0.5f, "Analysis: Brass/Horn C3 with strong 2nd harmonic detects C3 (48)", hornNote);
+
+        // Phase A/B/C checks: SpatialStage Auto-Orbit, VocalPitchEditor Formant+GridSnap, Limiter Modern Loud
+        ttmix::dsp::SpatialStage spOrb; spOrb.prepare (sr);
+        std::vector<float> ol (4096, 0.3f), orr (4096, 0.3f);
+        for (size_t i = 0; i < ol.size(); ++i) ol[i] = orr[i] = 0.35f * std::sin (2.0f * 3.14159265f * 440.0f * (float) i / (float) sr);
+        float* och[2] = { ol.data(), orr.data() };
+        ttmix::dsp::SpatialStage::Settings os; os.on = true; os.orbit = 70.0f; os.mix = 100.0f;
+        spOrb.process (os, och, 2, (int) ol.size());
+        bool orbOk = true;
+        for (float v : ol) if (! std::isfinite (v)) orbOk = false;
+        check (orbOk, "SpatialStage: Auto-Orbit 3D stays finite", 1.0);
+
+        ttmix::dsp::VocalPitchEditor vpe2;
+        vpe2.analyze (ol.data(), (int) ol.size(), sr);
+        if (! vpe2.getBlobs().empty())
+        {
+            vpe2.getBlobs()[0].formantShift = 4.0f;
+            vpe2.getBlobs()[0].transitionScale = 1.5f;
+            vpe2.quantizeTimingToGrid (120.0, 16);
+        }
+        std::vector<float> vout;
+        vpe2.render (vout);
+        bool vpeOk = ! vout.empty();
+        for (float v : vout) if (! std::isfinite (v)) vpeOk = false;
+        check (vpeOk, "VocalPitchEditor: Formant + GridSnap renders cleanly", (double) vout.size());
     }
 
     std::printf (failures == 0 ? "All DSP tests passed\n" : "%d DSP test(s) failed\n", failures);

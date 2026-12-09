@@ -1,4 +1,5 @@
 #include "SpaceStagePanel.h"
+#include "dsp/TrackClassifier.h"
 #include "PluginProcessor.h"
 #include "dsp/MixRules.h"
 
@@ -31,7 +32,8 @@ SpaceStagePanel::SpaceStagePanel (TTMixProcessor& p)
     : processor (p),
       knobZ (p.getApvts(), ids::spaceZ, "CAO (Z)"),
       knobRoom (p.getApvts(), ids::spaceRoomAmt, utf8 ("PH\xc3\x92NG")),
-      knobMix (p.getApvts(), ids::spaceMix, "MIX 3D")
+      knobMix (p.getApvts(), ids::spaceMix, "MIX 3D"),
+      knobOrbit (p.getApvts(), ids::spaceOrbit, "ORBIT")
 {
     powerBtn.setButtonText (utf8 ("B\xe1\xba\xacT 3D"));
     powerBtn.setClickingTogglesState (true);
@@ -93,6 +95,7 @@ SpaceStagePanel::SpaceStagePanel (TTMixProcessor& p)
     addAndMakeVisible (knobZ);
     addAndMakeVisible (knobRoom);
     addAndMakeVisible (knobMix);
+    addAndMakeVisible (knobOrbit);
 
     startTimerHz (20);
 }
@@ -251,10 +254,11 @@ void SpaceStagePanel::resized()
     knobBayRect = kBay.toFloat();
     auto kInner = kBay.reduced (6, 8);
     kInner.removeFromTop (18);
-    const int kw = kInner.getWidth() / 3;
+    const int kw = kInner.getWidth() / 4;
     knobZ.setBounds (kInner.removeFromLeft (kw).reduced (1));
     knobRoom.setBounds (kInner.removeFromLeft (kw).reduced (1));
-    knobMix.setBounds (kInner.reduced (1));
+    knobMix.setBounds (kInner.removeFromLeft (kw).reduced (1));
+    knobOrbit.setBounds (kInner.reduced (1));
 
     side.removeFromTop (8);
     peerBayRect = side.toFloat();
@@ -406,14 +410,18 @@ void SpaceStagePanel::drawAsciiTopView (juce::Graphics& g, juce::Rectangle<float
         g.drawText (name, (int) (px - 50), (int) (py + zOff - rad - 15), 100, 13, juce::Justification::centred);
     };
 
-    // Draw peer DAW tracks from InstanceHub
+    // Draw peer DAW tracks from InstanceHub (with Virtual Bus tag!)
     auto& hub = InstanceHub::get();
     for (int i = 0; i < InstanceHub::maxSlots; ++i)
     {
         auto& s = hub.at (i);
         if (&s == processor.getHubSlot() || ! s.used.load())
             continue;
-        drawOrb (s.spaceX.load(), s.spaceY.load(), s.spaceZ.load(), hub.getName (i),
+        const int bg = s.busGroup.load (std::memory_order_relaxed);
+        const juce::String tag = bg >= 0 && bg < InstanceHub::numBuses
+                               ? (hub.getName (i) + " [" + dsp::busGroupName ((dsp::BusGroup) bg) + "]")
+                               : hub.getName (i);
+        drawOrb (s.spaceX.load(), s.spaceY.load(), s.spaceZ.load(), tag,
                  juce::Colour (s.colourArgb.load (std::memory_order_relaxed)), false);
     }
 

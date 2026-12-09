@@ -44,6 +44,10 @@ struct NoteBlob
     float vibratoScale = 1.0f;   // 0..2: 1.0 preserves original vibrato / luyen lay
     float gainDb = 0.0f;         // -24..+12 dB
     float timeScale = 1.0f;      // 0.5..2.0
+    float formantShift = 0.0f;   // -12..+12 semitones independent vocal-tract formant shift
+    float transitionScale = 1.0f;// 0..2: scales adaptive transition curve duration
+    int renderStartSample = -1;  // -1 = use startSample; >= 0 = timing-edited start
+    int renderEndSample = -1;    // -1 = use endSample; >= 0 = timing-edited end
 };
 
 class VocalPitchEditor
@@ -56,6 +60,9 @@ public:
 
     // Snap every blob's targetMidi to the nearest note in the chosen key/scale.
     void snapAllToScale (int keyTonic, Scale scale) noexcept;
+
+    // Quantize blob start/end timing to the nearest 1/subdivision beat grid (never overlapping neighbors).
+    void quantizeTimingToGrid (double bpm, int subdivision = 16) noexcept;
 
     // Split one blob at samplePos (>= 20 ms each half) or join blob i with i+1.
     bool splitBlobAt (int blobIndex, int samplePos);

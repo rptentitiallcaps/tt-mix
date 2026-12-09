@@ -216,6 +216,7 @@ private:
   std::atomic<float> *pSpaceRoomAmt = nullptr;
   std::atomic<float> *pSpaceMode = nullptr;
   std::atomic<float> *pSpaceMix = nullptr;
+  std::atomic<float> *pSpaceOrbit = nullptr;
   dsp::SpatialStage spatialStage;
 
   std::vector<Slot> slots;

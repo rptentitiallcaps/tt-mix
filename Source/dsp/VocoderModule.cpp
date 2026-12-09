@@ -101,7 +101,16 @@ public:
                     midiHz[(size_t) midiCount++] = midiToHz ((float) note);
 
         static constexpr int chordSizes[] = { 1, 2, 2, 3, 3 };
-        static constexpr float chordNotes[5][3] = { { 0, 0, 0 }, { 0, -12, 0 }, { 0, 7, 0 }, { 0, 4, 7 }, { 0, 3, 7 } };
+        static constexpr float chordRatios[5][3] = {
+            { 1.0f, 1.0f, 1.0f },
+            { 1.0f, 0.5f, 1.0f },
+            { 1.0f, 1.4983071f, 1.0f },
+            { 1.0f, 1.2599210f, 1.4983071f },
+            { 1.0f, 1.1892071f, 1.4983071f }
+        };
+        const int pitchCount = chordSizes[chordIndex];
+        const float invSqrtPitch = 1.0f / std::sqrt ((float) pitchCount);
+        const float invSqrtMidi = midiCount > 0 ? 1.0f / std::sqrt ((float) midiCount) : 1.0f;
 
         for (int i = 0; i < n; ++i)
         {
@@ -109,24 +118,22 @@ public:
             if (nch > 1)
                 m = 0.5f * (m + ch[1][i]);
 
-            if (det.push (m) && det.isVoiced())
-                targetLogHz = std::log (det.getHz());
-            logHz += glideCoef * (targetLogHz - logHz);
-
             float c = 0.0f;
             if (mode == Pitch)
             {
-                const int count = chordSizes[chordIndex];
-                for (int k = 0; k < count; ++k)
-                    c += saw (k, std::exp (logHz) * std::pow (2.0f, chordNotes[chordIndex][k] / 12.0f));
-                c /= std::sqrt ((float) count);
+                if (det.push (m) && det.isVoiced())
+                    targetLogHz = std::log (det.getHz());
+                logHz += glideCoef * (targetLogHz - logHz);
+                const float baseHz = std::exp (logHz);
+                for (int k = 0; k < pitchCount; ++k)
+                    c += saw (k, baseHz * chordRatios[chordIndex][k]);
+                c *= invSqrtPitch;
             }
             else if (mode == Midi)
             {
                 for (int k = 0; k < midiCount; ++k)
                     c += saw (k, midiHz[(size_t) k]);
-                if (midiCount > 0)
-                    c /= std::sqrt ((float) midiCount);
+                c *= invSqrtMidi;
             }
             else if (mode == Sidechain)
             {

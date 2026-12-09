@@ -100,9 +100,10 @@ void Limiter::reset() noexcept
 void Limiter::setParams (const Params& p) noexcept
 {
     params = p;
-    releaseCoef = std::exp (-1.0 / (std::max (1.0f, p.releaseMs) * 0.001 * sampleRate));
-    autoFastCoef = std::exp (-1.0 / (0.025 * sampleRate));
-    autoSlowCoef = std::exp (-1.0 / (0.350 * sampleRate));
+    const float relScale = p.style == 1 ? 0.65f : (p.style == 2 ? 0.45f : 1.0f);
+    releaseCoef = std::exp (-1.0 / (std::max (1.0f, p.releaseMs * relScale) * 0.001 * sampleRate));
+    autoFastCoef = std::exp (-1.0 / ((p.style == 2 ? 0.014 : 0.025) * sampleRate));
+    autoSlowCoef = std::exp (-1.0 / ((p.style == 1 ? 0.220 : 0.350) * sampleRate));
     inputGainTarget = p.enabled ? std::pow (10.0f, p.inputGainDb / 20.0f) : 1.0f;
     ceilingTarget = std::pow (10.0f, std::min (0.0f, p.ceilingDb) / 20.0f);
 }

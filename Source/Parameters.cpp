@@ -180,6 +180,8 @@ AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
                                                         StringArray { "Headphone 3D", "Speaker Stereo" }, 0));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::spaceMix, 1 }, "3D Space Mix",
                                                        NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::spaceOrbit, 1 }, "3D Space Orbit",
+                                                       NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f));
 
   return layout;
 }

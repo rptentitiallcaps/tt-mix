@@ -981,12 +981,20 @@ KeysView::KeysView (SamplerEditor& e) : editor (e), keyboard (keyState, e.proc.k
     folkPresetBtn.setColour (juce::TextButton::buttonColourId, ui::colours::accent);
     folkPresetBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff0b0d11));
     folkPresetBtn.onClick = [this] {
-        edit ([] (KeysSettings& k) {
-            k.mode = 2;          // Slide / Legato (Dan Bau, Dan Nhi, Sao Truc)
-            k.glideMs = 75.0f;
-            k.bendRange = 5;     // ±5 semitones expressive pitch bend
-            if (k.scale == 0)
-                k.scale = (int) Scale::PentaNorth;
+        juce::PopupMenu menu;
+        menu.addItem (1, juce::String::fromUTF8 ("\xc4\x90\xc3\xa0n nh\xe1\xbb\x8b (C\xc3\xb2)  -  Ng\xc5\xa9 cung Nam, Luy\xe1\xba\xbfn 85ms"));
+        menu.addItem (2, juce::String::fromUTF8 ("\xc4\x90\xc3\xa0n tranh  -  Ng\xc5\xa9 cung B\xe1\xba\xaf" "c, Poly nh\xe1\xba\xa5n d\xc3\xa2y"));
+        menu.addItem (3, juce::String::fromUTF8 ("\xc4\x90\xc3\xa0n b\xe1\xba\xa7u  -  Ng\xc5\xa9 cung Nam, Luy\xe1\xba\xbfn r\xe1\xbb\x99ng \xc2\xb1" "5 st"));
+        menu.addItem (4, juce::String::fromUTF8 ("S\xc3\xa1o m\xc3\xa8o / Ti\xc3\xaau  -  Ng\xc5\xa9 cung O\xc3\xa1n, Luy\xe1\xba\xbfn h\xc6\xa1i"));
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&folkPresetBtn), [this] (int ch) {
+            if (ch == 1)
+                edit ([] (KeysSettings& k) { k.mode = 2; k.glideMs = 85.0f; k.bendRange = 2; k.scale = (int) Scale::PentaSouth; });
+            else if (ch == 2)
+                edit ([] (KeysSettings& k) { k.mode = 0; k.glideMs = 0.0f; k.bendRange = 2; k.scale = (int) Scale::PentaNorth; });
+            else if (ch == 3)
+                edit ([] (KeysSettings& k) { k.mode = 2; k.glideMs = 140.0f; k.bendRange = 5; k.scale = (int) Scale::PentaSouth; });
+            else if (ch == 4)
+                edit ([] (KeysSettings& k) { k.mode = 1; k.glideMs = 65.0f; k.bendRange = 3; k.scale = (int) Scale::PentaOan; });
         });
     };
     addAndMakeVisible (folkPresetBtn);

@@ -25,6 +25,7 @@ public:
         float roomAmt = 45.0f;  // 0..100 %
         int mode = 0;           // 0 = Headphone 3D (Binaural), 1 = Speaker (Stereo-safe)
         float mix = 100.0f;     // 0..100 %
+        float orbit = 0.0f;     // 0..100 % Auto-Orbit 3D LFO speed/radius (0 = off)
     };
 
     void prepare (double sampleRate);
@@ -44,6 +45,7 @@ private:
     float bassLp = 0.0f, bassCoef = 0.015f;
 
     Smooth xS, yS, zS, roomS, mixS;
+    double orbitPhase = 0.0;
     float lastAirHz = -1.0f, lastShadowL = -1.0f, lastShadowR = -1.0f, lastPinnaDb = -99.0f;
 };
 } // namespace ttmix::dsp

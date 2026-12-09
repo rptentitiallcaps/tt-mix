@@ -276,6 +276,31 @@ void VocalPitchEditor::snapAllToScale (int keyTonic, Scale scale) noexcept
         b.targetMidi = nearestScaleMidi (b.medianMidi, keyTonic, scale);
 }
 
+void VocalPitchEditor::quantizeTimingToGrid (double bpm, int subdivision) noexcept
+{
+    if (blobs.empty() || sr <= 0.0 || bpm <= 20.0 || subdivision <= 0)
+        return;
+    const double gridSec = (60.0 / bpm) * (4.0 / (double) subdivision);
+    const double gridSamp = gridSec * sr;
+    const int minLen = std::max (64, (int) std::lround (sr * 0.025));
+    const int nTotal = (int) source.size();
+
+    for (size_t i = 0; i < blobs.size(); ++i)
+    {
+        auto& b = blobs[i];
+        const int curStart = b.renderStartSample >= 0 ? b.renderStartSample : b.startSample;
+        const int curEnd = b.renderEndSample > curStart ? b.renderEndSample : b.endSample;
+        const int dur = std::max (minLen, curEnd - curStart);
+        const int snapped = (int) std::lround (std::round ((double) curStart / gridSamp) * gridSamp);
+        const int minStart = i > 0 ? (blobs[i - 1].renderEndSample > 0 ? blobs[i - 1].renderEndSample : blobs[i - 1].endSample) : 0;
+        const int maxEnd = (i + 1 < blobs.size()) ? blobs[i + 1].startSample : nTotal;
+        const int newStart = std::clamp (snapped, minStart, std::max (minStart, maxEnd - minLen));
+        const int newEnd = std::clamp (newStart + dur, newStart + minLen, maxEnd);
+        b.renderStartSample = newStart;
+        b.renderEndSample = newEnd;
+    }
+}
+
 std::vector<int> VocalPitchEditor::findPitchMarks (const float* x, int start, int end,
                                                    const std::vector<PitchFrame>& fr, int hop, double sampleRate)
 {
@@ -367,7 +392,11 @@ void VocalPitchEditor::render (std::vector<float>& output) const
     for (size_t bi = 0; bi < blobs.size(); ++bi)
     {
         const auto& b = blobs[bi];
-        const int len = b.endSample - b.startSample;
+        const int srcLen = b.endSample - b.startSample;
+        const int rStart = b.renderStartSample >= 0 ? std::clamp (b.renderStartSample, 0, nTotal) : b.startSample;
+        const int rEnd = b.renderEndSample > rStart ? std::clamp (b.renderEndSample, rStart, nTotal) : b.endSample;
+        const int len = rEnd - rStart;
+        const bool needsTiming = (rStart != b.startSample || rEnd != b.endSample);
         const float shiftSemis = (b.targetMidi - b.medianMidi) * std::clamp (b.pitchCenter, 0.0f, 1.0f);
         const float blobGain = std::pow (10.0f, b.gainDb / 20.0f);
 
@@ -388,13 +417,15 @@ void VocalPitchEditor::render (std::vector<float>& output) const
             nextEdgeShift = 0.5f * (ns + shiftSemis);
         }
 
-        // Also synthesize when an adjacent dragged blob requires curving our boundary into its midpoint!
-        const bool needsTransition = std::abs (prevEdgeShift - shiftSemis) > 0.08f
-                                  || std::abs (nextEdgeShift - shiftSemis) > 0.08f;
+        const bool needsTransition = (b.transitionScale > 0.01f)
+                                  && (std::abs (prevEdgeShift - shiftSemis) > 0.08f
+                                      || std::abs (nextEdgeShift - shiftSemis) > 0.08f);
         const bool needsPitch = std::abs (shiftSemis) > 0.08f
                              || std::abs (b.vibratoScale - 1.0f) > 0.02f
                              || b.pitchDrift > 0.05f
-                             || needsTransition;
+                             || std::abs (b.formantShift) > 0.08f
+                             || needsTransition
+                             || needsTiming;
 
         if (! needsPitch)
         {
@@ -413,17 +444,34 @@ void VocalPitchEditor::render (std::vector<float>& output) const
             continue;
         }
 
-        if (len <= 64)
+        if (len <= 64 || srcLen <= 64)
             continue;
 
-        // Adaptive S-curve transition duration: 14..65 ms scaled by pitch jump |dSemi|, capped at 30% of blob length.
+        if (needsTiming)
+        {
+            const int effFade0 = std::min (fadeSamples, srcLen / 2);
+            for (int i = b.startSample; i < b.endSample && i < nTotal; ++i)
+            {
+                float w = 1.0f;
+                if (effFade0 > 0 && i - b.startSample < effFade0)
+                    w = 0.5f * (1.0f - std::cos (kPi * (float) (i - b.startSample) / (float) effFade0));
+                else if (effFade0 > 0 && b.endSample - 1 - i < effFade0)
+                    w = 0.5f * (1.0f - std::cos (kPi * (float) (b.endSample - 1 - i) / (float) effFade0));
+                output[(size_t) i] *= (1.0f - w);
+            }
+        }
+
+        const float trScale = std::clamp (b.transitionScale, 0.0f, 2.0f);
         auto adaptiveTrans = [&] (float edgeDiffSemis) {
-            const float ms = std::clamp (14.0f + 10.0f * std::abs (edgeDiffSemis), 14.0f, 65.0f);
+            if (trScale <= 0.01f)
+                return 0;
+            const float ms = std::clamp ((14.0f + 10.0f * std::abs (edgeDiffSemis)) * trScale, 8.0f, 110.0f);
             const int target = (int) std::lround (sr * (double) ms * 0.001);
-            return std::clamp (target, 64, std::max (64, (int) (len * 0.30)));
+            return std::clamp (target, 64, std::max (64, (int) (len * 0.35)));
         };
         const int prevTransSamples = adaptiveTrans (2.0f * (shiftSemis - prevEdgeShift));
         const int nextTransSamples = adaptiveTrans (2.0f * (nextEdgeShift - shiftSemis));
+        const double formantRatio = std::pow (2.0, (double) std::clamp (b.formantShift, -12.0f, 12.0f) / 12.0);
 
         // Pad pitch-mark search by ~1 period on both ends so edge grains never repeat boundary marks.
         const int markPad = std::min (windowSize, (int) std::lround (sr / 80.0));
@@ -436,24 +484,25 @@ void VocalPitchEditor::render (std::vector<float>& output) const
         std::vector<float> synth ((size_t) len, 0.0f);
         std::vector<float> norm ((size_t) len, 0.0f);
 
-        // TD-PSOLA synthesis over the blob's sample range.
-        double synPos = (double) b.startSample;
-        while (synPos < (double) b.endSample)
+        // TD-PSOLA synthesis over the blob's (possibly timing-shifted) sample range.
+        double synPos = (double) rStart;
+        while (synPos < (double) rEnd)
         {
             const int curSample = (int) std::lround (synPos);
-            const int fi = std::clamp (curSample / std::max (1, hopSize), 0, (int) frames.size() - 1);
+            const double u = std::clamp ((synPos - (double) rStart) / (double) len, 0.0, 1.0);
+            const int srcLookup = b.startSample + (int) std::lround (u * (double) srcLen);
+            const int fi = std::clamp (srcLookup / std::max (1, hopSize), 0, (int) frames.size() - 1);
             const float origMidi = frames[(size_t) fi].voiced ? frames[(size_t) fi].midiNote : b.medianMidi;
 
-            // Separate vibrato/deviation from median and scale it cleanly (preserves Vietnamese luyen lay).
             float localShift = shiftSemis;
-            const int dStart = curSample - b.startSample;
-            const int dEnd = b.endSample - curSample;
-            if (dStart < prevTransSamples)
+            const int dStart = curSample - rStart;
+            const int dEnd = rEnd - curSample;
+            if (prevTransSamples > 0 && dStart < prevTransSamples)
             {
                 const float t = 0.5f * (1.0f - std::cos (kPi * (float) std::max (0, dStart) / (float) prevTransSamples));
                 localShift = prevEdgeShift + (shiftSemis - prevEdgeShift) * t;
             }
-            else if (dEnd < nextTransSamples)
+            else if (nextTransSamples > 0 && dEnd < nextTransSamples)
             {
                 const float t = 0.5f * (1.0f - std::cos (kPi * (float) std::max (0, dEnd) / (float) nextTransSamples));
                 localShift = nextEdgeShift + (shiftSemis - nextEdgeShift) * t;
@@ -466,12 +515,11 @@ void VocalPitchEditor::render (std::vector<float>& output) const
             const float origF0 = std::clamp (midiToHz (origMidi), 55.0f, 1200.0f);
             const int localPeriod = std::clamp ((int) std::lround (sr / (double) origF0), 16, windowSize);
 
-            // Find nearest source pitch mark to synPos.
-            auto it = std::lower_bound (srcMarks.begin(), srcMarks.end(), curSample);
+            auto it = std::lower_bound (srcMarks.begin(), srcMarks.end(), srcLookup);
             int mIdx = (int) std::distance (srcMarks.begin(), it);
             if (mIdx > 0 && (mIdx >= (int) srcMarks.size()
-                             || std::abs (srcMarks[(size_t) (mIdx - 1)] - curSample)
-                                    < std::abs (srcMarks[(size_t) mIdx] - curSample)))
+                             || std::abs (srcMarks[(size_t) (mIdx - 1)] - srcLookup)
+                                    < std::abs (srcMarks[(size_t) mIdx] - srcLookup)))
                 --mIdx;
             mIdx = std::clamp (mIdx, 0, (int) srcMarks.size() - 1);
             const int m = srcMarks[(size_t) mIdx];
@@ -479,39 +527,47 @@ void VocalPitchEditor::render (std::vector<float>& output) const
 
             for (int k = -halfWin; k <= halfWin; ++k)
             {
-                const int srcIdx = m + k;
-                const int dstIdx = (curSample - b.startSample) + k;
-                if (srcIdx >= 0 && srcIdx < nTotal && dstIdx >= 0 && dstIdx < len)
-                {
-                    const float win = 0.5f * (1.0f + std::cos (kPi * (float) k / (float) halfWin));
-                    synth[(size_t) dstIdx] += source[(size_t) srcIdx] * win;
-                    norm[(size_t) dstIdx] += win;
-                }
+                const int dstIdx = (curSample - rStart) + k;
+                if (dstIdx < 0 || dstIdx >= len)
+                    continue;
+                const double srcF = (double) m + (double) k * formantRatio;
+                const int s0 = (int) std::floor (srcF);
+                if (s0 < 0 || s0 + 1 >= nTotal)
+                    continue;
+                const float frac = (float) (srcF - (double) s0);
+                const float sVal = source[(size_t) s0] + frac * (source[(size_t) (s0 + 1)] - source[(size_t) s0]);
+                const float win = 0.5f * (1.0f + std::cos (kPi * (float) k / (float) halfWin));
+                synth[(size_t) dstIdx] += sVal * win;
+                norm[(size_t) dstIdx] += win;
             }
             synPos += targetPeriod;
         }
 
         // Preserve original blob RMS energy so pitch-shifted vocal stays full and round.
         double origSq = 0.0, synSq = 0.0;
-        for (int j = 0; j < len && (b.startSample + j) < nTotal; ++j)
+        for (int j = 0; j < srcLen && (b.startSample + j) < nTotal; ++j)
         {
             const float o = source[(size_t) (b.startSample + j)];
+            origSq += (double) o * (double) o;
+        }
+        for (int j = 0; j < len && (rStart + j) < nTotal; ++j)
+        {
+            const float o = needsTiming ? 0.0f : source[(size_t) (rStart + j)];
             const float nv = norm[(size_t) j];
             const float alpha = std::clamp ((nv - 0.10f) / 0.35f, 0.0f, 1.0f);
             const float s = o * (1.0f - alpha) + (synth[(size_t) j] / std::max (nv, 0.25f)) * alpha;
-            origSq += (double) o * (double) o;
             synSq += (double) s * (double) s;
         }
         const float rmsMatch = (synSq > 1.0e-9 && origSq > 1.0e-9)
-                                   ? std::clamp ((float) std::sqrt (origSq / synSq), 0.72f, 1.38f)
+                                   ? std::clamp ((float) std::sqrt ((origSq / (double) srcLen) / (synSq / (double) len)), 0.72f, 1.38f)
                                    : 1.0f;
 
-        // Smooth norm-blended TD-PSOLA mix (eliminates 1-sample threshold clicks).
+        // Smooth norm-blended TD-PSOLA mix at [rStart, rEnd).
         const int effFade = std::min (fadeSamples, len / 2);
-        for (int j = 0; j < len && (b.startSample + j) < nTotal; ++j)
+        for (int j = 0; j < len && (rStart + j) < nTotal; ++j)
         {
-            const int outIdx = b.startSample + j;
-            const float dry = source[(size_t) outIdx];
+            const int outIdx = rStart + j;
+            const float dry = needsTiming ? 0.0f : source[(size_t) outIdx];
             const float nv = norm[(size_t) j];
             const float alpha = std::clamp ((nv - 0.10f) / 0.35f, 0.0f, 1.0f);
             const float wet = (synth[(size_t) j] / std::max (nv, 0.25f)) * rmsMatch;

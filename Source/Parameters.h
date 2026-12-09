@@ -47,6 +47,7 @@ inline const juce::String compMix{"comp_mix"};
     inline const juce::String spaceRoomAmt { "space_room_amt" };
     inline const juce::String spaceMode { "space_mode" };
     inline const juce::String spaceMix { "space_mix" };
+    inline const juce::String spaceOrbit { "space_orbit" };
 }
 
 struct EqBandDefault {

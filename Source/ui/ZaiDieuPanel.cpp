@@ -50,6 +50,21 @@ ZaiDieuPanel::ZaiDieuPanel (TTMixProcessor& p) : processor (p)
     lockScaleBtn.onClick = [this] { scaleLocked = lockScaleBtn.getToggleState(); repaint(); };
     addAndMakeVisible (lockScaleBtn);
 
+    gridSnapBtn.setButtonText (utf8 ("C\xc4\x82N NH\xe1\xbb\x8aP"));
+    gridSnapBtn.setTooltip (utf8 ("C\xc4\x83n th\xe1\xbb\x9di \xc4\x91i\xe1\xbb\x83m c\xc3\xa1" "c n\xe1\xbb\x91t theo l\xc6\xb0\xe1\xbb\x9bi 1/16 BPM c\xe1\xbb\xa7" "a DAW"));
+    gridSnapBtn.onClick = [this]
+    {
+        if (editor.getBlobs().empty())
+            return;
+        pushUndo();
+        const auto sync = SharedSync::get().readSong();
+        const double bpm = (sync.valid && sync.bpm > 40.0) ? sync.bpm : 120.0;
+        editor.quantizeTimingToGrid (bpm, 16);
+        commitToProcessorIfSynced();
+        repaint();
+    };
+    addAndMakeVisible (gridSnapBtn);
+
     splitBtn.setButtonText (utf8 ("T\xc3\x81" "CH"));
     splitBtn.onClick = [this] { splitSelected(); };
     addAndMakeVisible (splitBtn);
@@ -84,7 +99,7 @@ ZaiDieuPanel::ZaiDieuPanel (TTMixProcessor& p) : processor (p)
     toMixBtn.setVisible (isStandalone);
 
     setWantsKeyboardFocus (true);
-    for (auto* b : { &autoPitchBtn, &lockScaleBtn, &splitBtn, &joinBtn, &resetBtn, &zoomOutBtn, &zoomInBtn,
+    for (auto* b : { &autoPitchBtn, &lockScaleBtn, &gridSnapBtn, &splitBtn, &joinBtn, &resetBtn, &zoomOutBtn, &zoomInBtn,
                      &hostSyncBtn, &toMixBtn, &recBtn, &playBtn, &loadBtn, &unloadBtn, &exportBtn })
         b->setWantsKeyboardFocus (false);
 
@@ -143,10 +158,12 @@ ZaiDieuPanel::ZaiDieuPanel (TTMixProcessor& p) : processor (p)
         l.setColour (juce::Label::textColourId, colours::textDim);
         addAndMakeVisible (l);
     };
-    initSl (slCenter, lbCenter, "CHU\xe1\xba\xa8N N\xe1\xbb\x90T", 0.0, 100.0, 70.0, "%");
-    initSl (slDrift,  lbDrift,  "TH\xe1\xba\xb2NG H\xc6\xa0I", 0.0, 100.0, 15.0, "%");
-    initSl (slVib,    lbVib,    "LUY\xe1\xba\xbeN L\xc3\x81Y",   0.0, 150.0, 100.0, "%");
-    initSl (slGain,   lbGain,   "TO / NH\xe1\xbb\x8e",       -12.0, 6.0, 0.0, " dB");
+    initSl (slCenter,  lbCenter,  "CHU\xe1\xba\xa8N N\xe1\xbb\x90T", 0.0, 100.0, 70.0, "%");
+    initSl (slDrift,   lbDrift,   "TH\xe1\xba\xb2NG H\xc6\xa0I", 0.0, 100.0, 15.0, "%");
+    initSl (slVib,     lbVib,     "LUY\xe1\xba\xbeN L\xc3\x81Y",   0.0, 150.0, 100.0, "%");
+    initSl (slGain,    lbGain,    "TO / NH\xe1\xbb\x8e",       -12.0, 6.0, 0.0, " dB");
+    initSl (slFormant, lbFormant, "FORMANT",                  -12.0, 12.0, 0.0, " st");
+    initSl (slTrans,   lbTrans,   "M\xe1\xbb\x80M N\xe1\xbb\x90I", 0.0, 200.0, 100.0, "%");
     startTimerHz (20);
 }
 
@@ -516,8 +533,14 @@ void ZaiDieuPanel::resetAll()
     {
         b.targetMidi = b.medianMidi;
         b.gainDb = 0.0f;
+        b.formantShift = 0.0f;
+        b.transitionScale = 1.0f;
+        b.renderStartSample = -1;
+        b.renderEndSample = -1;
     }
     slGain.setValue (0.0, juce::dontSendNotification);
+    slFormant.setValue (0.0, juce::dontSendNotification);
+    slTrans.setValue (100.0, juce::dontSendNotification);
     commitToProcessorIfSynced();
     repaint();
 }
@@ -535,14 +558,19 @@ void ZaiDieuPanel::syncSlidersToBlobs()
     const float c = (float) slCenter.getValue() / 100.0f;
     const float d = (float) slDrift.getValue() / 100.0f;
     const float v = (float) slVib.getValue() / 100.0f;
+    const float tr = (float) slTrans.getValue() / 100.0f;
     for (auto& b : editor.getBlobs())
     {
         b.pitchCenter = c;
         b.pitchDrift = d;
         b.vibratoScale = v;
+        b.transitionScale = tr;
     }
     if (juce::isPositiveAndBelow (selectedBlobIdx, (int) editor.getBlobs().size()))
+    {
         editor.getBlobs()[(size_t) selectedBlobIdx].gainDb = (float) slGain.getValue();
+        editor.getBlobs()[(size_t) selectedBlobIdx].formantShift = (float) slFormant.getValue();
+    }
     repaint();
 }
 
@@ -583,8 +611,10 @@ int ZaiDieuPanel::hitTestBlob (juce::Point<float> p) const noexcept
     for (int i = 0; i < (int) blobs.size(); ++i)
     {
         const auto& b = blobs[(size_t) i];
-        const float x0 = xOfTime ((double) b.startSample / sr, r);
-        const float x1 = std::max (x0 + 16.0f, xOfTime ((double) b.endSample / sr, r));
+        const int rStart = b.renderStartSample >= 0 ? b.renderStartSample : b.startSample;
+        const int rEnd = b.renderEndSample > rStart ? b.renderEndSample : b.endSample;
+        const float x0 = xOfTime ((double) rStart / sr, r);
+        const float x1 = std::max (x0 + 16.0f, xOfTime ((double) rEnd / sr, r));
         const float eff = b.medianMidi + (b.targetMidi - b.medianMidi) * center;
         const float y = yOfMidi (eff, r);
         if (p.x >= x0 - 4.0f && p.x <= x1 + 4.0f && std::abs (p.y - y) <= 17.0f)
@@ -710,8 +740,10 @@ void ZaiDieuPanel::paint (juce::Graphics& g)
     for (int i = 0; i < (int) blobs.size(); ++i)
     {
         const auto& b = blobs[(size_t) i];
-        const double t0 = (double) b.startSample / sr;
-        const double t1 = (double) b.endSample / sr;
+        const int rStart = b.renderStartSample >= 0 ? b.renderStartSample : b.startSample;
+        const int rEnd = b.renderEndSample > rStart ? b.renderEndSample : b.endSample;
+        const double t0 = (double) rStart / sr;
+        const double t1 = (double) rEnd / sr;
         if (t1 < viewStartSec || t0 > viewStartSec + viewDurSec)
             continue;
 
@@ -781,13 +813,15 @@ void ZaiDieuPanel::resized()
     top.removeFromLeft (3);
     autoPitchBtn.setBounds (top.removeFromLeft (82).reduced (1));
     top.removeFromLeft (3);
-    lockScaleBtn.setBounds (top.removeFromLeft (72).reduced (1));
-    top.removeFromLeft (3);
-    splitBtn.setBounds (top.removeFromLeft (50).reduced (1));
+    lockScaleBtn.setBounds (top.removeFromLeft (64).reduced (1));
     top.removeFromLeft (2);
-    joinBtn.setBounds (top.removeFromLeft (42).reduced (1));
+    gridSnapBtn.setBounds (top.removeFromLeft (64).reduced (1));
     top.removeFromLeft (2);
-    resetBtn.setBounds (top.removeFromLeft (46).reduced (1));
+    splitBtn.setBounds (top.removeFromLeft (44).reduced (1));
+    top.removeFromLeft (2);
+    joinBtn.setBounds (top.removeFromLeft (38).reduced (1));
+    top.removeFromLeft (2);
+    resetBtn.setBounds (top.removeFromLeft (40).reduced (1));
     top.removeFromLeft (4);
     zoomOutBtn.setBounds (top.removeFromLeft (24).reduced (1));
     zoomInBtn.setBounds (top.removeFromLeft (24).reduced (1));
@@ -819,18 +853,20 @@ void ZaiDieuPanel::resized()
     guFirmBtn.setBounds (guArea.removeFromLeft (gw).reduced (1));
     guRobBtn.setBounds (guArea.reduced (1));
 
-    bot.removeFromLeft (8);
-    const int sw = bot.getWidth() / 4;
+    bot.removeFromLeft (6);
+    const int sw = bot.getWidth() / 6;
     auto placeSl = [&] (juce::Slider& s, juce::Label& l)
     {
-        auto cell = bot.removeFromLeft (sw).reduced (4, 2);
+        auto cell = bot.removeFromLeft (sw).reduced (3, 2);
         l.setBounds (cell.removeFromTop (14));
         s.setBounds (cell);
     };
-    placeSl (slCenter, lbCenter);
-    placeSl (slDrift,  lbDrift);
-    placeSl (slVib,    lbVib);
-    placeSl (slGain,   lbGain);
+    placeSl (slCenter,  lbCenter);
+    placeSl (slDrift,   lbDrift);
+    placeSl (slVib,     lbVib);
+    placeSl (slGain,    lbGain);
+    placeSl (slFormant, lbFormant);
+    placeSl (slTrans,   lbTrans);
 }
 
 void ZaiDieuPanel::mouseDown (const juce::MouseEvent& e)
@@ -887,9 +923,31 @@ void ZaiDieuPanel::mouseDown (const juce::MouseEvent& e)
     pushUndo();
     draggingBlobIdx = idx;
     dragStartY = e.position.y;
-    dragStartTarget = editor.getBlobs()[(size_t) idx].targetMidi;
-    lastAuditionMidi = dragStartTarget;
-    slGain.setValue (editor.getBlobs()[(size_t) idx].gainDb, juce::dontSendNotification);
+    const auto& curB = editor.getBlobs()[(size_t) idx];
+    const double sr = std::max (1.0, editor.getSampleRate());
+    const int rStart = curB.renderStartSample >= 0 ? curB.renderStartSample : curB.startSample;
+    const int rEnd = curB.renderEndSample > rStart ? curB.renderEndSample : curB.endSample;
+    const float bx0 = xOfTime ((double) rStart / sr, r);
+    const float bx1 = std::max (bx0 + 16.0f, xOfTime ((double) rEnd / sr, r));
+    if (std::abs (e.position.x - bx0) <= 6.0f)
+    {
+        dragEdgeMode = 1;
+        dragStartSample = rStart;
+    }
+    else if (std::abs (e.position.x - bx1) <= 6.0f)
+    {
+        dragEdgeMode = 2;
+        dragStartSample = rEnd;
+    }
+    else
+    {
+        dragEdgeMode = 0;
+        dragStartTarget = curB.targetMidi;
+    }
+    lastAuditionMidi = curB.targetMidi;
+    slGain.setValue (curB.gainDb, juce::dontSendNotification);
+    slFormant.setValue (curB.formantShift, juce::dontSendNotification);
+    slTrans.setValue (curB.transitionScale * 100.0, juce::dontSendNotification);
     repaint();
 }
 
@@ -898,11 +956,46 @@ void ZaiDieuPanel::mouseDrag (const juce::MouseEvent& e)
     if (! juce::isPositiveAndBelow (draggingBlobIdx, (int) editor.getBlobs().size()))
         return;
     const auto r = rollBounds();
+    auto& blobs = editor.getBlobs();
+    auto& b = blobs[(size_t) draggingBlobIdx];
+
+    if (dragEdgeMode == 1 || dragEdgeMode == 2)
+    {
+        const double sr = std::max (1.0, editor.getSampleRate());
+        const int nTotal = editor.getNumSamples();
+        const int minLen = std::max (64, (int) std::lround (sr * 0.025));
+        const int curStart = b.renderStartSample >= 0 ? b.renderStartSample : b.startSample;
+        const int curEnd = b.renderEndSample > curStart ? b.renderEndSample : b.endSample;
+        const int dragSample = (int) std::lround (timeOfX (e.position.x, r) * sr);
+        const int prevBound = draggingBlobIdx > 0
+            ? (blobs[(size_t) draggingBlobIdx - 1].renderEndSample > 0
+                   ? blobs[(size_t) draggingBlobIdx - 1].renderEndSample
+                   : blobs[(size_t) draggingBlobIdx - 1].endSample)
+            : 0;
+        const int nextBound = (draggingBlobIdx + 1 < (int) blobs.size())
+            ? (blobs[(size_t) draggingBlobIdx + 1].renderStartSample >= 0
+                   ? blobs[(size_t) draggingBlobIdx + 1].renderStartSample
+                   : blobs[(size_t) draggingBlobIdx + 1].startSample)
+            : nTotal;
+        if (dragEdgeMode == 1)
+        {
+            b.renderStartSample = std::clamp (dragSample, prevBound, std::max (prevBound, curEnd - minLen));
+            b.renderEndSample = curEnd;
+        }
+        else
+        {
+            b.renderStartSample = curStart;
+            b.renderEndSample = std::clamp (dragSample, std::min (nextBound, curStart + minLen), nextBound);
+        }
+        repaint();
+        return;
+    }
+
     const float dy = e.position.y - dragStartY;
     const float dMidi = -(dy / std::max (1.0f, r.getHeight() - 24.0f)) * (maxMidi - minMidi);
     const float raw = juce::jlimit (minMidi, maxMidi, dragStartTarget + dMidi);
     const float snapped = (float) snapNote (raw);
-    editor.getBlobs()[(size_t) draggingBlobIdx].targetMidi = snapped;
+    b.targetMidi = snapped;
 
     // Audition on Drag: play crisp 350 ms snippet whenever note changes (throttled 120 ms).
     const double nowMs = juce::Time::getMillisecondCounterHiRes();
