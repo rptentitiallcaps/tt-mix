@@ -291,7 +291,7 @@ void ZaiDieuPanel::zoomTimeline (double factor, double anchorSec)
     const double totalSec = editor.getNumSamples() > 0 ? (double) editor.getNumSamples() / sr : 12.0;
     const double maxDur = std::max (12.0, totalSec);
     const double oldDur = viewDurSec;
-    const double newDur = std::clamp (oldDur * factor, 1.0, maxDur);
+    const double newDur = std::clamp (oldDur * factor, 0.5, maxDur);
     const double anchor = anchorSec >= 0.0 ? anchorSec : (viewStartSec + oldDur * 0.5);
     const double rel = oldDur > 1.0e-6 ? (anchor - viewStartSec) / oldDur : 0.5;
     viewDurSec = newDur;
@@ -584,10 +584,10 @@ int ZaiDieuPanel::hitTestBlob (juce::Point<float> p) const noexcept
     {
         const auto& b = blobs[(size_t) i];
         const float x0 = xOfTime ((double) b.startSample / sr, r);
-        const float x1 = std::max (x0 + 10.0f, xOfTime ((double) b.endSample / sr, r));
+        const float x1 = std::max (x0 + 16.0f, xOfTime ((double) b.endSample / sr, r));
         const float eff = b.medianMidi + (b.targetMidi - b.medianMidi) * center;
         const float y = yOfMidi (eff, r);
-        if (p.x >= x0 - 3.0f && p.x <= x1 + 3.0f && std::abs (p.y - y) <= 11.0f)
+        if (p.x >= x0 - 4.0f && p.x <= x1 + 4.0f && std::abs (p.y - y) <= 17.0f)
             return i;
     }
     return -1;
@@ -678,6 +678,35 @@ void ZaiDieuPanel::paint (juce::Graphics& g)
             srcPeak = std::max (srcPeak, std::abs (src[i]));
     }
 
+    // Draw smart adaptive Melodyne-style pitch transition S-curves connecting close adjacent blobs.
+    for (int i = 0; i + 1 < (int) blobs.size(); ++i)
+    {
+        const auto& b0 = blobs[(size_t) i];
+        const auto& b1 = blobs[(size_t) (i + 1)];
+        const double gapSec = (double) (b1.startSample - b0.endSample) / sr;
+        if (gapSec > 0.075)
+            continue;
+        const double tEnd0 = (double) b0.endSample / sr;
+        const double tStart1 = (double) b1.startSample / sr;
+        if (tStart1 < viewStartSec || tEnd0 > viewStartSec + viewDurSec)
+            continue;
+
+        const float eff0 = b0.medianMidi + (b0.targetMidi - b0.medianMidi) * center;
+        const float eff1 = b1.medianMidi + (b1.targetMidi - b1.medianMidi) * center;
+        const float y0 = yOfMidi (eff0, r);
+        const float y1 = yOfMidi (eff1, r);
+        const float px0 = std::max (xOfTime ((double) b0.startSample / sr, r) + 16.0f, xOfTime (tEnd0, r));
+        const float px1 = xOfTime (tStart1, r);
+        const float midX = 0.5f * (px0 + px1);
+        const float span = std::max (8.0f, std::abs (px1 - px0) * 0.5f + 10.0f);
+
+        juce::Path curve;
+        curve.startNewSubPath (px0 - 6.0f, y0);
+        curve.cubicTo (midX + span * 0.15f, y0, midX - span * 0.15f, y1, px1 + 6.0f, y1);
+        g.setColour (colours::accent.withAlpha (0.85f));
+        g.strokePath (curve, juce::PathStrokeType (2.0f));
+    }
+
     for (int i = 0; i < (int) blobs.size(); ++i)
     {
         const auto& b = blobs[(size_t) i];
@@ -687,23 +716,23 @@ void ZaiDieuPanel::paint (juce::Graphics& g)
             continue;
 
         const float x0 = xOfTime (t0, r);
-        const float x1 = std::max (x0 + 10.0f, xOfTime (t1, r));
+        const float x1 = std::max (x0 + 16.0f, xOfTime (t1, r));
         const float eff = b.medianMidi + (b.targetMidi - b.medianMidi) * center;
         const float yEff = yOfMidi (eff, r);
         const float err = std::abs (eff - (float) snapNote (eff));
         const auto col = err < 0.15f ? colours::good : (err < 0.35f ? colours::accent : juce::Colour (0xffef4444));
         const bool sel = (i == selectedBlobIdx);
 
-        const auto box = juce::Rectangle<float> (x0, yEff - 10.0f, x1 - x0, 20.0f);
-        g.setColour (col.withAlpha (sel ? 0.36f : 0.20f));
-        g.fillRoundedRectangle (box, 6.0f);
+        const auto box = juce::Rectangle<float> (x0, yEff - 16.0f, x1 - x0, 32.0f);
+        g.setColour (col.withAlpha (sel ? 0.38f : 0.22f));
+        g.fillRoundedRectangle (box, 7.0f);
 
         // Draw real audio waveform envelope inside each Melodyne blob!
         if (! src.empty() && b.endSample > b.startSample)
         {
-            const int bw = std::max (2, (int) (x1 - x0) - 4);
+            const int bw = std::max (2, (int) (x1 - x0) - 6);
             const int nBlobSamp = b.endSample - b.startSample;
-            g.setColour (col.withAlpha (sel ? 0.90f : 0.72f));
+            g.setColour (col.withAlpha (sel ? 0.92f : 0.76f));
             for (int px = 0; px < bw; px += 2)
             {
                 const int sA = b.startSample + (int) ((int64_t) px * nBlobSamp / bw);
@@ -712,14 +741,14 @@ void ZaiDieuPanel::paint (juce::Graphics& g)
                 const int step = std::max (1, (sB - sA) / 16);
                 for (int s = std::max (0, sA); s < sB; s += step)
                     pk = std::max (pk, std::abs (src[(size_t) s]));
-                const float hAmp = std::clamp (pk / srcPeak, 0.08f, 1.0f) * 8.5f;
-                const float wx = x0 + 2.0f + (float) px;
+                const float hAmp = std::clamp (pk / srcPeak, 0.08f, 1.0f) * 13.5f;
+                const float wx = x0 + 3.0f + (float) px;
                 g.drawVerticalLine ((int) wx, yEff - hAmp, yEff + hAmp);
             }
         }
 
         g.setColour (sel ? juce::Colours::white : col);
-        g.drawRoundedRectangle (box, 6.0f, sel ? 1.8f : 1.2f);
+        g.drawRoundedRectangle (box, 7.0f, sel ? 2.0f : 1.3f);
     }
 
     // Scrub cursor & live playhead line

@@ -346,7 +346,8 @@ namespace
         const auto mid = mixToMono (in, numChannels, length);
         const auto cuts = detectTransients (mid.data(), length, sampleRate, 0.5f);
         const auto outLength = (int64_t) std::llround ((double) length * timeRatio);
-        const int fade = std::max (8, (int) (0.005 * sampleRate));
+        const int fadeOut = std::max (8, (int) (0.005 * sampleRate));
+        const int fadeIn  = std::max (4, (int) (0.0015 * sampleRate));
         for (int c = 0; c < numChannels; ++c)
             out[c].assign ((size_t) outLength, 0.0f);
 
@@ -361,10 +362,29 @@ namespace
             for (int64_t j = 0; j < count && os + j < outLength; ++j)
             {
                 float g = 1.0f;
-                if (cut && j > count - fade)
-                    g = (float) (count - j) / (float) fade;
+                if (i > 0 && j < fadeIn)
+                    g *= (float) (0.5 - 0.5 * std::cos (pi * (double) j / (double) fadeIn));
+                if (cut && j > count - fadeOut)
+                    g *= (float) (0.5 - 0.5 * std::cos (pi * (double) (count - j) / (double) fadeOut));
                 for (int c = 0; c < numChannels; ++c)
                     out[c][(size_t) (os + j)] += g * readAt (in[c], (double) s + (double) j * pitch);
+            }
+        }
+
+        // Transparent soft safety ceiling at -0.3 dBFS (0.966) so brickwalled breaks never clip.
+        constexpr float knee = 0.88f;
+        constexpr float ceiling = 0.966f;
+        constexpr float range = ceiling - knee;
+        for (int c = 0; c < numChannels; ++c)
+        {
+            for (float& v : out[c])
+            {
+                const float av = std::abs (v);
+                if (av > knee)
+                {
+                    const float shaped = knee + range * std::tanh ((av - knee) / range);
+                    v = v >= 0.0f ? shaped : -shaped;
+                }
             }
         }
     }
@@ -404,6 +424,35 @@ namespace
             }
         }
         normalise (out, numChannels, wsum, 1.0f);
+
+        // Compensate uncorrelated granular overlap RMS drop (clamped to safe 0.5x..2.0x) + soft ceiling.
+        if (! gs.freeze && length > 0 && outLength > 0)
+        {
+            double inSq = 0.0, outSq = 0.0;
+            for (int c = 0; c < numChannels; ++c)
+            {
+                for (int64_t i = 0; i < length; ++i) inSq += (double) in[c][(size_t) i] * in[c][(size_t) i];
+                for (int64_t i = 0; i < outLength; ++i) outSq += (double) out[c][(size_t) i] * out[c][(size_t) i];
+            }
+            const double inRms = std::sqrt (inSq / (double) (numChannels * length));
+            const double outRms = std::sqrt (outSq / (double) (numChannels * outLength));
+            if (inRms > 1e-5 && outRms > 1e-5)
+            {
+                const float makeup = (float) std::clamp (inRms / outRms, 0.5, 2.0);
+                constexpr float knee = 0.88f, ceiling = 0.966f, range = ceiling - knee;
+                for (int c = 0; c < numChannels; ++c)
+                    for (float& v : out[c])
+                    {
+                        v *= makeup;
+                        const float av = std::abs (v);
+                        if (av > knee)
+                        {
+                            const float shaped = knee + range * std::tanh ((av - knee) / range);
+                            v = v >= 0.0f ? shaped : -shaped;
+                        }
+                    }
+            }
+        }
     }
 }
 

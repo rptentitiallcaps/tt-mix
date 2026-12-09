@@ -219,12 +219,13 @@ Tag classifySound (const SoundFeatures& f, float note)
     if (f.seconds <= 0.0 || f.decaySeconds <= 0.0f)
         return Tag::Other;
 
-    // A short low boom whose pitch falls: kick.
-    if (f.pitchDropSemis > 7.0f && f.decaySeconds < 0.6f && (f.lowRatio > 0.25f || (note >= 0.0f && note < 45.0f)))
+    // A short low boom whose pitch falls: kick (never high-frequency hats with sub rumble).
+    if (f.pitchDropSemis > 7.0f && f.decaySeconds < 0.6f && f.brightHz < 1400.0f
+        && (f.lowRatio > 0.25f || (note >= 0.0f && note < 45.0f)))
         return Tag::Kick;
 
-    // Mostly under 120 Hz: kick, 808 or bass.
-    if (f.lowRatio > 0.45f)
+    // Mostly under 120 Hz and genuinely dark (< 1400 Hz): kick, 808 or bass.
+    if (f.lowRatio > 0.45f && f.brightHz < 1400.0f)
     {
         if (f.decaySeconds < 0.6f || (f.pitchDropSemis > 7.0f && f.decaySeconds < 1.0f))
             return Tag::Kick;
@@ -232,7 +233,7 @@ Tag classifySound (const SoundFeatures& f, float note)
     }
 
     // Noisy hits with a snare body (the analysis may still hear a pitch in the body).
-    if (f.bodyRatio > 0.12f && f.brightHz > 2500.0f && f.decaySeconds < 0.7f)
+    if (f.bodyRatio > 0.10f && f.brightHz > 1900.0f && f.decaySeconds < 0.7f)
         return f.earlyHits >= 3 ? Tag::Clap : Tag::Snare;
 
     if (! f.pitched)
@@ -241,7 +242,7 @@ Tag classifySound (const SoundFeatures& f, float note)
             return Tag::Fx;     // swells in: risers, sweeps
         if (f.earlyHits >= 3 && f.decaySeconds < 1.0f)
             return Tag::Clap;
-        if (f.brightHz > 4500.0f)
+        if (f.brightHz > 4500.0f || (f.brightHz > 1800.0f && f.bodyRatio < 0.08f && f.decaySeconds < 0.5f))
             return f.decaySeconds < 0.15f ? Tag::Hat : (f.decaySeconds < 0.9f ? Tag::OpenHat : Tag::Cymbal);
         if (f.decaySeconds > 1.2f)
             return Tag::Fx;

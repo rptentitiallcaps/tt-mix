@@ -13,14 +13,24 @@ namespace
     constexpr int fftSize = 1 << fftOrder;
     constexpr int hop = fluxHop;
 
-    // Last zero crossing at or before `position` (within maxDistance), else the position.
+    // Last zero crossing at or before `position` (within maxDistance), else minimum-amplitude sample.
     int64_t zeroCrossingBefore (const float* x, int64_t length, int64_t position, int maxDistance)
     {
         position = std::clamp<int64_t> (position, 0, length - 1);
+        int64_t minPos = position;
+        float minAmp = std::abs (x[position]);
         for (int64_t i = position; i > 0 && position - i <= maxDistance; --i)
+        {
             if ((x[i - 1] <= 0.0f && x[i] > 0.0f) || (x[i - 1] >= 0.0f && x[i] < 0.0f))
-                return i;
-        return position;
+                return std::abs (x[i - 1]) < std::abs (x[i]) ? (i - 1) : i;
+            const float a = std::abs (x[i]);
+            if (a < minAmp)
+            {
+                minAmp = a;
+                minPos = i;
+            }
+        }
+        return minPos;
     }
 
     // Moves a rough onset (from the STFT frame) to where the level actually jumps. Measured on
@@ -74,9 +84,15 @@ std::vector<float> spectralFlux (const float* x, int64_t length)
     for (int f = 0; f < numFrames; ++f)
     {
         const float* src = x + (int64_t) f * hop;
+        // Remove local DC offset so DC-biased signals never cause false spectral leakage transients.
+        double dcSum = 0.0;
+        for (int i = 0; i < fftSize; ++i)
+            dcSum += src[i];
+        const float dc = (float) (dcSum / (double) fftSize);
+
         std::fill (buf.begin(), buf.end(), 0.0f);
         for (int i = 0; i < fftSize; ++i)
-            buf[(size_t) i] = src[i] * window[(size_t) i];
+            buf[(size_t) i] = (src[i] - dc) * window[(size_t) i];
         fft.performFrequencyOnlyForwardTransform (buf.data(), true);
         float sum = 0.0f;
         const float invHalf = 1.0f / (float) (fftSize / 2);
@@ -119,7 +135,7 @@ std::vector<int64_t> detectTransients (const float* x, int64_t length, double sa
     // Adaptive threshold: moving median of ~0.1 s on each side.
     const int half = std::max (3, (int) std::lround (0.1 * sampleRate / hop));
     const float factor = 1.2f + 2.3f * (1.0f - sensitivity);
-    const float offset = (float) mean * (0.05f + 0.9f * (1.0f - sensitivity));
+    const float offset = std::max (0.15f, (float) mean * (0.05f + 0.9f * (1.0f - sensitivity)));
     std::vector<float> scratch;
     const auto minGap = (int64_t) (minGapMs * 0.001 * sampleRate);
 
@@ -148,7 +164,7 @@ std::vector<int64_t> detectTransients (const float* x, int64_t length, double sa
         // the window: the change is centred around 3/4 of the window.
         const int64_t estimate = (int64_t) f * hop + fftSize * 3 / 4 - hop;
         int64_t pos = refineOnset (x, length, estimate);
-        pos = zeroCrossingBefore (x, length, pos, (int) (0.002 * sampleRate));
+        pos = zeroCrossingBefore (x, length, pos, (int) (0.006 * sampleRate));
 
         if (! hits.empty() && pos - hits.back().pos < minGap)
         {

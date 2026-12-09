@@ -3315,6 +3315,31 @@ int main (int argc, char** argv)
         check (cNhi.matched && cNhi.instrument == 15 && cNhi.bus == BusGroup::Music, "TrackClassifier: Dan nhi -> MUSIC bus (Folk)", (double) cNhi.instrument);
         check (cFx.matched && cFx.instrument == 16 && cFx.bus == BusGroup::Fx, "TrackClassifier: Riser FX -> FX bus", (double) cFx.bus);
     }
+    {
+        // Regression checks from empirical benchmark: Slicer DC immunity, Stretch::Beat 0-clip, SoundClass Hat-with-rumble
+        const double sr = 48000.0;
+        std::vector<float> dcSine ((size_t) sr * 2, 0.0f);
+        for (size_t i = 0; i < dcSine.size(); ++i)
+            dcSine[i] = 0.5f + 0.2f * std::sin (2.0f * 3.14159265f * 220.0f * (float) i / (float) sr);
+        const auto dcSlices = ttmix::sampler::detectTransients (dcSine.data(), (int64_t) dcSine.size(), sr, 0.5f, 30.0);
+        check (dcSlices.size() <= 2, "Slicer: DC +0.5 steady sine produces no false slices", (double) dcSlices.size());
+
+        std::vector<float> hotIn[2] { std::vector<float> ((size_t) sr, 0.0f), std::vector<float> ((size_t) sr, 0.0f) };
+        for (size_t i = 0; i < hotIn[0].size(); ++i)
+            hotIn[0][i] = hotIn[1][i] = 0.99f * std::sin (2.0f * 3.14159265f * 150.0f * (float) i / (float) sr);
+        std::vector<float> hotOut[2];
+        ttmix::sampler::StretchJob jb; jb.mode = ttmix::sampler::StretchMode::Beat; jb.timeRatio = 1.25;
+        const bool okB = ttmix::sampler::renderStretch (hotIn, 2, (int64_t) hotIn[0].size(), sr, jb, hotOut);
+        float maxB = 0.0f;
+        for (float v : hotOut[0]) maxB = std::max (maxB, std::abs (v));
+        check (okB && maxB <= 1.0f, "Stretch::Beat: hot input stays <= 0 dBFS (0 clip)", maxB);
+
+        ttmix::sampler::SoundFeatures hatRumble;
+        hatRumble.seconds = 0.3; hatRumble.attackMs = 20.0f; hatRumble.decaySeconds = 0.25f;
+        hatRumble.lowRatio = 0.70f; hatRumble.bodyRatio = 0.04f; hatRumble.brightHz = 2200.0f; hatRumble.pitched = false;
+        const auto tagHR = ttmix::sampler::classifySound (hatRumble, -1.0f);
+        check (tagHR != ttmix::sampler::Tag::Kick, "SoundClass: bright hat with sub rumble is not Kick", (double) tagHR);
+    }
 
     std::printf (failures == 0 ? "All DSP tests passed\n" : "%d DSP test(s) failed\n", failures);
     return failures == 0 ? 0 : 1;

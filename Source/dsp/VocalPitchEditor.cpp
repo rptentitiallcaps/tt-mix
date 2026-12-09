@@ -363,19 +363,18 @@ void VocalPitchEditor::render (std::vector<float>& output) const
 
     const int nTotal = (int) source.size();
     const int fadeSamples = std::max (64, (int) std::lround (sr * 0.015)); // 15 ms smooth Hann crossfade
-    const int transSamples = std::max (64, (int) std::lround (sr * 0.022)); // 22 ms Melodyne-style pitch transition
 
     for (size_t bi = 0; bi < blobs.size(); ++bi)
     {
         const auto& b = blobs[bi];
+        const int len = b.endSample - b.startSample;
         const float shiftSemis = (b.targetMidi - b.medianMidi) * std::clamp (b.pitchCenter, 0.0f, 1.0f);
-        const bool needsPitch = std::abs (shiftSemis) > 0.08f || std::abs (b.vibratoScale - 1.0f) > 0.02f || b.pitchDrift > 0.05f;
         const float blobGain = std::pow (10.0f, b.gainDb / 20.0f);
 
-        // Smooth pitch transition targets when adjacent blobs are close (< 60 ms apart).
+        // Smart adaptive pitch transition targets when adjacent blobs are close (< 75 ms apart).
         float prevEdgeShift = shiftSemis;
         float nextEdgeShift = shiftSemis;
-        const int maxGap = (int) std::lround (sr * 0.060);
+        const int maxGap = (int) std::lround (sr * 0.075);
         if (bi > 0 && (b.startSample - blobs[bi - 1].endSample) <= maxGap)
         {
             const auto& pb = blobs[bi - 1];
@@ -388,6 +387,14 @@ void VocalPitchEditor::render (std::vector<float>& output) const
             const float ns = (nb.targetMidi - nb.medianMidi) * std::clamp (nb.pitchCenter, 0.0f, 1.0f);
             nextEdgeShift = 0.5f * (ns + shiftSemis);
         }
+
+        // Also synthesize when an adjacent dragged blob requires curving our boundary into its midpoint!
+        const bool needsTransition = std::abs (prevEdgeShift - shiftSemis) > 0.08f
+                                  || std::abs (nextEdgeShift - shiftSemis) > 0.08f;
+        const bool needsPitch = std::abs (shiftSemis) > 0.08f
+                             || std::abs (b.vibratoScale - 1.0f) > 0.02f
+                             || b.pitchDrift > 0.05f
+                             || needsTransition;
 
         if (! needsPitch)
         {
@@ -406,9 +413,17 @@ void VocalPitchEditor::render (std::vector<float>& output) const
             continue;
         }
 
-        const int len = b.endSample - b.startSample;
         if (len <= 64)
             continue;
+
+        // Adaptive S-curve transition duration: 14..65 ms scaled by pitch jump |dSemi|, capped at 30% of blob length.
+        auto adaptiveTrans = [&] (float edgeDiffSemis) {
+            const float ms = std::clamp (14.0f + 10.0f * std::abs (edgeDiffSemis), 14.0f, 65.0f);
+            const int target = (int) std::lround (sr * (double) ms * 0.001);
+            return std::clamp (target, 64, std::max (64, (int) (len * 0.30)));
+        };
+        const int prevTransSamples = adaptiveTrans (2.0f * (shiftSemis - prevEdgeShift));
+        const int nextTransSamples = adaptiveTrans (2.0f * (nextEdgeShift - shiftSemis));
 
         // Pad pitch-mark search by ~1 period on both ends so edge grains never repeat boundary marks.
         const int markPad = std::min (windowSize, (int) std::lround (sr / 80.0));
@@ -433,14 +448,14 @@ void VocalPitchEditor::render (std::vector<float>& output) const
             float localShift = shiftSemis;
             const int dStart = curSample - b.startSample;
             const int dEnd = b.endSample - curSample;
-            if (dStart < transSamples)
+            if (dStart < prevTransSamples)
             {
-                const float t = 0.5f * (1.0f - std::cos (kPi * (float) std::max (0, dStart) / (float) transSamples));
+                const float t = 0.5f * (1.0f - std::cos (kPi * (float) std::max (0, dStart) / (float) prevTransSamples));
                 localShift = prevEdgeShift + (shiftSemis - prevEdgeShift) * t;
             }
-            else if (dEnd < transSamples)
+            else if (dEnd < nextTransSamples)
             {
-                const float t = 0.5f * (1.0f - std::cos (kPi * (float) std::max (0, dEnd) / (float) transSamples));
+                const float t = 0.5f * (1.0f - std::cos (kPi * (float) std::max (0, dEnd) / (float) nextTransSamples));
                 localShift = nextEdgeShift + (shiftSemis - nextEdgeShift) * t;
             }
             const float dev = (origMidi - b.medianMidi) * std::clamp (b.vibratoScale, 0.0f, 2.0f) * (1.0f - 0.5f * b.pitchDrift);

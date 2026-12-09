@@ -266,6 +266,24 @@ float detectNote (const float* x, int64_t length, double sampleRate)
     if (found < 0)
         return -1.0f;
 
+    // Octave-error guard (e.g. French Horn / Brass with strong 2nd harmonic):
+    // ONLY switch to 2*found when `found` is an imperfect harmonic dip (> 0.02) and 2*found is strictly cleaner (< 60%).
+    if (found * 2 <= tauMax && cmnd[(size_t) found] > 0.02)
+    {
+        const int lo = std::max (tauMin, (int) std::floor (found * 1.94));
+        const int hi = std::min (tauMax, (int) std::ceil (found * 2.06));
+        int best2 = -1;
+        double best2Val = 1.0;
+        for (int t = lo; t <= hi; ++t)
+            if (cmnd[(size_t) t] < best2Val)
+            {
+                best2Val = cmnd[(size_t) t];
+                best2 = t;
+            }
+        if (best2 > 0 && best2Val < cmnd[(size_t) found] * 0.60)
+            found = best2;
+    }
+
     // Parabolic refinement.
     double tau = found;
     const double a = cmnd[(size_t) found - 1], b = cmnd[(size_t) found], c = cmnd[(size_t) found + 1];
