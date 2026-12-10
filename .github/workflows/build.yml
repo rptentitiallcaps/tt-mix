@@ -91,7 +91,7 @@ jobs:
 
   macos:
     name: macOS 10.13+ Universal (2 plug-in, VST3 + AU + Standalone)
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
 
