@@ -254,6 +254,7 @@ void PsolaEngine::reset() noexcept
             std::fill (a.begin(), a.end(), 0.0f);
         std::fill (v.norm.begin(), v.norm.end(), 0.0f);
         v.out = {};
+        v.voicedMix = 0.0f;
     }
 }
 
@@ -326,13 +327,32 @@ bool PsolaEngine::push (const float* frame) noexcept
     // Emit the sample that is now complete.
     const long long t = inPos - 1 - latency;
     const size_t ti = (size_t) (t & mask);
+    const int hop = det.getHop();
+    long long kt = (t + det.getAnalysisCentre()) / hop;
+    kt = std::clamp (kt, (long long) hopIndex - ratioHistory + 2, (long long) hopIndex);
+    const size_t hkt = (size_t) (((kt % ratioHistory) + ratioHistory) % ratioHistory);
+    const bool voicedAtT = t >= 0 && voicedHist[hkt] && periodHist[hkt] > 4.0f;
+    const float vMixCoef = 1.0f - std::exp (-1.0f / (float) std::max (1.0, sampleRate * 0.008)); // 8 ms smooth crossfade
+
     for (int v = 0; v < voicesUsed; ++v)
     {
         auto& voice = voices[(size_t) v];
+        voice.voicedMix += vMixCoef * ((voicedAtT ? 1.0f : 0.0f) - voice.voicedMix);
         const float nrm = std::max (voice.norm[ti], 0.15f);
+        const bool passDryUnvoiced = std::abs (voice.formant[hkt] - 1.0f) < 0.01f;
+        const float uvGain = voice.unvoiced[hkt];
         for (int c = 0; c < channels; ++c)
         {
-            voice.out[(size_t) c] = t >= 0 ? voice.acc[(size_t) c][ti] / nrm : 0.0f;
+            const float wet = t >= 0 ? voice.acc[(size_t) c][ti] / nrm : 0.0f;
+            if (passDryUnvoiced && t >= 0)
+            {
+                const float dryU = src[(size_t) c][ti] * uvGain;
+                voice.out[(size_t) c] = dryU + (wet - dryU) * voice.voicedMix;
+            }
+            else
+            {
+                voice.out[(size_t) c] = wet;
+            }
             voice.acc[(size_t) c][ti] = 0.0f;
         }
         voice.norm[ti] = 0.0f;
@@ -429,8 +449,9 @@ void PsolaEngine::placeGrain (Voice& v) noexcept
     const float period = m->period;
     const float synthPeriod = period / ratio;
 
-    // Complete Hann overlap for both up- and down-shifts (clamped cleanly to lookBack).
-    float half = std::max (period, synthPeriod);
+    // Complete Hann overlap for both up- and down-shifts (clamped cleanly to lookBack),
+    // reducing multi-grain comb-filter phasiness on up-shifts while keeping norm >= 1.20.
+    float half = std::max (synthPeriod * 1.15f, period * 0.90f);
     half = std::min (half, ((float) lookBack - period * 0.5f) / formant - 2.0f);
     half = std::min (half, (float) (latency - lookBack - 2));
     half = std::max (half, 8.0f);

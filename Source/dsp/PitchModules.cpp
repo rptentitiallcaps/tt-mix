@@ -84,15 +84,22 @@ private:
         const int maskBits = scaleMask (choiceIndex (v[scale], 7));
         const int m = choiceIndex (v[mode], 3); // 0 natural (Neptune), 1 hard (Auto-Tune), 2 ornament
 
-        // Neptune Pitch-Contour Separation:
-        //   - notePitch: slow note center (~45 ms) that snaps immediately on real note changes (>0.7 st)
-        //   - vibrato: fast pitch expression around notePitch
+        // Neptune Pitch-Contour Separation (continuous adaptive smoothing, zero 0.70-st step jumps):
+        //   - notePitch: slow note center (~55 ms) during vibrato, smoothly accelerating down to
+        //     ~12 ms on larger melodic leaps so vibrato never teleports/stutters in a single hop.
         if (average < 0.0f)
             average = pitch;
-        if (notePitch < 0.0f || std::abs (pitch - notePitch) > 0.70f)
+        if (notePitch < 0.0f)
+        {
             notePitch = pitch;
+        }
         else
-            notePitch += (1.0f - std::exp (-hopSeconds / 0.045f)) * (pitch - notePitch);
+        {
+            const float diff = std::abs (pitch - notePitch);
+            const float tau = diff <= 0.65f ? 0.055f
+                                            : std::max (0.012f, 0.055f / (1.0f + 2.5f * (diff - 0.65f)));
+            notePitch += (1.0f - std::exp (-hopSeconds / tau)) * (pitch - notePitch);
+        }
 
         const float avgCoef = 1.0f - std::exp (-hopSeconds / (0.12f + v[speed] * 0.001f));
         average += avgCoef * (pitch - average);

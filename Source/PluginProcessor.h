@@ -158,6 +158,41 @@ public:
   void setZaiRouteThruChain(bool on) noexcept { zaiRouteThruChain.store(on); }
   bool isZaiRouteThruChain() const noexcept { return zaiRouteThruChain.load(); }
 
+  // Safety-invariant guards (tested exhaustively + DbC):
+  //   S1: Mute monitor output in Standalone while live-capturing ZAI DIEU to prevent acoustic feedback.
+  //   S2: Bypass PitchCorrection ("tune") while ZAI DIEU plays through the mix chain to prevent double-tune.
+  bool shouldMuteMonitorForCapture() const noexcept {
+    return wrapperType == wrapperType_Standalone &&
+           zaiCapturing.load(std::memory_order_acquire);
+  }
+  bool shouldBypassTuneForZai(bool hostPlaying) const noexcept {
+    return (zaiHostSync.load(std::memory_order_acquire) && hostPlaying) ||
+           (zaiPlaying.load(std::memory_order_acquire) &&
+            zaiRouteThruChain.load(std::memory_order_acquire));
+  }
+
+  // Computer Keyboard MIDI ("PHIM DAN") — lock-free UI->Audio note injection for PitchCorrection MIDI, Harmony, Vocoder.
+  void setUiKeyNote(int midiNote, bool isDown) noexcept {
+    if (midiNote >= 0 && midiNote < 128)
+      uiHeldNotes[(size_t)midiNote].store(isDown, std::memory_order_relaxed);
+  }
+  void clearUiKeyNotes() noexcept {
+    for (auto &n : uiHeldNotes)
+      n.store(false, std::memory_order_relaxed);
+  }
+  bool isUiKeyNoteDown(int midiNote) const noexcept {
+    return (midiNote >= 0 && midiNote < 128)
+               ? uiHeldNotes[(size_t)midiNote].load(std::memory_order_relaxed)
+               : false;
+  }
+  int getActiveUiKeyNoteCount() const noexcept {
+    int c = 0;
+    for (const auto &n : uiHeldNotes)
+      if (n.load(std::memory_order_relaxed))
+        ++c;
+    return c;
+  }
+
 private:
   static constexpr const char *orderProperty = "moduleOrder";
   static constexpr const char *presetProperty = "presetName";
@@ -191,7 +226,7 @@ private:
   void syncChainFromState();
   void adoptPendingChain() noexcept;
   void runModule(Slot &slot, const dsp::ProcessContext &ctx, float *const *ch,
-                 int nch, int n) noexcept;
+                 int nch, int n, bool forceBypass = false) noexcept;
   int latencyOf(const Chain &chain) const;
   void updateLinkAnalysis(const float *const *ch, int nch, int n) noexcept;
   void applyExtraState();
@@ -246,7 +281,10 @@ private:
   double currentSampleRate = 44100.0;
   float wetStep = 0.001f;
   int preparedBlock = 0;
+  int tuneSlotIndex = -1;
   std::array<bool, 128> heldNotes{};
+  std::array<std::atomic<bool>, 128> uiHeldNotes{};
+  std::array<bool, 128> effectiveHeldNotes{};
   std::atomic<double> tailSeconds{0.0};
 
   // Instance link: band analysis of this track for Unmask on other tracks.

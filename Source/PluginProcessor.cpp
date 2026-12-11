@@ -50,7 +50,10 @@ TTMixProcessor::TTMixProcessor()
       slot.refs.push_back(apvts.getRawParameterValue(spec.id));
     slot.values.resize(slot.refs.size(), 0.0f);
     jassert(slot.on != nullptr);
+    if (std::strcmp(infos[m].key, "tune") == 0)
+      tuneSlotIndex = (int)m;
   }
+  clearUiKeyNotes();
 
   hubSlot = InstanceHub::get().acquire();
   spectrumBuffer.assign((size_t)spectrumFifo.getTotalSize(), 0.0f);
@@ -264,8 +267,9 @@ void TTMixProcessor::adoptPendingChain() noexcept {
 }
 
 void TTMixProcessor::runModule(Slot &slot, const dsp::ProcessContext &ctx,
-                               float *const *ch, int nch, int n) noexcept {
-  const bool on = slot.on->load() > 0.5f;
+                               float *const *ch, int nch, int n,
+                               bool forceBypass) noexcept {
+  const bool on = !forceBypass && (slot.on->load() > 0.5f);
   const float target = on ? 1.0f : 0.0f;
   const bool hasLatency = slot.latency > 0;
 
@@ -461,7 +465,10 @@ void TTMixProcessor::processBlock(juce::AudioBuffer<float> &buffer,
       ctx.sidechainChannels = juce::jmin(2, sc.getNumChannels());
     }
   }
-  ctx.heldNotes = &heldNotes;
+  for (size_t n = 0; n < 128; ++n)
+    effectiveHeldNotes[n] =
+        heldNotes[n] || uiHeldNotes[n].load(std::memory_order_relaxed);
+  ctx.heldNotes = &effectiveHeldNotes;
 
   // Linked vocal tracks (loudest band level across every Vocal instance except
   // this one).
@@ -567,6 +574,9 @@ void TTMixProcessor::processBlock(juce::AudioBuffer<float> &buffer,
   inPower = blockCoef * inPower +
             (1.0 - blockCoef) * meanSquare(channels, numChannels, numSamples);
 
+  // Safety Invariant S2: bypass PitchCorrection ("tune") while ZAI DIEU plays through the chain (zero double-tune).
+  const bool bypassTuneForZai = shouldBypassTuneForZai(ctx.playing);
+
   // Module chain in the user's order. Blocks larger than prepared are split.
   for (int start = 0; start < numSamples; start += preparedBlock) {
     const int n = juce::jmin(preparedBlock, numSamples - start);
@@ -579,9 +589,11 @@ void TTMixProcessor::processBlock(juce::AudioBuffer<float> &buffer,
         subCtx.sidechain =
             nullptr; // sidechain pointers are block-relative; rare case
     }
-    for (int i = 0; i < active.count; ++i)
-      runModule(slots[(size_t)active.ids[(size_t)i]], subCtx, sub, numChannels,
-                n);
+    for (int i = 0; i < active.count; ++i) {
+      const int modId = active.ids[(size_t)i];
+      runModule(slots[(size_t)modId], subCtx, sub, numChannels, n,
+                bypassTuneForZai && modId == tuneSlotIndex);
+    }
   }
 
     // 3D Spatial Mixing Stage ("KHONG GIAN 3D", zero-alloc, default OFF).
@@ -650,6 +662,12 @@ void TTMixProcessor::processBlock(juce::AudioBuffer<float> &buffer,
     for (int i = 0; i < numSamples; ++i)
       if (!std::isfinite(channels[ch][i]))
         channels[ch][i] = 0.0f;
+
+  // Safety Invariant S1: Mute speaker monitor during Standalone live ZAI DIEU capture (zero acoustic feedback loop).
+  if (shouldMuteMonitorForCapture()) {
+    for (int ch = 0; ch < numChannels; ++ch)
+      juce::FloatVectorOperations::clear(channels[ch], numSamples);
+  }
 
   // ZAI DIEU dry audition playback (only when not routing through mix chain).
   if (zaiPlaying.load(std::memory_order_acquire) &&

@@ -100,6 +100,7 @@ private:
         std::array<std::vector<float>, 2> acc;
         std::vector<float> norm;
         std::array<float, 2> out {};
+        float voicedMix = 0.0f;
     };
 
     void placeMarks() noexcept;

@@ -23,8 +23,10 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void parentHierarchyChanged() override;
+    void focusLost (FocusChangeType cause) override;
     bool keyPressed (const juce::KeyPress&) override;
     bool keyPressed (const juce::KeyPress&, juce::Component* originatingComponent) override;
+    bool keyStateChanged (bool isKeyDown, juce::Component* originatingComponent) override;
 
 private:
     void timerCallback() override;
@@ -47,6 +49,9 @@ private:
     void updateContextualButtons();
     void loadStandaloneFile();
     void exportStandaloneMix();
+    void syncKeyboardMidiNotes();
+    void setKeyboardMidiMode (bool on);
+    static int mapKeyCodeToSemitone (int keyCode) noexcept;
 
     TTMixProcessor& processor;
     ui::TTLookAndFeel lookAndFeel;
@@ -86,6 +91,9 @@ private:
     juce::TextButton frequencyButton;
     juce::TextButton pitchButton;
     juce::TextButton spaceButton { "3D" };
+    juce::TextButton keyboardBtn;
+    bool kbModeOn = false;
+    int kbOctave = 4; // C4 = MIDI 60
     bool pitchViewOpen = false;
     bool spaceViewOpen = false;
     int selectedModule = -1;

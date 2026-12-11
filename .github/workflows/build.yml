@@ -86,6 +86,9 @@ jobs:
       - name: Build
         run: cmake --build build
 
+      - name: Formal invariants check (PSOLA + State Machine)
+        run: python3 scripts/verify_invariants.py
+
       - name: DSP tests
         run: ./build/TTMixTests_artefacts/Release/TTMixTests
 
@@ -109,6 +112,9 @@ jobs:
         run: |
           lipo -info "build/TTMix_artefacts/Release/VST3/Bep Anh Trung.vst3/Contents/MacOS/Bep Anh Trung"
           lipo -info "build/BepAnhTrung2_artefacts/Release/VST3/Bep Anh Trung 2.vst3/Contents/MacOS/Bep Anh Trung 2"
+
+      - name: Formal invariants check (PSOLA + State Machine)
+        run: python3 scripts/verify_invariants.py
 
       - name: DSP tests
         run: ./build/TTMixTests_artefacts/Release/TTMixTests

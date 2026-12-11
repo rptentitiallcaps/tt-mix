@@ -209,6 +209,16 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
     addAndMakeVisible (spaceButton);
     addChildComponent (spaceStagePanel);
 
+    keyboardBtn.setButtonText (utf8 ("PH\xc3\x8dM"));
+    keyboardBtn.setClickingTogglesState (true);
+    keyboardBtn.setWantsKeyboardFocus (false);
+    keyboardBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff38bdf8));
+    keyboardBtn.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff0b0d11));
+    keyboardBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff38bdf8));
+    keyboardBtn.setTooltip (utf8 ("Ch\xc6\xa1i n\xe1\xbb\x91t MIDI b\xe1\xba\xb1ng b\xc3\xa0n ph\xc3\xadm m\xc3\xa1y t\xc3\xadnh (Z..M = C3..B3, Q..P = C4..E5, [ / ] = \xc4\x91\xe1\xbb\x95i qu\xc3\xa3ng 8). T\xe1\xbb\xb1 b\xe1\xba\xadt ch\xe1\xba\xbf \xc4\x91\xe1\xbb\x99 MIDI cho PitchCorrection"));
+    keyboardBtn.onClick = [this] { setKeyboardMidiMode (keyboardBtn.getToggleState()); };
+    addAndMakeVisible (keyboardBtn);
+
     for (auto* c : std::initializer_list<juce::Component*> { &tubeDrive, &tubeAir, &tubeDeess })
         addAndMakeVisible (c);
 
@@ -308,11 +318,126 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
 
 TTMixEditor::~TTMixEditor()
 {
+    processor.clearUiKeyNotes();
     if (topKeyTarget != nullptr)
         topKeyTarget->removeKeyListener (this);
     removeKeyListener (this);
     stopTimer();
     setLookAndFeel (nullptr);
+}
+
+void TTMixEditor::focusLost (FocusChangeType)
+{
+    // Safety Invariant S3: never leave stuck computer-keyboard MIDI notes when focus leaves the plugin window.
+    processor.clearUiKeyNotes();
+    if (kbModeOn)
+        keyboardBtn.setButtonText (utf8 ("PH\xc3\x8dM C") + juce::String (kbOctave));
+}
+
+int TTMixEditor::mapKeyCodeToSemitone (int keyCode) noexcept
+{
+    const int k = juce::CharacterFunctions::toUpperCase ((juce::juce_wchar) keyCode);
+    switch (k)
+    {
+        // Lower row: base octave - 1 (C..B)
+        case 'Z': return 0;
+        case 'S': return 1;
+        case 'X': return 2;
+        case 'D': return 3;
+        case 'C': return 4;
+        case 'V': return 5;
+        case 'G': return 6;
+        case 'B': return 7;
+        case 'H': return 8;
+        case 'N': return 9;
+        case 'J': return 10;
+        case 'M': return 11;
+        // Upper row: base octave (C..E+1)
+        case 'Q': return 12;
+        case '2': return 13;
+        case 'W': return 14;
+        case '3': return 15;
+        case 'E': return 16;
+        case 'R': return 17;
+        case '5': return 18;
+        case 'T': return 19;
+        case '6': return 20;
+        case 'Y': return 21;
+        case '7': return 22;
+        case 'U': return 23;
+        case 'I': return 24;
+        case '9': return 25;
+        case 'O': return 26;
+        case '0': return 27;
+        case 'P': return 28;
+        default:  return -1;
+    }
+}
+
+void TTMixEditor::setKeyboardMidiMode (bool on)
+{
+    kbModeOn = on;
+    processor.clearUiKeyNotes();
+    if (kbModeOn)
+    {
+        // Auto-enable MIDI target mode on PitchCorrection so pressing keys steers pitch immediately.
+        if (auto* pMidi = processor.getApvts().getParameter ("tune_midi"))
+            pMidi->setValueNotifyingHost (1.0f);
+        keyboardBtn.setButtonText (utf8 ("PH\xc3\x8dM C") + juce::String (kbOctave));
+        grabKeyboardFocus();
+    }
+    else
+    {
+        keyboardBtn.setButtonText (utf8 ("PH\xc3\x8dM"));
+    }
+}
+
+void TTMixEditor::syncKeyboardMidiNotes()
+{
+    if (! kbModeOn || dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) != nullptr)
+    {
+        if (processor.getActiveUiKeyNoteCount() > 0)
+            processor.clearUiKeyNotes();
+        return;
+    }
+
+    static constexpr int kPianoKeys[] = {
+        'Z', 'S', 'X', 'D', 'C', 'V', 'G', 'B', 'H', 'N', 'J', 'M',
+        'Q', '2', 'W', '3', 'E', 'R', '5', 'T', '6', 'Y', '7', 'U', 'I', '9', 'O', '0', 'P'
+    };
+    const int baseMidi = (kbOctave) * 12; // kbOctave=4 => lower row starts at C3 (48), upper row at C4 (60)
+    int lastHeldMidi = -1;
+    bool activeMask[128] = {};
+    for (int keyCode : kPianoKeys)
+    {
+        if (juce::KeyPress::isKeyCurrentlyDown (keyCode))
+        {
+            const int semi = mapKeyCodeToSemitone (keyCode);
+            const int midi = baseMidi + semi;
+            if (midi >= 0 && midi < 128)
+            {
+                activeMask[midi] = true;
+                lastHeldMidi = midi;
+            }
+        }
+    }
+    for (int n = 0; n < 128; ++n)
+        processor.setUiKeyNote (n, activeMask[n]);
+
+    if (lastHeldMidi >= 0)
+        keyboardBtn.setButtonText (juce::MidiMessage::getMidiNoteName (lastHeldMidi, true, true, 4));
+    else
+        keyboardBtn.setButtonText (utf8 ("PH\xc3\x8dM C") + juce::String (kbOctave));
+}
+
+bool TTMixEditor::keyStateChanged (bool, juce::Component* originatingComponent)
+{
+    if (! kbModeOn)
+        return false;
+    if (dynamic_cast<juce::TextEditor*> (originatingComponent) != nullptr)
+        return false;
+    syncKeyboardMidiNotes();
+    return false;
 }
 
 void TTMixEditor::parentHierarchyChanged()
@@ -326,6 +451,30 @@ void TTMixEditor::parentHierarchyChanged()
 
 bool TTMixEditor::keyPressed (const juce::KeyPress& key, juce::Component* originatingComponent)
 {
+    if (kbModeOn && dynamic_cast<juce::TextEditor*> (originatingComponent) == nullptr
+        && ! key.getModifiers().isCommandDown() && ! key.getModifiers().isCtrlDown() && ! key.getModifiers().isAltDown())
+    {
+        const auto ch = key.getTextCharacter();
+        if (ch == '[')
+        {
+            kbOctave = juce::jmax (2, kbOctave - 1);
+            processor.clearUiKeyNotes();
+            keyboardBtn.setButtonText (utf8 ("PH\xc3\x8dM C") + juce::String (kbOctave));
+            return true;
+        }
+        if (ch == ']')
+        {
+            kbOctave = juce::jmin (6, kbOctave + 1);
+            processor.clearUiKeyNotes();
+            keyboardBtn.setButtonText (utf8 ("PH\xc3\x8dM C") + juce::String (kbOctave));
+            return true;
+        }
+        if (mapKeyCodeToSemitone (key.getKeyCode()) >= 0)
+        {
+            syncKeyboardMidiNotes();
+            return true;
+        }
+    }
     if (key.getKeyCode() == juce::KeyPress::spaceKey)
     {
         if (dynamic_cast<juce::TextEditor*> (originatingComponent) != nullptr)
@@ -700,7 +849,7 @@ bool TTMixEditor::keyPressed (const juce::KeyPress& key)
         showFrequencyMap (frequencyButton.getToggleState());
         return true;
     }
-    if (c == 'o')
+    if (c == 'o' && ! kbModeOn)
     {
         overviewButton.setToggleState (! overviewButton.getToggleState(), juce::dontSendNotification);
         showOverview (overviewButton.getToggleState());
@@ -719,6 +868,9 @@ void TTMixEditor::updateABButtons()
 
 void TTMixEditor::timerCallback()
 {
+    if (kbModeOn)
+        syncKeyboardMidiNotes();
+
     auto& meters = processor.getMeters();
     const float inPk = meters.inPeak.exchange (0.0f);
     const float outPk = meters.outPeak.exchange (0.0f);
@@ -1057,6 +1209,8 @@ void TTMixEditor::resized()
     undoButton.setBounds (header.removeFromRight (38));
     header.removeFromRight (5);
     spaceButton.setBounds (header.removeFromRight (34));
+    header.removeFromRight (3);
+    keyboardBtn.setBounds (header.removeFromRight (54));
     header.removeFromRight (3);
     pitchButton.setBounds (header.removeFromRight (68));
     header.removeFromRight (3);
