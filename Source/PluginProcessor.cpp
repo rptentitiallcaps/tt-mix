@@ -2,6 +2,7 @@
 #include "PluginEditor.h"
 #include "dsp/TrackClassifier.h"
 #include "SharedSync.h"
+#include "mcp/McpBridge.h"
 #include "dsp/DspUtil.h"
 #include "dsp/MixRules.h"
 #include "dsp/Pitch.h"
@@ -56,6 +57,9 @@ TTMixProcessor::TTMixProcessor()
   clearUiKeyNotes();
 
   hubSlot = InstanceHub::get().acquire();
+  mcpSlot = mcp::McpBridge::get().registerInstance(
+      mcp::InstanceKind::BepAnhTrung1, "Bep Anh Trung");
+  mcpLastSeq = mcp::McpBridge::get().latestCommandSeq();
   spectrumBuffer.assign((size_t)spectrumFifo.getTotalSize(), 0.0f);
   spectrumSideBuffer.assign((size_t)spectrumFifo.getTotalSize(), 0.0f);
 
@@ -73,6 +77,7 @@ void TTMixProcessor::valueTreePropertyChanged(
 
 TTMixProcessor::~TTMixProcessor() {
   aliveToken->store(false, std::memory_order_release);
+  mcp::McpBridge::get().unregisterInstance(mcpSlot);
   apvts.state.removeListener(this);
   InstanceHub::get().release(hubSlot);
 }
@@ -703,6 +708,83 @@ void TTMixProcessor::processBlock(juce::AudioBuffer<float> &buffer,
     if (db > hubSlot->peakDb.load())
       hubSlot->peakDb.store(db);
   }
+
+  // Publish live telemetry & trigger message-thread poll if MCP sent a new command (lock-free).
+  if (mcpSlot >= 0) {
+    const float peakDbNow = juce::Decibels::gainToDecibels(outPeak, -100.0f);
+    mcp::McpBridge::get().updateTelemetry(
+        mcpSlot, getRole(), getBusGroup(), loudness.getShortTermLufs(),
+        peakDbNow, pSpaceOn != nullptr && pSpaceOn->load() > 0.5f,
+        pSpaceX != nullptr ? pSpaceX->load() : 0.0f,
+        pSpaceY != nullptr ? pSpaceY->load() : 0.22f,
+        pSpaceZ != nullptr ? pSpaceZ->load() : 0.0f, (float)ctx.bpm,
+        ctx.playing);
+    if (mcp::McpBridge::get().latestCommandSeq() != mcpLastSeq &&
+        !mcpPollScheduled.exchange(true, std::memory_order_acq_rel)) {
+      juce::MessageManager::callAsync([this, alive = aliveToken] {
+        if (!alive->load(std::memory_order_acquire))
+          return;
+        mcpPollScheduled.store(false, std::memory_order_release);
+        pollMcpCommands();
+      });
+    }
+  }
+}
+
+void TTMixProcessor::pollMcpCommands() {
+  mcp::McpCommand cmd;
+  auto &bridge = mcp::McpBridge::get();
+  while (bridge.pollCommand(mcpLastSeq, mcpSlot,
+                            mcp::InstanceKind::BepAnhTrung1, cmd)) {
+    const auto kind = (mcp::CmdKind)cmd.cmd;
+    if (kind == mcp::CmdKind::SetParam) {
+      if (auto *p = apvts.getParameter(juce::String(cmd.textA)))
+        p->setValueNotifyingHost(p->convertTo0to1(cmd.f0));
+    } else if (kind == mcp::CmdKind::LoadPreset) {
+      const juce::String name(cmd.textA);
+      const auto all = presets.getPresets(getRole(), getInstrument());
+      for (const auto &e : all) {
+        if (e.name.equalsIgnoreCase(name) || e.name.containsIgnoreCase(name)) {
+          presets.load(e);
+          break;
+        }
+      }
+    } else if (kind == mcp::CmdKind::SetSpatial3D) {
+      auto setP = [this](const juce::String &id, float val) {
+        if (auto *p = apvts.getParameter(id))
+          p->setValueNotifyingHost(p->convertTo0to1(val));
+      };
+      setP(ids::spaceOn, cmd.f0 > 0.5f ? 1.0f : 0.0f);
+      setP(ids::spaceX, juce::jlimit(-1.0f, 1.0f, cmd.f1));
+      setP(ids::spaceY, juce::jlimit(-1.0f, 1.0f, cmd.f2));
+      setP(ids::spaceZ, juce::jlimit(-1.0f, 1.0f, cmd.f3));
+      setP(ids::spaceOrbit, juce::jlimit(0.0f, 100.0f, cmd.f4));
+    } else if (kind == mcp::CmdKind::SetBusVca) {
+      setBusGroup(cmd.i0);
+      if (cmd.i0 > 0 && cmd.i0 <= InstanceHub::numBuses)
+        InstanceHub::get()
+            .bus(cmd.i0 - 1)
+            .trimDb.store(juce::jlimit(-12.0f, 6.0f, cmd.f0),
+                          std::memory_order_relaxed);
+    } else if (kind == mcp::CmdKind::PlayNotes) {
+      clearUiKeyNotes();
+      const int cnt = juce::jlimit(0, 8, cmd.i0);
+      if (cnt > 0) {
+        if (auto *pMidi = apvts.getParameter("tune_midi"))
+          pMidi->setValueNotifyingHost(1.0f);
+        for (int i = 0; i < cnt; ++i)
+          setUiKeyNote((int)cmd.notes[i], true);
+        if (cmd.i1 > 0) {
+          juce::Timer::callAfterDelay(
+              juce::jlimit(50, 10000, cmd.i1),
+              [this, alive = aliveToken] {
+                if (alive->load(std::memory_order_acquire))
+                  clearUiKeyNotes();
+              });
+        }
+      }
+    }
+  }
 }
 
 juce::AudioProcessorParameter *TTMixProcessor::getBypassParameter() const {
@@ -758,6 +840,8 @@ void TTMixProcessor::updateTrackProperties(const TrackProperties &properties) {
   }
   if (properties.name.has_value()) {
     trackName = *properties.name;
+    if (mcpSlot >= 0)
+      mcp::McpBridge::get().setName(mcpSlot, trackName.toRawUTF8());
     const auto cls = dsp::classifyTrackName(trackName.toStdString());
     if (hubSlot != nullptr) {
       if (cls.matched) {

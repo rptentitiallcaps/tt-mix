@@ -230,6 +230,7 @@ private:
   int latencyOf(const Chain &chain) const;
   void updateLinkAnalysis(const float *const *ch, int nch, int n) noexcept;
   void applyExtraState();
+  void pollMcpCommands();
 
   juce::UndoManager undoManager;
   juce::AudioProcessorValueTreeState apvts;
@@ -289,6 +290,9 @@ private:
 
   // Instance link: band analysis of this track for Unmask on other tracks.
   InstanceHub::Slot *hubSlot = nullptr;
+  int mcpSlot = -1;
+  uint32_t mcpLastSeq = 0;
+  std::atomic<bool> mcpPollScheduled{false};
   std::array<dsp::Biquad, 6> linkBands;
   std::array<float, 6> linkEnv{};
   std::array<float, 6> linkedVocal{};

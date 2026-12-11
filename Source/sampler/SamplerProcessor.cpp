@@ -3,6 +3,7 @@
 #include "dsp/KeyLayout.h"
 #include "dsp/KeyZones.h"
 #include "SampleLoader.h"
+#include "../mcp/McpBridge.h"
 
 namespace ttmix::sampler
 {
@@ -41,6 +42,9 @@ SamplerProcessor::SamplerProcessor()
     for (int i = 0; i < numMacros; ++i)
         macroValue[(size_t) i] = state.getRawParameterValue (ids::macro[i]);
     ccTimer.startTimerHz (30);
+    mcpSlot = ttmix::mcp::McpBridge::get().registerInstance (
+        ttmix::mcp::InstanceKind::BepAnhTrung2, "Bep Anh Trung 2");
+    mcpLastSeq = ttmix::mcp::McpBridge::get().latestCommandSeq();
     kit.findMissing = [this] (const juce::String& name, juce::int64 size) { return library.findByName (name, size); };
     kit.hostTempo = [this] { return hostBpm.load(); };
     // A preview starts once the sample (and its render at the song's tempo / key) is ready.
@@ -79,6 +83,7 @@ SamplerProcessor::SamplerProcessor()
 
 SamplerProcessor::~SamplerProcessor()
 {
+    ttmix::mcp::McpBridge::get().unregisterInstance (mcpSlot);
     ccTimer.stopTimer();
     disk.stopThread (2000);
     kit.onLoaded = nullptr;
@@ -338,6 +343,62 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     engine.setHostTempo (bpmNow);
     engine.setBeatsPerBar (beatsPerBar);
     engine.setTransport (ppqNow, barStartNow);
+
+    // MCP Live Pattern Sequencer (lock-free, sample-accurate DAW BPM/PPQ sync):
+    if (const auto* br = ttmix::mcp::McpBridge::get().raw())
+    {
+        if (mcpSlot >= 0)
+            ttmix::mcp::McpBridge::get().updateTelemetry (
+                mcpSlot, 0, 0, -100.0f, -100.0f, false, 0.0f, 0.0f, 0.0f,
+                (float) (bpmNow > 0.0 ? bpmNow : 120.0), ppqNow >= 0.0);
+
+        const auto& pat = br->pattern;
+        const int target = pat.targetSlot.load (std::memory_order_relaxed);
+        if (pat.active.load (std::memory_order_acquire) != 0
+            && (target < 0 || target == mcpSlot)
+            && ppqNow >= 0.0 && bpmNow > 0.0 && currentRate > 0.0)
+        {
+            const double lenBeats = std::max (1.0, (double) pat.lengthBeatsX1000.load (std::memory_order_relaxed) * 0.001);
+            const int noteCnt = juce::jlimit (0, ttmix::mcp::kMaxPatternNotes, pat.noteCount.load (std::memory_order_relaxed));
+            const double beatsPerSample = bpmNow / (60.0 * currentRate);
+            const double blockBeats = (double) numSamples * beatsPerSample;
+            const double b0 = std::fmod (ppqNow, lenBeats);
+            const double b1 = b0 + blockBeats;
+
+            auto sampleOffsetFor = [&] (double evBeat) -> int {
+                double rel = evBeat - b0;
+                if (rel < 0.0 && b1 >= lenBeats)
+                    rel += lenBeats;
+                if (rel >= 0.0 && rel < blockBeats)
+                    return juce::jlimit (0, std::max (0, numSamples - 1), (int) std::lround (rel / beatsPerSample));
+                return -1;
+            };
+
+            for (int i = 0; i < noteCnt; ++i)
+            {
+                const auto& pn = pat.notes[i];
+                const double sBeat = std::fmod ((double) pn.startBeatX1000 * 0.001, lenBeats);
+                const double eBeat = std::fmod (sBeat + std::max (0.05, (double) pn.durBeatX1000 * 0.001), lenBeats);
+                const int onOff = sampleOffsetFor (sBeat);
+                if (onOff >= 0)
+                    midi.addEvent (juce::MidiMessage::noteOn (juce::jlimit (1, 16, (int) pn.channel),
+                                                              (int) pn.pitch, (juce::uint8) pn.velocity),
+                                   onOff);
+                const int offOff = sampleOffsetFor (eBeat);
+                if (offOff >= 0)
+                    midi.addEvent (juce::MidiMessage::noteOff (juce::jlimit (1, 16, (int) pn.channel),
+                                                               (int) pn.pitch),
+                                   offOff);
+            }
+            lastSeqPpq = ppqNow;
+        }
+        else if (lastSeqPpq >= 0.0)
+        {
+            // Transport stopped or pattern cleared: send all-notes-off cleanly.
+            midi.addEvent (juce::MidiMessage::allNotesOff (1), 0);
+            lastSeqPpq = -1.0;
+        }
+    }
     const double tempoNow = bpmNow > 0.0 ? bpmNow : (snap != nullptr ? snap->songTempo : 120.0);
     repeater.setStep (repeatStep.load());
     repeater.beginBlock (samplesPlayed, tempoNow, currentRate, ppqNow);
@@ -728,6 +789,45 @@ void SamplerProcessor::setStateInformation (const void* data, int size)
             --p->statesPending;
         }
     });
+}
+
+void SamplerProcessor::pollMcpCommands()
+{
+    ttmix::mcp::McpCommand cmd;
+    auto& bridge = ttmix::mcp::McpBridge::get();
+    while (bridge.pollCommand (mcpLastSeq, mcpSlot, ttmix::mcp::InstanceKind::BepAnhTrung2, cmd))
+    {
+        const auto kind = (ttmix::mcp::CmdKind) cmd.cmd;
+        if (kind == ttmix::mcp::CmdKind::TriggerPad)
+        {
+            const int pad = juce::jlimit (0, numPads - 1, cmd.i0);
+            const float vel = juce::jlimit (0.05f, 1.0f, cmd.f0 > 0.0f ? cmd.f0 : 0.85f);
+            triggerPad (pad, true, vel);
+            juce::Timer::callAfterDelay (120, [safe = juce::WeakReference<SamplerProcessor> (this), pad] {
+                if (auto* p = safe.get())
+                    p->triggerPad (pad, false, 0.0f);
+            });
+        }
+        else if (kind == ttmix::mcp::CmdKind::PlayNotes)
+        {
+            const int cnt = juce::jlimit (0, 8, cmd.i0);
+            const int holdMs = juce::jlimit (60, 4000, cmd.i1 > 0 ? cmd.i1 : 400);
+            for (int i = 0; i < cnt; ++i)
+            {
+                const int note = juce::jlimit (0, 127, (int) cmd.notes[i]);
+                playKey (note, 0.85f);
+                juce::Timer::callAfterDelay (holdMs, [safe = juce::WeakReference<SamplerProcessor> (this), note] {
+                    if (auto* p = safe.get())
+                        p->playKey (note, 0.0f);
+                });
+            }
+        }
+        else if (kind == ttmix::mcp::CmdKind::SetParam)
+        {
+            if (auto* p = state.getParameter (juce::String (cmd.textA)))
+                p->setValueNotifyingHost (p->convertTo0to1 (cmd.f0));
+        }
+    }
 }
 } // namespace ttmix::sampler
 

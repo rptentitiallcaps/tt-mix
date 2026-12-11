@@ -137,6 +137,7 @@ private:
         {
             owner.applyCcValues();
             owner.drainNotes();
+            owner.pollMcpCommands();
         }
 
     private:
@@ -144,6 +145,7 @@ private:
     };
     void applyCcValues();
     void drainNotes();
+    void pollMcpCommands();
 
     struct NoteEvent
     {
@@ -190,6 +192,9 @@ private:
     std::atomic<int> statesPending { 0 };   // setStateInformation calls waiting for the message thread
     juce::String previewPath;
     float outGainSmoothed = 1.0f, gainCoef = 0.01f;
+    int mcpSlot = -1;
+    uint32_t mcpLastSeq = 0;
+    double lastSeqPpq = -1.0;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (SamplerProcessor)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SamplerProcessor)

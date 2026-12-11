@@ -249,3 +249,23 @@ if(TTMIX_BUILD_TESTS)
             juce::juce_recommended_config_flags
             juce::juce_recommended_warning_flags)
 endif()
+
+# ---------------------------------------------------------------------------
+# BepAnhTrungMCP: Native C++ MCP (Model Context Protocol) server for BAT1 & BAT2.
+juce_add_console_app(BepAnhTrungMCP PRODUCT_NAME "BepAnhTrungMCP")
+target_sources(BepAnhTrungMCP PRIVATE
+    ${TTSAMPLER_DSP_SOURCES}
+    Source/mcp/McpBridge.h
+    Source/mcp/BepAnhTrungMcpMain.cpp)
+target_include_directories(BepAnhTrungMCP PRIVATE Source)
+target_compile_definitions(BepAnhTrungMCP PRIVATE ${BEP_COMMON_DEFINITIONS})
+target_link_libraries(BepAnhTrungMCP
+    PRIVATE
+        BepCoreDsp
+        juce::juce_dsp
+        juce::juce_audio_formats
+        juce::juce_audio_basics
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags)

@@ -47,6 +47,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item -Recurse "build\TTMix_artefacts\Release\VST3\Bep Anh Trung.vst3" dist\
           Copy-Item "build\TTMix_artefacts\Release\Standalone\Bep Anh Trung.exe" dist\
+          Copy-Item "build\BepAnhTrungMCP_artefacts\Release\BepAnhTrungMCP.exe" dist\
           Copy-Item docs\CAI-DAT.md dist\
           Copy-Item docs\HUONG-DAN.md dist\
           Copy-Item -Recurse scripts\daw dist\daw-scripts
