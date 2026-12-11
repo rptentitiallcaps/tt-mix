@@ -31,6 +31,7 @@
 #include "sampler/dsp/KeyZones.h"
 #include "sampler/dsp/SoundClass.h"
 #include "sampler/dsp/KitCombo.h"
+#include "sampler/dsp/GenrePresets.h"
 #include "sampler/dsp/SfzParser.h"
 
 #include <algorithm>
@@ -3762,6 +3763,108 @@ int main (int argc, char** argv)
                 float maxPk = 0.0f;
                 for (float v : outG[0]) maxPk = std::max (maxPk, std::abs (v));
                 check (gOk && maxPk <= 0.94f, "Stretch::Grain: hot +5st stays safely under ceiling (0 clip)", (double) maxPk);
+            }
+
+            // [WP1: GenrePresets — 9 genres, pad roles, Out 2..8 mapping, FX hints, original patterns]
+            {
+                using namespace ttmix::sampler;
+                const auto& all = genrePresets();
+                check ((int) all.size() == 9 && numGenres == 9,
+                       "GenrePresets: exact 9 genres defined", (double) all.size());
+
+                const bool rageAndCineSplit = findGenreBySlug ("rage") != nullptr
+                                              && findGenreBySlug ("cinematic") != nullptr
+                                              && findGenreBySlug ("rage") != findGenreBySlug ("cinematic")
+                                              && findGenreBySlug ("nonexistent_genre") == nullptr;
+                check (rageAndCineSplit, "GenrePresets: RAGE and CINEMATIC are distinct slugs", 1.0);
+
+                const bool outMapOk = defaultOutputForTag (Tag::Kick) == 1
+                                      && defaultOutputForTag (Tag::Bass808) == 2
+                                      && defaultOutputForTag (Tag::Snare) == 3
+                                      && defaultOutputForTag (Tag::Clap) == 3
+                                      && defaultOutputForTag (Tag::Hat) == 4
+                                      && defaultOutputForTag (Tag::OpenHat) == 4
+                                      && defaultOutputForTag (Tag::Perc) == 5
+                                      && defaultOutputForTag (Tag::Keys) == 6
+                                      && defaultOutputForTag (Tag::Folk) == 6
+                                      && defaultOutputForTag (Tag::Vox) == 7
+                                      && defaultOutputForTag (Tag::Other) == 0;
+                check (outMapOk, "GenrePresets: defaultOutputForTag maps cleanly to Out 2..8", 1.0);
+
+                bool metaOk = true, padsOk = true, fxOk = true, patternsOk = true, splitOk = true;
+                int totalPatterns = 0;
+                std::vector<std::string> slugs;
+                for (int gi = 0; gi < (int) all.size(); ++gi)
+                {
+                    const auto& g = all[(size_t) gi];
+                    if ((int) g.id != gi || g.slug == nullptr || g.slug[0] == '\0'
+                        || g.name == nullptr || g.name[0] == '\0'
+                        || findGenreBySlug (g.slug) != &g
+                        || g.bpm < 60.0f || g.bpm > 200.0f
+                        || g.swing < 0.0f || g.swing > 0.75f
+                        || g.repeatStep < 0 || g.repeatStep >= NoteRepeat::numSteps
+                        || (int) g.scale < 0 || (int) g.scale >= numScales
+                        || g.defaultTonic < 0 || g.defaultTonic > 11
+                        || ! isInstrument (g.keysTag)
+                        || g.keysOutput != 6)
+                    {
+                        metaOk = false;
+                    }
+                    slugs.emplace_back (g.slug);
+
+                    for (int p = 0; p < padsPerBank; ++p)
+                    {
+                        const auto& r = g.pads[(size_t) p];
+                        if ((int) r.tag < 0 || (int) r.tag >= numTags
+                            || r.gainDb < -18.0f || r.gainDb > 6.0f
+                            || r.choke < 0 || r.choke > numChokeGroups
+                            || r.releaseMs < 5.0f || r.releaseMs > 5000.0f
+                            || r.output < 0 || r.output >= 8
+                            || r.sendA < 0.0f || r.sendA > 1.0f
+                            || r.sendB < 0.0f || r.sendB > 1.0f)
+                        {
+                            padsOk = false;
+                        }
+                        for (const char* hint : r.fxHints)
+                            if (hint != nullptr && hint[0] != '\0' && ! isPadFxKey (hint))
+                                fxOk = false;
+
+                        const auto psSplit = padSettingsForGenre (g, p, true);
+                        const auto psMain = padSettingsForGenre (g, p, false);
+                        if (psSplit.output != r.output || psMain.output != 0)
+                            splitOk = false;
+                    }
+
+                    if (g.patterns.size() < 2 || g.patterns.size() > 3)
+                        patternsOk = false;
+                    totalPatterns += (int) g.patterns.size();
+                    for (const auto& pat : g.patterns)
+                    {
+                        if (pat.name == nullptr || pat.name[0] == '\0'
+                            || (pat.steps != 16 && pat.steps != 32)
+                            || pat.hits.empty())
+                        {
+                            patternsOk = false;
+                        }
+                        for (const auto& h : pat.hits)
+                            if (h.pad < 0 || h.pad >= padsPerBank || h.step < 0 || h.step >= pat.steps
+                                || h.velocity < 1 || h.velocity > 127)
+                                patternsOk = false;
+                        for (const auto& kn : pat.keyNotes)
+                            if (kn.step < 0 || kn.step >= pat.steps
+                                || kn.lengthSteps < 1 || kn.lengthSteps > pat.steps
+                                || kn.octave < 1 || kn.octave > 7
+                                || kn.velocity < 1 || kn.velocity > 127)
+                                patternsOk = false;
+                    }
+                }
+                std::sort (slugs.begin(), slugs.end());
+                const bool uniqueSlugs = std::unique (slugs.begin(), slugs.end()) == slugs.end();
+
+                check (metaOk && uniqueSlugs, "GenrePresets: all 9 genres have valid tempo/scale/tonic/keys metadata", 9.0);
+                check (padsOk && splitOk, "GenrePresets: all 144 pad roles valid and splitOutputs toggles Out 2..8 vs Main", 144.0);
+                check (fxOk, "GenrePresets: every FX hint is a valid zero-latency PadFx key", 1.0);
+                check (patternsOk && totalPatterns >= 18, "GenrePresets: all starter patterns have valid steps, pads, and velocities", (double) totalPatterns);
             }
         }
     }
