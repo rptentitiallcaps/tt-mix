@@ -121,9 +121,9 @@ public:
 
   float readParam(const char *id) const noexcept;
 
-  // Context-aware per-module AUTO engine (analyzes audio + Role + Instrument +
-  // Genre).
+  // Context-aware per-module & whole-chain AUTO engine (analyzes audio + Role + Instrument + Genre).
   void autoTuneModule(int moduleIndex);
+  void autoMixChain();
 
   // Standalone Studio Player & Offline Mix Bounce (only used in Standalone
   // mode).

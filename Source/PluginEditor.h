@@ -62,7 +62,7 @@ private:
     juce::Label title;
     juce::ComboBox roleBox;
     juce::ComboBox presetBox;
-    juce::TextButton prevPreset { "<" }, nextPreset { ">" }, savePreset, profileBtn;
+    juce::TextButton prevPreset { "<" }, nextPreset { ">" }, autoMixBtn, fileMenuBtn;
     juce::TextButton autoUnmaskBtn, targetYtBtn, targetSpBtn, targetClubBtn;
     std::unique_ptr<juce::FileChooser> profileChooser;
     uint32_t lastSharedSyncSeq = 0;

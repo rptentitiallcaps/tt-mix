@@ -1423,6 +1423,13 @@ bool TTMixProcessor::exportStandaloneMixWav(const juce::File &destFile) {
 // ---- Context-Aware Per-Module AUTO Engine
 // -----------------------------------------------
 
+void TTMixProcessor::autoMixChain() {
+  const auto chain = getChain();
+  for (int modIdx : chain)
+    autoTuneModule(modIdx);
+  setLevelMatch(true);
+}
+
 void TTMixProcessor::autoTuneModule(int moduleIndex) {
   const auto &reg = dsp::moduleRegistry();
   if (!juce::isPositiveAndBelow(moduleIndex, (int)reg.size()))

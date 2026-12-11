@@ -5,6 +5,7 @@
 #include "dsp/KeyLayout.h"
 #include "dsp/Slicer.h"
 #include "dsp/Analysis.h"
+#include "dsp/SoundClass.h"
 
 namespace ttmix::sampler
 {
@@ -14,6 +15,23 @@ using juce::String;
 namespace
 {
     String noteName (int note) { return juce::MidiMessage::getMidiNoteName (note, true, true, 3); }
+
+    juce::Colour sliceTagColour (Tag t)
+    {
+        switch (t)
+        {
+            case Tag::Kick:    return juce::Colour (0xfff87171);
+            case Tag::Snare:
+            case Tag::Clap:    return juce::Colour (0xfffb923c);
+            case Tag::Hat:
+            case Tag::OpenHat:
+            case Tag::Perc:    return juce::Colour (0xfffacc15);
+            case Tag::Bass808:
+            case Tag::Bass:    return juce::Colour (0xffa78bfa);
+            case Tag::Vox:     return juce::Colour (0xfff472b6);
+            default:           return juce::Colour (0xff38bdf8);
+        }
+    }
 
     void setupKnob (juce::Slider& s, juce::LookAndFeel& look, double lo, double hi, double value, double step,
                     const String& suffix)
@@ -42,25 +60,23 @@ namespace
 
 ChopView::ChopView (SamplerEditor& e) : editor (e)
 {
-    const String modeNames[] = { "TRANSIENT", juce::String::fromUTF8 ("L\xc6\xaf\xe1\xbb\x9aI"), juce::String::fromUTF8 ("CHIA \xc4\x90\xe1\xbb\x80U"), "TAY" };
-    const String modeTips[] = { juce::String::fromUTF8 ("C\xe1\xba\xaft theo ti\xe1\xba\xbfng g\xc3\xb5"), juce::String::fromUTF8 ("C\xe1\xba\xaft theo nh\xe1\xbb\x8bp"), juce::String::fromUTF8 ("Chia \xc4\x91\xe1\xbb\x81u"), juce::String::fromUTF8 ("S\xe1\xbb\xad" "a tay: nh\xc3\xa1y \xc4\x91\xc3\xbap th\xc3\xaam, k\xc3\xa9o d\xe1\xbb\x9di, chu\xe1\xbb\x99t ph\xe1\xba\xa3i xo\xc3\xa1") };
-    for (int i = 0; i < 4; ++i)
+    const String modeNames[] = { juce::String::fromUTF8 ("TH\xc3\x94NG MINH"), "TRANSIENT",
+                                 juce::String::fromUTF8 ("L\xc6\xaf\xe1\xbb\x9aI"), juce::String::fromUTF8 ("CHIA \xc4\x90\xe1\xbb\x80U"), "TAY" };
+    for (int i = 0; i < 5; ++i)
     {
         auto* b = modeButtons.add (new juce::TextButton (modeNames[i]));
         b->setClickingTogglesState (false);
-        b->setTooltip (modeTips[i]);
         b->onClick = [this, i] { setMode (i); };
         addAndMakeVisible (b);
     }
 
     setupKnob (sensKnob, knobLook, 0.0, 100.0, 50.0, 1.0, " %");
     sensKnob.onValueChange = [this] { if (mode == Transient) recut(); };
-    setupKnob (countKnob, knobLook, 2.0, 64.0, 8.0, 1.0, "");
-    countKnob.onValueChange = [this] { if (mode == Equal) recut(); };
+    setupKnob (countKnob, knobLook, 2.0, 64.0, 16.0, 1.0, "");
+    countKnob.onValueChange = [this] { if (mode == Equal || mode == Smart) recut(); };
     setupKnob (bpmKnob, knobLook, 60.0, 200.0, 120.0, 0.1, "");
     bpmKnob.setSkewFactorFromMidPoint (120.0);
     bpmKnob.onValueChange = [this] { if (mode == Grid) recut(); repaint(); };
-    bpmKnob.setTooltip (juce::String::fromUTF8 ("Tempo c\xe1\xbb\xa7" "a loop (d\xc3\xb9ng cho l\xc6\xb0\xe1\xbb\x9bi v\xc3\xa0 file MIDI)"));
     for (auto* k : { &sensKnob, &countKnob, &bpmKnob })
         addAndMakeVisible (k);
 
@@ -77,6 +93,14 @@ ChopView::ChopView (SamplerEditor& e) : editor (e)
     bankBox.setSelectedId (1, juce::dontSendNotification);
     addAndMakeVisible (bankBox);
 
+    flipBox.addItem (juce::String::fromUTF8 ("FLIP: G\xe1\xbb\x90" "C"), 1);
+    flipBox.addItem ("FLIP: BOOM BAP", 2);
+    flipBox.addItem ("FLIP: TRAP", 3);
+    flipBox.addItem ("FLIP: LO-FI", 4);
+    flipBox.addItem ("FLIP: HOUSE", 5);
+    flipBox.setSelectedId (1, juce::dontSendNotification);
+    addAndMakeVisible (flipBox);
+
     setupCaption (sensLabel, juce::String::fromUTF8 ("\xc4\x90\xe1\xbb\x98 NH\xe1\xba\xa0Y"));
     setupCaption (gridLabel, juce::String::fromUTF8 ("L\xc6\xaf\xe1\xbb\x9aI"));
     setupCaption (countLabel, juce::String::fromUTF8 ("S\xe1\xbb\x90 L\xc3\x81T"));
@@ -87,10 +111,47 @@ ChopView::ChopView (SamplerEditor& e) : editor (e)
 
     chokeToggle.setButtonText (juce::String::fromUTF8 ("CH\xe1\xba\xb6N NHAU"));
     chokeToggle.setToggleState (true, juce::dontSendNotification);
-    chokeToggle.setTooltip (juce::String::fromUTF8 ("L\xc3\xa1t sau c\xe1\xba\xaft l\xc3\xa1t tr\xc6\xb0\xe1\xbb\x9b" "c"));
     addAndMakeVisible (chokeToggle);
 
-    pourButton.setButtonText (juce::String::fromUTF8 ("\xc4\x90\xe1\xbb\x94 V\xc3\x80O BANK"));
+    gateToggle.setButtonText (juce::String::fromUTF8 ("GI\xe1\xbb\xae"));
+    gateToggle.setToggleState (true, juce::dontSendNotification);
+    addAndMakeVisible (gateToggle);
+
+    syncToggle.setButtonText (juce::String::fromUTF8 ("KH\xe1\xbb\x9aP BPM"));
+    syncToggle.setToggleState (false, juce::dontSendNotification);
+    addAndMakeVisible (syncToggle);
+
+    findButton.setButtonText (juce::String::fromUTF8 ("\xe2\x9a\xa1 T\xc3\x8cM L\xc3\x81T"));
+    findButton.setColour (juce::TextButton::textColourOffId, colours::accent);
+    findButton.onClick = [this] {
+        undoSlices = slices;
+        ++smartSeed;
+        setMode (Smart);
+    };
+    addAndMakeVisible (findButton);
+
+    undoButton.setButtonText (juce::String::fromUTF8 ("\xe2\x86\xb6"));
+    undoButton.onClick = [this] {
+        if (! undoSlices.empty())
+        {
+            slices = undoSlices;
+            classifySlices();
+            mode = Manual;
+            for (int i = 0; i < modeButtons.size(); ++i)
+                modeButtons[i]->setToggleState (i == mode, juce::dontSendNotification);
+            repaint();
+        }
+    };
+    addAndMakeVisible (undoButton);
+
+    halfBpmBtn.setButtonText (juce::String::fromUTF8 ("\xc3\xb7" "2"));
+    halfBpmBtn.onClick = [this] { bpmKnob.setValue (juce::jlimit (60.0, 200.0, bpmKnob.getValue() * 0.5)); };
+    dblBpmBtn.setButtonText (juce::String::fromUTF8 ("\xc3\x97" "2"));
+    dblBpmBtn.onClick = [this] { bpmKnob.setValue (juce::jlimit (60.0, 200.0, bpmKnob.getValue() * 2.0)); };
+    addAndMakeVisible (halfBpmBtn);
+    addAndMakeVisible (dblBpmBtn);
+
+    pourButton.setButtonText (juce::String::fromUTF8 ("\xc4\x90\xe1\xbb\x94 BANK"));
     pourButton.onClick = [this] { pourIntoBank (bankBox.getSelectedId() - 1); };
     addAndMakeVisible (pourButton);
 
@@ -105,10 +166,8 @@ ChopView::ChopView (SamplerEditor& e) : editor (e)
     };
     addAndMakeVisible (openButton);
 
-    midiBox.setTooltip (juce::String::fromUTF8 ("K\xc3\xa9o v\xc3\xa0o DAW: MIDI ph\xc3\xa1t l\xe1\xba\xa1i loop b\xe1\xba\xb1ng c\xc3\xa1" "c l\xc3\xa1t"));
     addAndMakeVisible (midiBox);
-    setTooltip (juce::String::fromUTF8 ("B\xe1\xba\xa5m v\xc3\xa0o l\xc3\xa1t \xc4\x91\xe1\xbb\x83 nghe"));
-    setMode (Transient);
+    setMode (Smart);
 }
 
 ChopView::~ChopView()
@@ -144,7 +203,10 @@ void ChopView::load (const juce::File& file)
             result->mono.assign ((size_t) length, 0.0f);
             for (int c = 0; c < ch; ++c)
                 juce::FloatVectorOperations::addWithMultiply (result->mono.data(), buf.getReadPointer (c), 1.0f / (float) ch, length);
-            result->bpm = detectBpm (result->mono.data(), length, result->sampleRate);
+            const auto info = analyseSample (result->mono.data(), length, result->sampleRate);
+            result->bpm = info.bpm;
+            result->keyTonic = info.keyTonic;
+            result->keyMinor = info.keyMinor;
         }
         if (! flag->load())
             return;
@@ -167,6 +229,10 @@ void ChopView::loaded (std::unique_ptr<Loaded> l)
         return;
     }
     source = std::move (l);
+    viewStart = 0.0;
+    viewSpan = 1.0;
+    smartSeed = 0;
+    undoSlices.clear();
     status = source->file.getFileNameWithoutExtension();
 
     // Overview for drawing.
@@ -190,7 +256,7 @@ void ChopView::loaded (std::unique_ptr<Loaded> l)
     bpmKnob.setValue (source->bpm > 0.0 ? source->bpm : guessLoopBpm ((double) n / source->sampleRate, editor.proc.getHostBpm()),
                       juce::dontSendNotification);
     if (mode == Manual)
-        mode = Transient;
+        mode = Smart;
     setMode (mode);
 
     // One touch: the slices go straight into the first empty bank.
@@ -221,8 +287,37 @@ void ChopView::setMode (int m)
         modeButtons[i]->setToggleState (i == mode, juce::dontSendNotification);
     sensKnob.setEnabled (mode == Transient);
     gridBox.setEnabled (mode == Grid);
-    countKnob.setEnabled (mode == Equal);
+    countKnob.setEnabled (mode == Equal || mode == Smart);
     recut();
+}
+
+void ChopView::classifySlices()
+{
+    sliceTags.clear();
+    sliceRoles.clear();
+    if (source == nullptr || slices.empty())
+        return;
+    const auto n = (int64_t) source->mono.size();
+    const double sr = source->sampleRate;
+    const size_t lim = std::min<size_t> (slices.size(), 32);
+    sliceTags.assign (slices.size(), Tag::Other);
+    sliceRoles.assign (slices.size(), 0);
+    for (size_t i = 0; i < lim; ++i)
+    {
+        const int64_t s0 = slices[i];
+        const int64_t s1 = (i + 1 < slices.size()) ? slices[i + 1] : n;
+        const int64_t len = std::min<int64_t> (std::max<int64_t> (0, s1 - s0), (int64_t) (0.35 * sr));
+        if (len > 128)
+        {
+            const auto feats = measureSound (source->mono.data() + s0, len, sr, -1.0f);
+            const Tag t = classifySound (feats, -1.0f);
+            sliceTags[i] = t;
+            if (t == Tag::Kick || t == Tag::Bass808) sliceRoles[i] = 1;
+            else if (t == Tag::Snare || t == Tag::Clap) sliceRoles[i] = 2;
+            else if (t == Tag::Hat || t == Tag::OpenHat || t == Tag::Perc) sliceRoles[i] = 3;
+            else sliceRoles[i] = 0;
+        }
+    }
 }
 
 void ChopView::recut()
@@ -236,6 +331,9 @@ void ChopView::recut()
     const double sr = source->sampleRate;
     switch (mode)
     {
+        case Smart:
+            slices = smartSelectSlices (source->mono.data(), n, sr, (int) countKnob.getValue(), smartSeed);
+            break;
         case Transient:
             slices = detectTransients (source->mono.data(), n, sr, (float) sensKnob.getValue() / 100.0f);
             break;
@@ -253,7 +351,9 @@ void ChopView::recut()
     if (mode == Grid || mode == Equal)
         for (size_t i = 1; i < slices.size(); ++i)
             slices[i] = snapToZeroCrossing (source->mono.data(), n, slices[i], (int) (0.002 * sr));
-    tidySlices (slices, n, (int64_t) (0.005 * sr));
+    if (mode != Smart)
+        tidySlices (slices, n, (int64_t) (0.005 * sr));
+    classifySlices();
     playingSlice = -1;
     repaint();
 }
@@ -274,14 +374,16 @@ float ChopView::xOf (int64_t frame) const
 {
     const auto p = plotArea().reduced (6.0f);
     const auto n = source != nullptr ? (double) source->mono.size() : 1.0;
-    return p.getX() + (float) ((double) frame / n) * p.getWidth();
+    const double norm = ((double) frame / n - viewStart) / std::max (0.05, viewSpan);
+    return p.getX() + (float) norm * p.getWidth();
 }
 
 int64_t ChopView::frameAt (float x) const
 {
     const auto p = plotArea().reduced (6.0f);
     const auto n = source != nullptr ? (double) source->mono.size() : 1.0;
-    return (int64_t) juce::jlimit (0.0, n - 1.0, (double) ((x - p.getX()) / p.getWidth()) * n);
+    const double norm = viewStart + ((double) (x - p.getX()) / std::max (1.0, (double) p.getWidth())) * viewSpan;
+    return (int64_t) juce::jlimit (0.0, n - 1.0, norm * n);
 }
 
 int ChopView::markerNear (float x) const
@@ -330,12 +432,18 @@ void ChopView::pourIntoBank (int bank)
             kit.clearPad (pad);
             continue;
         }
-        kit.assign (pad, file, tag, false, true);
+        const Tag sliceTag = (i < (int) sliceTags.size() && sliceTags[(size_t) i] != Tag::Other)
+                                 ? sliceTags[(size_t) i]
+                                 : tag;
+        kit.assign (pad, file, sliceTag, false, true);
         PadSettings p;
         p.start = (float) ((double) slices[(size_t) i] / n);
         p.end = (float) ((double) (i + 1 < (int) slices.size() ? slices[(size_t) i + 1] : (int64_t) n) / n);
-        p.releaseMs = 40.0f;
+        p.oneShot = ! gateToggle.getToggleState();
+        p.releaseMs = 35.0f;
         p.choke = chokeToggle.getToggleState() ? chokeForChops : 0;
+        p.sync = syncToggle.getToggleState();
+        p.stretch = p.sync ? (int) StretchMode::Beat : 0;
         kit.setPad (pad, p);
     }
     editor.setBank (bank);
@@ -349,8 +457,12 @@ juce::File ChopView::writeMidiFile() const
     if (source == nullptr || slices.empty())
         return {};
     const int bank = bankBox.getSelectedId() - 1;
-    const auto notes = sliceNotes (slices, (int64_t) source->mono.size(), source->sampleRate, bpm(),
-                                   defaultNoteForPad (bank * padsPerBank), padsPerBank);
+    const int flipSel = flipBox.getSelectedId() - 1;
+    const auto notes = (flipSel > 0)
+        ? generateFlipGroove ((int) slices.size(), sliceRoles, defaultNoteForPad (bank * padsPerBank),
+                              (FlipStyle) flipSel, smartSeed)
+        : sliceNotes (slices, (int64_t) source->mono.size(), source->sampleRate, bpm(),
+                      defaultNoteForPad (bank * padsPerBank), padsPerBank);
     constexpr int ppq = 960;
     juce::MidiMessageSequence seq;
     seq.addEvent (juce::MidiMessage::tempoMetaEvent ((int) std::lround (60000000.0 / bpm())), 0.0);
@@ -393,10 +505,14 @@ void ChopView::paint (juce::Graphics& g)
     g.drawText (loading ? status + "  ..." : status, head.withTrimmedRight (130.0f), juce::Justification::centredLeft);
     if (source != nullptr)
     {
+        static const char* kNames[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+        String keyTxt;
+        if (source->keyTonic >= 0 && source->keyTonic < 12)
+            keyTxt = String ("  \xc2\xb7  ") + kNames[source->keyTonic] + (source->keyMinor ? "m" : "");
         g.setFont (hudFont (10.5f));
         g.setColour (colours::textDim);
-        g.drawText (String ((int) slices.size()) + juce::String::fromUTF8 (" L\xc3\x81T  \xc2\xb7  ") + String (bpm(), 1) + " BPM", head,
-                    juce::Justification::centredRight);
+        g.drawText (String ((int) slices.size()) + juce::String::fromUTF8 (" L\xc3\x81T  \xc2\xb7  ") + String (bpm(), 1) + " BPM" + keyTxt,
+                    head, juce::Justification::centredRight);
     }
 
     const auto plot = plotArea();
@@ -410,27 +526,34 @@ void ChopView::paint (juce::Graphics& g)
     }
     else
     {
-        // Slices: alternate shading, the first 16 (what a bank holds) brighter.
+        // AI color-coded slices (clipped cleanly to zoomed viewport)
+        g.saveState();
+        g.reduceClipRegion (inner.toNearestInt());
         for (size_t i = 0; i < slices.size(); ++i)
         {
             const float x0 = xOf (slices[i]);
-            const float x1 = i + 1 < slices.size() ? xOf (slices[i + 1]) : inner.getRight();
+            const float x1 = i + 1 < slices.size() ? xOf (slices[i + 1]) : xOf ((int64_t) source->mono.size());
+            if (x1 < inner.getX() || x0 > inner.getRight())
+                continue;
             const bool inBank = i < (size_t) padsPerBank;
-            juce::Colour shade = (int) i == playingSlice ? colours::accent.withAlpha (0.18f)
-                                                         : juce::Colours::white.withAlpha (i % 2 == 0 ? 0.03f : 0.0f);
-            if (! inBank)
-                shade = juce::Colours::black.withAlpha (0.45f);
+            const Tag st = i < sliceTags.size() ? sliceTags[i] : Tag::Other;
+            const auto tc = st != Tag::Other ? sliceTagColour (st) : colours::accent;
+            juce::Colour shade = (int) i == playingSlice ? tc.withAlpha (0.28f)
+                                                         : (inBank ? tc.withAlpha (i % 2 == 0 ? 0.11f : 0.06f)
+                                                                   : juce::Colours::black.withAlpha (0.45f));
             g.setColour (shade);
             g.fillRect (juce::Rectangle<float> (x0, inner.getY(), x1 - x0, inner.getHeight()));
         }
 
         const int n = (int) peaks.size() / 2;
         const float mid = inner.getCentreY(), half = inner.getHeight() * 0.5f;
-        g.setColour (colours::accent.withAlpha (0.85f));
+        g.setColour (colours::accent.withAlpha (0.88f));
         for (int x = 0; x < (int) inner.getWidth(); ++x)
         {
-            const int a = (int) ((float) x / inner.getWidth() * (float) n);
-            const int b = juce::jmax (a + 1, (int) ((float) (x + 1) / inner.getWidth() * (float) n));
+            const double normA = viewStart + ((double) x / (double) inner.getWidth()) * viewSpan;
+            const double normB = viewStart + ((double) (x + 1) / (double) inner.getWidth()) * viewSpan;
+            const int a = juce::jlimit (0, n - 1, (int) (normA * (double) n));
+            const int b = juce::jlimit (a + 1, n, (int) (normB * (double) n));
             float lo = 0.0f, hi = 0.0f;
             for (int i = a; i < b && i < n; ++i)
             {
@@ -440,16 +563,22 @@ void ChopView::paint (juce::Graphics& g)
             g.drawVerticalLine ((int) inner.getX() + x, mid - hi * half, mid - lo * half + 1.0f);
         }
 
-        g.setFont (hudFont (10.0f, true));
+        g.setFont (hudFont (9.5f, true));
         for (size_t i = 0; i < slices.size(); ++i)
         {
             const float x = xOf (slices[i]);
+            if (x < inner.getX() - 4.0f || x > inner.getRight() + 4.0f)
+                continue;
             const bool inBank = i < (size_t) padsPerBank;
-            g.setColour (inBank ? juce::Colour (0xffffd75a) : colours::textDim);
-            g.drawLine (x, plot.getY(), x, plot.getBottom(), (int) i == dragMarker ? 2.5f : 1.5f);
-            g.drawText (String ((int) i + 1), juce::Rectangle<float> (x + 3.0f, plot.getY() + 3.0f, 22.0f, 12.0f),
+            const Tag st = i < sliceTags.size() ? sliceTags[i] : Tag::Other;
+            const auto col = inBank ? (st != Tag::Other ? sliceTagColour (st) : juce::Colour (0xffffd75a)) : colours::textDim;
+            g.setColour (col);
+            g.drawLine (x, inner.getY(), x, inner.getBottom(), (int) i == dragMarker ? 2.5f : 1.4f);
+            const String badge = String ((int) i + 1) + (st != Tag::Other ? (" " + String (tagName (st)).substring (0, 3)) : String());
+            g.drawText (badge, juce::Rectangle<float> (x + 3.0f, inner.getY() + 2.0f, 44.0f, 13.0f),
                         juce::Justification::centredLeft);
         }
+        g.restoreState();
     }
 
     // Controls faceplate.
@@ -463,38 +592,50 @@ void ChopView::resized()
     const auto face = faceArea().toNearestInt().reduced (24, 14);
     openButton.setBounds ((int) plotArea().getRight() - 86, 7, 86, 22);
 
-    auto row = face.withHeight (28);
-    const int bw = juce::jmin (120, (row.getWidth() - 3 * 6) / 4);
+    auto row = face.withHeight (26);
+    const int actionW = 196;
+    auto actArea = row.removeFromRight (actionW);
+    undoButton.setBounds (actArea.removeFromRight (28));
+    actArea.removeFromRight (4);
+    flipBox.setBounds (actArea.removeFromRight (96));
+    actArea.removeFromRight (4);
+    findButton.setBounds (actArea);
+    row.removeFromRight (6);
+    const int bw = juce::jmin (92, (row.getWidth() - (modeButtons.size() - 1) * 4) / juce::jmax (1, modeButtons.size()));
     for (int i = 0; i < modeButtons.size(); ++i)
-        modeButtons[i]->setBounds (row.getX() + i * (bw + 6), row.getY(), bw, 28);
+        modeButtons[i]->setBounds (row.getX() + i * (bw + 4), row.getY(), bw, 26);
 
-    const int bottomH = 32;
-    auto knobs = face.withTrimmedTop (40).withTrimmedBottom (bottomH + 12);
+    const int bottomH = 30;
+    auto knobs = face.withTrimmedTop (36).withTrimmedBottom (bottomH + 10);
     const int cw = knobs.getWidth() / 4;
     auto cell = [&] (int i) { return juce::Rectangle<int> (knobs.getX() + i * cw, knobs.getY(), cw, knobs.getHeight()); };
-    const int knobSize = juce::jmin (cw, 110, knobs.getHeight() - 20);
+    const int knobSize = juce::jmin (cw, 106, knobs.getHeight() - 22);
     auto placeKnob = [&] (juce::Label& l, juce::Slider& s, int i) {
-        const auto k = cell (i).withSizeKeepingCentre (knobSize, knobSize).translated (0, 9);
+        const auto k = cell (i).withSizeKeepingCentre (knobSize, knobSize).translated (0, 8);
         s.setBounds (k);
-        l.setBounds (cell (i).getX(), k.getY() - 20, cw, 18);
+        l.setBounds (cell (i).getX(), k.getY() - 18, cw, 16);
     };
     placeKnob (sensLabel, sensKnob, 0);
     {
-        const auto k = cell (1).withSizeKeepingCentre (knobSize, knobSize).translated (0, 9);
-        gridLabel.setBounds (cell (1).getX(), k.getY() - 20, cw, 18);
-        gridBox.setBounds (cell (1).withSizeKeepingCentre (juce::jmin (cw - 16, 96), 28).withY (k.getCentreY() - 22));
+        const auto k = cell (1).withSizeKeepingCentre (knobSize, knobSize).translated (0, 8);
+        gridLabel.setBounds (cell (1).getX(), k.getY() - 18, cw, 16);
+        gridBox.setBounds (cell (1).withSizeKeepingCentre (juce::jmin (cw - 16, 92), 26).withY (k.getCentreY() - 18));
     }
     placeKnob (countLabel, countKnob, 2);
     placeKnob (bpmLabel, bpmKnob, 3);
+    halfBpmBtn.setBounds (bpmKnob.getX() - 2, bpmKnob.getBottom() - 20, 26, 18);
+    dblBpmBtn.setBounds (bpmKnob.getRight() - 24, bpmKnob.getBottom() - 20, 26, 18);
 
     auto bottom = face.withTop (face.getBottom() - bottomH);
-    bankLabel.setBounds (bottom.removeFromLeft (46));
-    bankBox.setBounds (bottom.removeFromLeft (56).reduced (0, 2));
-    bottom.removeFromLeft (14);
-    chokeToggle.setBounds (bottom.removeFromLeft (112));
-    midiBox.setBounds (bottom.removeFromRight (110));
-    bottom.removeFromRight (10);
-    pourButton.setBounds (bottom.removeFromRight (juce::jmin (140, bottom.getWidth())));
+    bankLabel.setBounds (bottom.removeFromLeft (38));
+    bankBox.setBounds (bottom.removeFromLeft (46).reduced (0, 2));
+    bottom.removeFromLeft (6);
+    gateToggle.setBounds (bottom.removeFromLeft (56));
+    syncToggle.setBounds (bottom.removeFromLeft (86));
+    chokeToggle.setBounds (bottom.removeFromLeft (92));
+    midiBox.setBounds (bottom.removeFromRight (92));
+    bottom.removeFromRight (6);
+    pourButton.setBounds (bottom.removeFromRight (juce::jmin (104, bottom.getWidth())));
 
     applyInk (*this, styleOf (Family::Space).ink);
 }
@@ -566,6 +707,27 @@ void ChopView::mouseMove (const juce::MouseEvent& e)
 {
     const bool onMarker = source != nullptr && plotArea().contains (e.position) && markerNear (e.position.x) > 0;
     setMouseCursor (onMarker ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+}
+
+void ChopView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    if (source == nullptr || ! plotArea().contains (e.position))
+        return;
+    const auto inner = plotArea().reduced (6.0f);
+    const double relX = juce::jlimit (0.0, 1.0, (double) (e.position.x - inner.getX()) / std::max (1.0, (double) inner.getWidth()));
+    if (e.mods.isShiftDown() || std::abs (w.deltaX) > std::abs (w.deltaY))
+    {
+        const double delta = (std::abs (w.deltaX) > 0.001f ? -w.deltaX : -w.deltaY) * viewSpan * 0.35;
+        viewStart = juce::jlimit (0.0, std::max (0.0, 1.0 - viewSpan), viewStart + delta);
+    }
+    else
+    {
+        const double anchor = viewStart + relX * viewSpan;
+        const double factor = w.deltaY > 0.0f ? 0.75 : 1.33;
+        viewSpan = juce::jlimit (0.0625, 1.0, viewSpan * factor); // 1x..16x zoom
+        viewStart = juce::jlimit (0.0, std::max (0.0, 1.0 - viewSpan), anchor - relX * viewSpan);
+    }
+    repaint();
 }
 
 bool ChopView::isInterestedInDragSource (const SourceDetails& d)

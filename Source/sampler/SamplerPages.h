@@ -33,6 +33,7 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseMove (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
     bool isInterestedInDragSource (const SourceDetails&) override;
     void itemDropped (const SourceDetails&) override;
@@ -43,7 +44,7 @@ public:
     juce::File writeMidiFile() const;   // temporary .mid of the slices (bank notes, loop tempo)
 
 private:
-    enum Mode { Transient = 0, Grid, Equal, Manual };
+    enum Mode { Smart = 0, Transient, Grid, Equal, Manual };
 
     struct Loaded
     {
@@ -51,10 +52,13 @@ private:
         std::vector<float> mono;
         double sampleRate = 44100.0;
         double bpm = 0.0; // detected, 0 = unknown
+        int keyTonic = -1;
+        bool keyMinor = true;
     };
 
     void loaded (std::unique_ptr<Loaded>);
     void recut();
+    void classifySlices();
     void setMode (int);
     juce::Rectangle<float> plotArea() const;
     juce::Rectangle<float> faceArea() const;
@@ -81,17 +85,21 @@ private:
     SamplerEditor& editor;
     std::unique_ptr<Loaded> source;
     std::vector<float> peaks;          // min/max pairs for drawing
-    std::vector<int64_t> slices;
-    int mode = Transient, dragMarker = -1, playingSlice = -1;
+    std::vector<int64_t> slices, undoSlices;
+    std::vector<Tag> sliceTags;
+    std::vector<int> sliceRoles;       // 0=melodic, 1=kick, 2=snare/clap, 3=hat/perc
+    int mode = Smart, dragMarker = -1, playingSlice = -1;
+    uint32_t smartSeed = 0;
+    double viewStart = 0.0, viewSpan = 1.0; // horizontal zoom [1x..16x]
     bool loading = false, autoPour = false;
     juce::String status;
 
     juce::OwnedArray<juce::TextButton> modeButtons;
     juce::Slider sensKnob, countKnob, bpmKnob;
     juce::Label sensLabel, gridLabel, countLabel, bpmLabel, bankLabel;
-    juce::ComboBox gridBox, bankBox;
-    juce::ToggleButton chokeToggle;
-    juce::TextButton pourButton, openButton;
+    juce::ComboBox gridBox, bankBox, flipBox;
+    juce::ToggleButton chokeToggle, gateToggle, syncToggle;
+    juce::TextButton pourButton, openButton, findButton, undoButton, halfBpmBtn, dblBpmBtn;
     MidiDragBox midiBox { *this };
     std::unique_ptr<juce::FileChooser> chooser;
     juce::ThreadPool pool { 1 };

@@ -439,7 +439,7 @@ namespace
             if (inRms > 1e-5 && outRms > 1e-5)
             {
                 const float makeup = (float) std::clamp (inRms / outRms, 0.5, 2.0);
-                constexpr float knee = 0.88f, ceiling = 0.966f, range = ceiling - knee;
+                constexpr float knee = 0.80f, ceiling = 0.912f, range = ceiling - knee;
                 for (int c = 0; c < numChannels; ++c)
                     for (float& v : out[c])
                     {

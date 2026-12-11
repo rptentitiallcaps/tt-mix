@@ -330,7 +330,7 @@ private:
     int devicePage = 0; // 0 knobs, 1 stretch, 2 FX, 3 modulation, 4 layers
 
     // Top bar
-    juce::TextButton cookButton, stopAllButton, saveButton, openButton, packButton;
+    juce::TextButton cookButton, stopAllButton, kitMenuButton;
     juce::OwnedArray<DropButton> tabs;
 
     // Library

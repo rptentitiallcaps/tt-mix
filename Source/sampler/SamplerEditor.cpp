@@ -1205,22 +1205,26 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
 
     // Top bar
     cookButton.setButtonText (juce::String::fromUTF8 ("N\xe1\xba\xa4U NHANH"));
-    saveButton.setButtonText (juce::String::fromUTF8 ("L\xc6\xafU"));
-    openButton.setButtonText (juce::String::fromUTF8 ("M\xe1\xbb\x9e"));
     cookButton.onClick = [this] { cookOverlay.open(); cookOverlay.setBounds (getLocalBounds()); };
-    saveButton.onClick = [this] { saveKit(); };
-    openButton.onClick = [this] { loadKit(); };
-    packButton.setButtonText (juce::String::fromUTF8 ("G\xc3\x93I"));
-    packButton.setTooltip (juce::String::fromUTF8 ("\xc4\x90\xc3\xb3ng g\xc3\xb3i kit: ch\xc3\xa9p sample v\xc3\xa0o m\xe1\xbb\x99t th\xc6\xb0 m\xe1\xbb\xa5" "c \xc4\x91\xe1\xbb\x83 mang sang m\xc3\xa1y kh\xc3\xa1" "c"));
-    packButton.onClick = [this] { packKit(); };
+    kitMenuButton.setButtonText (juce::String::fromUTF8 ("KIT \xe2\x96\xbe"));
+    kitMenuButton.onClick = [this] {
+        juce::PopupMenu m;
+        m.addItem (1, juce::String::fromUTF8 ("L\xc6\xb0u Kit"));
+        m.addItem (2, juce::String::fromUTF8 ("M\xe1\xbb\x9f Kit"));
+        m.addItem (3, juce::String::fromUTF8 ("\xc4\x90\xc3\xb3ng g\xc3\xb3i Kit"));
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&kitMenuButton), [this] (int r) {
+            if (r == 1) saveKit();
+            else if (r == 2) loadKit();
+            else if (r == 3) packKit();
+        });
+    };
     stopAllButton.setButtonText (juce::String::fromUTF8 ("\xe2\x96\xa0 D\xe1\xbb\xaaNG"));
     stopAllButton.setColour (juce::TextButton::textColourOffId, juce::Colour (0xfff87171));
-    stopAllButton.setTooltip (juce::String::fromUTF8 ("D\xe1\xbb\xabng ngay m\xe1\xbb\x8di sample, pad, loop v\xc3\xa0 ph\xc3\xadm \xc4\x91" "ang ph\xc3\xa1t (Esc)"));
     stopAllButton.onClick = [this] {
         proc.stopAllSound();
         showToast (juce::String::fromUTF8 ("\xc4\x90\xc3\x83 D\xe1\xbb\xaaNG T\xe1\xba\xa4T C\xe1\xba\xa2 TI\xe1\xba\xbeNG"));
     };
-    for (auto* b : { &cookButton, &stopAllButton, &saveButton, &openButton, &packButton })
+    for (auto* b : { &cookButton, &stopAllButton, &kitMenuButton })
         addAndMakeVisible (b);
 
     const char* tabNames[] = { "PAD", "PH\xc3\x8dM", "CHOP", "TH\xc6\xaf VI\xe1\xbb\x86N", "D\xe1\xba\xaaN \xc4\x90\xc6\xaf\xe1\xbb\x9cNG" };
@@ -2563,13 +2567,11 @@ void SamplerEditor::resized()
         t->setBounds (x, 13, w, 30);
         x += w + 6;
     }
-    packButton.setBounds (getWidth() - 20 - 52, 13, 52, 30);
-    openButton.setBounds (packButton.getX() - 56, 13, 52, 30);
-    saveButton.setBounds (openButton.getX() - 56, 13, 52, 30);
-    stopAllButton.setBounds (saveButton.getX() - 76, 13, 70, 30);
+    kitMenuButton.setBounds (getWidth() - 20 - 66, 13, 66, 30);
+    stopAllButton.setBounds (kitMenuButton.getX() - 78, 13, 72, 30);
     {
         const int from = x + 6, to = stopAllButton.getX() - 10;
-        const int w = juce::jmin (160, to - from);
+        const int w = juce::jmin (180, to - from);
         songBar.setBounds (to - w, 13, w, 30);
     }
     tasteButton.setBounds (196, 70, 48, 20);

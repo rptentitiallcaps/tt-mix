@@ -282,4 +282,198 @@ void tidySlices (std::vector<int64_t>& starts, int64_t length, int64_t minFrames
             kept.push_back (p);
     starts.swap (kept);
 }
+
+std::pair<int64_t, int64_t> trimSilenceRange (const float* mono, int64_t length, double sampleRate)
+{
+    if (mono == nullptr || length <= 0 || sampleRate <= 0.0)
+        return { 0, std::max<int64_t> (0, length) };
+    constexpr float thresh = 0.004f; // ~ -48 dBFS
+    int64_t first = 0;
+    while (first < length && std::abs (mono[first]) < thresh)
+        ++first;
+    if (first >= length)
+        return { 0, length }; // whole file is near-silent: keep full range safely
+    int64_t last = length - 1;
+    while (last > first && std::abs (mono[last]) < thresh)
+        --last;
+    const int64_t pad = std::min<int64_t> (first, (int64_t) (0.003 * sampleRate));
+    first = snapToZeroCrossing (mono, length, std::max<int64_t> (0, first - pad), (int) (0.003 * sampleRate));
+    last = std::min (length, last + (int64_t) (0.015 * sampleRate));
+    if (last - first < (int64_t) (0.05 * sampleRate))
+        return { 0, length };
+    return { first, last };
+}
+
+std::vector<int64_t> smartSelectSlices (const float* mono, int64_t length, double sampleRate,
+                                        int targetCount, uint32_t seed)
+{
+    targetCount = std::clamp (targetCount, 1, 64);
+    if (mono == nullptr || length < fftSize * 2 || sampleRate <= 0.0)
+        return equalSlices (std::max<int64_t> (1, length), std::min (targetCount, (int) std::max<int64_t> (1, length)));
+
+    const auto [aStart, aEnd] = trimSilenceRange (mono, length, sampleRate);
+    const int64_t activeLen = std::max<int64_t> (1, aEnd - aStart);
+    const int64_t minGap = std::max<int64_t> ((int64_t) (0.045 * sampleRate), activeLen / (targetCount * 3));
+
+    // High-sensitivity candidate detection over active audio range
+    const auto cands = detectTransients (mono + aStart, activeLen, sampleRate, 0.78f, 35.0);
+    const auto flux = spectralFlux (mono + aStart, activeLen);
+
+    struct Scored { int64_t pos; float score; };
+    std::vector<Scored> scored;
+    scored.reserve (cands.size());
+    uint32_t rng = seed * 2654435761u + 0x9E3779B9u;
+    auto nextRand = [&rng] () -> float {
+        rng = rng * 1664525u + 1013904223u;
+        return (float) (rng >> 8) / 16777216.0f;
+    };
+
+    for (size_t i = 0; i < cands.size(); ++i)
+    {
+        const int64_t rel = cands[i];
+        const int64_t absPos = aStart + rel;
+        const size_t fi = (size_t) std::clamp<int64_t> (rel / hop, 0, std::max<int64_t> (0, (int64_t) flux.size() - 1));
+        const float fl = fi < flux.size() ? flux[fi] : 0.0f;
+        // Local 30 ms peak energy after onset
+        float pk = 0.0f;
+        const int64_t winEnd = std::min (aEnd, absPos + (int64_t) (0.030 * sampleRate));
+        for (int64_t k = absPos; k < winEnd; ++k)
+            pk = std::max (pk, std::abs (mono[k]));
+        float sc = fl * 0.65f + pk * 8.0f + (i == 0 ? 10.0f : 0.0f);
+        if (seed > 0 && i > 0)
+            sc *= (0.45f + 1.15f * nextRand()); // creative variation for "Find Best Chops"
+        scored.push_back ({ absPos, sc });
+    }
+
+    std::sort (scored.begin(), scored.end(), [] (const Scored& a, const Scored& b) { return a.score > b.score; });
+
+    std::vector<int64_t> chosen;
+    chosen.reserve ((size_t) targetCount);
+    chosen.push_back (aStart);
+    for (const auto& s : scored)
+    {
+        if ((int) chosen.size() >= targetCount)
+            break;
+        bool farEnough = true;
+        for (auto existing : chosen)
+            if (std::llabs (s.pos - existing) < minGap)
+            {
+                farEnough = false;
+                break;
+            }
+        if (farEnough)
+            chosen.push_back (s.pos);
+    }
+
+    // If fewer than targetCount transients exist, split the longest slice cleanly at zero crossings
+    while ((int) chosen.size() < targetCount)
+    {
+        std::sort (chosen.begin(), chosen.end());
+        int bestIdx = -1;
+        int64_t bestSpan = 0;
+        for (size_t i = 0; i < chosen.size(); ++i)
+        {
+            const int64_t segEnd = (i + 1 < chosen.size()) ? chosen[i + 1] : aEnd;
+            const int64_t span = segEnd - chosen[i];
+            if (span > bestSpan)
+            {
+                bestSpan = span;
+                bestIdx = (int) i;
+            }
+        }
+        if (bestIdx < 0 || bestSpan < (int64_t) (0.04 * sampleRate))
+            break;
+        const int64_t mid = chosen[(size_t) bestIdx] + bestSpan / 2;
+        chosen.push_back (snapToZeroCrossing (mono, length, mid, (int) (0.003 * sampleRate)));
+    }
+
+    std::sort (chosen.begin(), chosen.end());
+    chosen.erase (std::unique (chosen.begin(), chosen.end()), chosen.end());
+    return chosen;
+}
+
+std::vector<SliceNote> generateFlipGroove (int sliceCount, const std::vector<int>& sliceRoles,
+                                           int firstNote, FlipStyle style, uint32_t seed)
+{
+    std::vector<SliceNote> out;
+    if (sliceCount <= 0)
+        return out;
+
+    const int n = std::min (sliceCount, 16);
+    std::vector<int> kicks, snares, hats, melodics;
+    for (int i = 0; i < n; ++i)
+    {
+        const int r = (i < (int) sliceRoles.size()) ? sliceRoles[(size_t) i] : 0;
+        if (r == 1) kicks.push_back (i);
+        else if (r == 2) snares.push_back (i);
+        else if (r == 3) hats.push_back (i);
+        else melodics.push_back (i);
+    }
+    auto pick = [&] (const std::vector<int>& pool, int step, int fallbackOffset) -> int {
+        if (! pool.empty())
+            return pool[(size_t) ((step + (int) seed) % (int) pool.size())];
+        return (step + fallbackOffset + (int) seed) % n;
+    };
+
+    // 2-bar (8-beat) musical groove patterns in 1/16th steps (0..31)
+    auto addStep = [&] (double beat, double dur, int sliceIdx) {
+        SliceNote sn;
+        sn.note = (firstNote + (sliceIdx % n)) % 128;
+        sn.startBeat = beat;
+        sn.lengthBeats = dur;
+        out.push_back (sn);
+    };
+
+    if (style == FlipStyle::BoomBap)
+    {
+        // Classic 90s Boom Bap: swung 16ths, Kick 1 & 2.75 & 3.5, Snare 2 & 4, melodic chops on pockets
+        const double beats[10] = { 0.0, 0.5, 1.0, 1.75, 2.5, 3.0, 4.0, 4.75, 5.0, 6.5 };
+        const int types[10]    = { 1,   0,   2,   3,    1,   2,   1,   0,    2,   0 };
+        for (int i = 0; i < 10; ++i)
+        {
+            const int s = types[i] == 1 ? pick (kicks, i, 0)
+                        : types[i] == 2 ? pick (snares, i, 2)
+                        : types[i] == 3 ? pick (hats, i, 3)
+                                        : pick (melodics, i, 1);
+            addStep (beats[i], 0.5, s);
+        }
+    }
+    else if (style == FlipStyle::Trap)
+    {
+        // Modern Trap: Kick on 0, 1.75, 4.0, 5.5; Snare on 2.0 & 6.0; fast chopped bounce
+        const double beats[12] = { 0.0, 0.75, 1.5, 2.0, 2.75, 3.5, 4.0, 4.5, 5.25, 6.0, 6.75, 7.5 };
+        const int types[12]    = { 1,   3,    0,   2,   0,    3,   1,   3,   1,    2,   0,    3 };
+        for (int i = 0; i < 12; ++i)
+        {
+            const int s = types[i] == 1 ? pick (kicks, i, 0)
+                        : types[i] == 2 ? pick (snares, i, 4)
+                        : types[i] == 3 ? pick (hats, i, 2)
+                                        : pick (melodics, i, 1);
+            addStep (beats[i], 0.45, s);
+        }
+    }
+    else if (style == FlipStyle::LoFi)
+    {
+        // Chill Lo-Fi: spacious 1-beat / 1.5-beat melodic chops with lazy pocket
+        const double beats[8] = { 0.0, 1.0, 2.0, 3.25, 4.0, 5.0, 6.0, 7.25 };
+        const int types[8]    = { 1,   0,   2,   0,    1,   0,   2,   3 };
+        for (int i = 0; i < 8; ++i)
+        {
+            const int s = types[i] == 1 ? pick (kicks, i, 0)
+                        : types[i] == 2 ? pick (snares, i, 2)
+                        : types[i] == 3 ? pick (hats, i, 3)
+                                        : pick (melodics, i, 1);
+            addStep (beats[i], 0.95, s);
+        }
+    }
+    else // House / Vinahouse (4-on-the-floor energy)
+    {
+        for (int b = 0; b < 8; ++b)
+        {
+            addStep ((double) b, 0.48, (b % 2 == 0) ? pick (kicks, b, 0) : pick (snares, b, 2));
+            addStep ((double) b + 0.5, 0.45, (b % 2 == 0) ? pick (hats, b, 3) : pick (melodics, b, 1));
+        }
+    }
+    return out;
+}
 } // namespace ttmix::sampler

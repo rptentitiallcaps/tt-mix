@@ -63,12 +63,23 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
 
     prevPreset.onClick = [this] { stepPreset (-1); };
     nextPreset.onClick = [this] { stepPreset (1); };
-    savePreset.setButtonText (utf8 ("L\xc6\xb0u"));
-    savePreset.setTooltip (utf8 ("L\xc6\xb0u c\xc3\xa0i \xc4\x91\xe1\xba\xb7t hi\xe1\xbb\x87n t\xe1\xba\xa1i th\xc3\xa0nh preset"));
-    savePreset.onClick = [this] { showSavePresetDialog(); };
+    autoMixBtn.setButtonText (utf8 ("\xe2\x9a\xa1 AUTO"));
+    autoMixBtn.setColour (juce::TextButton::textColourOffId, ui::colours::accent);
+    autoMixBtn.onClick = [this] { processor.autoMixChain(); };
 
-    profileBtn.setButtonText (utf8 ("H\xe1\xbb\x92 S\xc6\xa0"));
-    profileBtn.onClick = [this] { showProfileMenu(); };
+    fileMenuBtn.setButtonText (utf8 ("T\xe1\xbb\x86P \xe2\x96\xbe"));
+    fileMenuBtn.onClick = [this] {
+        juce::PopupMenu m;
+        m.addItem (1, utf8 ("L\xc6\xb0u Preset"));
+        m.addItem (2, utf8 ("H\xe1\xbb\x93 s\xc6\xa1 Preset (.zip)"));
+        if (isStandalone)
+            m.addItem (3, utf8 ("Xu\xe1\xba\xa5t WAV Mix"), processor.hasStandaloneAudio());
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&fileMenuBtn), [this] (int r) {
+            if (r == 1) showSavePresetDialog();
+            else if (r == 2) showProfileMenu();
+            else if (r == 3) exportStandaloneMix();
+        });
+    };
 
     autoUnmaskBtn.setButtonText (utf8 ("N\xc3\x89 GI\xe1\xbb\x8cNG"));
     autoUnmaskBtn.setClickingTogglesState (true);
@@ -87,12 +98,12 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
     abA.onClick = [this] { processor.selectAB (0); updateABButtons(); refreshPresetList(); };
     abB.onClick = [this] { processor.selectAB (1); updateABButtons(); refreshPresetList(); };
 
-    undoButton.setButtonText ("Undo");
-    redoButton.setButtonText ("Redo");
+    undoButton.setButtonText (utf8 ("\xe2\x86\xb6"));
+    redoButton.setButtonText (utf8 ("\xe2\x86\xb7"));
     undoButton.onClick = [this] { processor.getUndoManager().undo(); };
     redoButton.onClick = [this] { processor.getUndoManager().redo(); };
 
-    for (auto* c : std::initializer_list<juce::Component*> { &prevPreset, &nextPreset, &savePreset, &profileBtn,
+    for (auto* c : std::initializer_list<juce::Component*> { &prevPreset, &nextPreset, &autoMixBtn, &fileMenuBtn,
                                                               &abA, &abB, &undoButton, &redoButton, &bypass })
     {
         c->setWantsKeyboardFocus (false);
@@ -1054,19 +1065,26 @@ void TTMixEditor::paint (juce::Graphics& g)
         auto rightNixie = sr.reduced (8.0f).removeFromRight (138.0f);
         auto leftZones = sr.reduced (10.0f).withTrimmedRight (146.0f);
 
-        // 7-Zone labels + subtle frequency bars
+        // Real 7-Zone Spectrum wired directly to InstanceHub real band energies (zero fake sin animation)
         static const char* zNames[7] = { "TR\xe1\xba\xa6M", "\xe1\xba\xa4M", "\xc4\x90\xe1\xbb\xa4" "C", "R\xc3\x95", "CH\xc3\x93I", "X\xc3\x8c", "S\xc3\x81NG" };
         const float zw = leftZones.getWidth() / 7.0f;
-        const float energy = juce::jlimit (0.08f, 1.0f, lastOutPeakVis * 1.4f + 0.12f);
+        const auto* slot = processor.getHubSlot();
         for (int z = 0; z < 7; ++z)
         {
             auto cell = juce::Rectangle<float> (leftZones.getX() + zw * z, leftZones.getY(), zw - 4.0f, leftZones.getHeight());
             auto barArea = cell.withTrimmedBottom (16.0f);
             g.setColour (juce::Colour (0xff12161f));
             g.fillRoundedRectangle (barArea, 4.0f);
-            const float hFrac = juce::jlimit (0.12f, 0.92f, energy * (0.65f + 0.35f * std::sin (z * 0.9f + 0.5f)));
+            float db = -72.0f;
+            if (slot != nullptr)
+                db = slot->bands[(size_t) juce::jmin (z, 5)].load (std::memory_order_relaxed);
+            if (z == 6 && slot != nullptr)
+                db = 0.5f * (slot->bands[4].load (std::memory_order_relaxed) + slot->bands[5].load (std::memory_order_relaxed)) - 2.0f;
+            const float hFrac = juce::jlimit (0.06f, 0.96f, (db + 64.0f) / 56.0f);
             auto fill = barArea.removeFromBottom (barArea.getHeight() * hFrac).reduced (2.0f, 1.0f);
-            g.setColour (z == 4 || z == 5 ? colours::accent.withAlpha (0.65f) : juce::Colour (0xff38bdf8).withAlpha (0.55f));
+            const bool warnHot = (z == 2 || z == 4) && hFrac > 0.72f;
+            g.setColour (warnHot ? colours::accent.withAlpha (0.85f)
+                                 : (z == 4 || z == 5 ? colours::accent.withAlpha (0.58f) : juce::Colour (0xff38bdf8).withAlpha (0.62f)));
             g.fillRoundedRectangle (fill, 3.0f);
             g.setColour (colours::textDim);
             g.setFont (hudFont (9.5f, true));
@@ -1183,49 +1201,46 @@ void TTMixEditor::resized()
     auto area = getLocalBounds().reduced (10);
 
     auto header = area.removeFromTop (headerHeight).reduced (8, 9);
-    title.setBounds (header.removeFromLeft (122));
-    roleBox.setBounds (header.removeFromLeft (112));
+    title.setBounds (header.removeFromLeft (120));
+    roleBox.setBounds (header.removeFromLeft (108));
     header.removeFromLeft (4);
-    prevPreset.setBounds (header.removeFromLeft (22));
-    presetBox.setBounds (header.removeFromLeft (124).reduced (2, 0));
-    nextPreset.setBounds (header.removeFromLeft (22));
+    autoMixBtn.setBounds (header.removeFromLeft (56));
     header.removeFromLeft (4);
-    savePreset.setBounds (header.removeFromLeft (38));
-    header.removeFromLeft (3);
-    profileBtn.setBounds (header.removeFromLeft (46));
+    prevPreset.setBounds (header.removeFromLeft (20));
+    presetBox.setBounds (header.removeFromLeft (132).reduced (2, 0));
+    nextPreset.setBounds (header.removeFromLeft (20));
     header.removeFromLeft (4);
-    const auto ctxArea = header.removeFromLeft (134);
-    autoUnmaskBtn.setBounds (ctxArea.withWidth (76));
+    const auto ctxArea = header.removeFromLeft (130);
+    autoUnmaskBtn.setBounds (ctxArea.withWidth (74));
     auto masterCtx = ctxArea;
-    targetYtBtn.setBounds (masterCtx.removeFromLeft (44).reduced (1, 0));
-    targetSpBtn.setBounds (masterCtx.removeFromLeft (44).reduced (1, 0));
-    targetClubBtn.setBounds (masterCtx.removeFromLeft (46).reduced (1, 0));
+    targetYtBtn.setBounds (masterCtx.removeFromLeft (43).reduced (1, 0));
+    targetSpBtn.setBounds (masterCtx.removeFromLeft (43).reduced (1, 0));
+    targetClubBtn.setBounds (masterCtx.removeFromLeft (44).reduced (1, 0));
     updateContextualButtons();
 
-    bypass.setBounds (header.removeFromRight (82));
+    bypass.setBounds (header.removeFromRight (78));
     header.removeFromRight (4);
-    redoButton.setBounds (header.removeFromRight (38));
+    fileMenuBtn.setBounds (header.removeFromRight (52));
+    header.removeFromRight (4);
+    redoButton.setBounds (header.removeFromRight (26));
     header.removeFromRight (2);
-    undoButton.setBounds (header.removeFromRight (38));
+    undoButton.setBounds (header.removeFromRight (26));
     header.removeFromRight (5);
-    spaceButton.setBounds (header.removeFromRight (34));
+    spaceButton.setBounds (header.removeFromRight (32));
     header.removeFromRight (3);
-    keyboardBtn.setBounds (header.removeFromRight (54));
+    keyboardBtn.setBounds (header.removeFromRight (50));
     header.removeFromRight (3);
-    pitchButton.setBounds (header.removeFromRight (68));
+    pitchButton.setBounds (header.removeFromRight (66));
     header.removeFromRight (3);
-    overviewButton.setBounds (header.removeFromRight (66));
+    overviewButton.setBounds (header.removeFromRight (64));
     header.removeFromRight (3);
-    frequencyButton.setBounds (header.removeFromRight (54));
+    frequencyButton.setBounds (header.removeFromRight (52));
     header.removeFromRight (4);
-    abB.setBounds (header.removeFromRight (26));
+    abB.setBounds (header.removeFromRight (24));
     header.removeFromRight (2);
-    abA.setBounds (header.removeFromRight (26));
+    abA.setBounds (header.removeFromRight (24));
     if (isStandalone)
-    {
-        header.removeFromRight (5);
-        stExportBtn.setBounds (header.removeFromRight (56));
-    }
+        stExportBtn.setBounds (0, 0, 0, 0); // now cleanly inside TEP menu
 
     // Right I/O Sidebar (carved out BEFORE Standalone Audio Bar so nothing ever overlaps!)
     auto side = area.removeFromRight (sidebarWidth).reduced (12, 12);
@@ -1382,7 +1397,7 @@ void TTMixEditor::showProfileMenu()
     juce::PopupMenu m;
     m.addItem (1, utf8 ("Xu\xe1\xba\xa5t H\xe1\xbb\x93 S\xc6\xa1 Preset (.zip)"));
     m.addItem (2, utf8 ("Nh\xe1\xba\xadp H\xe1\xbb\x93 S\xc6\xa1 Preset (.zip)"));
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&profileBtn), [this] (int choice) {
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&fileMenuBtn), [this] (int choice) {
         const auto root = PresetManager::userPresetFolder().getParentDirectory();
         if (choice == 1)
         {

@@ -3721,6 +3721,48 @@ int main (int argc, char** argv)
                 }
                 check (eng->activeVoices() == 0, "BAT2 Panic STOP: allNotesOff silences even oneShot=true pads", (double) eng->activeVoices());
             }
+
+            // [CHOP STUDIO PRO: Smart Auto-16, Trim Silence, Flip Groove, and Grain Peak Ceiling]
+            {
+                const int N = (int) (sr * 4.0);
+                std::vector<float> loop ((size_t) N, 0.0f);
+                // Leading 0.4s silence + 16 percussive hits + trailing silence
+                for (int h = 0; h < 16; ++h)
+                {
+                    const int at = (int) (sr * (0.4 + h * 0.2));
+                    for (int k = 0; k < 2400 && at + k < N; ++k)
+                        loop[(size_t) (at + k)] += 0.85f * std::exp (-8.0f * (float) k / 2400.0f)
+                                                 * std::sin (2.0f * 3.14159265f * (h % 2 == 0 ? 75.0f : 320.0f) * (float) k / (float) sr);
+                }
+                const auto [t0, t1] = ttmix::sampler::trimSilenceRange (loop.data(), N, sr);
+                check (t0 > (int) (sr * 0.35) && t1 < N, "CHOP Pro: trimSilenceRange skips leading/trailing silence", (double) t0 / sr);
+
+                const auto s16 = ttmix::sampler::smartSelectSlices (loop.data(), N, sr, 16, 0);
+                const auto s16Alt = ttmix::sampler::smartSelectSlices (loop.data(), N, sr, 16, 7);
+                check ((int) s16.size() == 16 && (int) s16Alt.size() == 16,
+                       "CHOP Pro: smartSelectSlices returns exact 16 musical chops", (double) s16.size());
+
+                const std::vector<int> roles { 1, 3, 2, 3, 1, 0, 2, 3, 1, 3, 2, 0, 1, 3, 2, 0 };
+                const auto flipBB = ttmix::sampler::generateFlipGroove (16, roles, 36, ttmix::sampler::FlipStyle::BoomBap, 1);
+                const auto flipTrap = ttmix::sampler::generateFlipGroove (16, roles, 36, ttmix::sampler::FlipStyle::Trap, 1);
+                check (flipBB.size() >= 8 && flipTrap.size() >= 8,
+                       "CHOP Pro: Flip Groove generates rhythmic BoomBap & Trap MIDI patterns", (double) flipTrap.size());
+
+                // Grain soft ceiling check on hot +0 dBFS tone shifted +5 st
+                std::vector<float> hot ((size_t) (sr * 1.0), 0.0f);
+                for (size_t i = 0; i < hot.size(); ++i)
+                    hot[i] = 0.98f * std::sin (2.0f * 3.14159265f * 330.0f * (float) i / (float) sr);
+                std::vector<float> inG[2] = { hot, hot };
+                std::vector<float> outG[2];
+                ttmix::sampler::StretchJob gj;
+                gj.mode = ttmix::sampler::StretchMode::Grain;
+                gj.timeRatio = 1.25;
+                gj.semitones = 5.0;
+                const bool gOk = ttmix::sampler::renderStretch (inG, 2, (int64_t) hot.size(), sr, gj, outG);
+                float maxPk = 0.0f;
+                for (float v : outG[0]) maxPk = std::max (maxPk, std::abs (v));
+                check (gOk && maxPk <= 0.94f, "Stretch::Grain: hot +5st stays safely under ceiling (0 clip)", (double) maxPk);
+            }
         }
     }
 

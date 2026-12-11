@@ -43,4 +43,19 @@ std::vector<SliceNote> sliceNotes (const std::vector<int64_t>& starts, int64_t l
 
 // Cleans a slice list: sorted, unique, inside [0, length), at least minFrames apart, 0 first.
 void tidySlices (std::vector<int64_t>& starts, int64_t length, int64_t minFrames);
+
+// Finds the active (non-silent) frame range [start, end) skipping leading/trailing silence (< -48 dBFS).
+std::pair<int64_t, int64_t> trimSilenceRange (const float* mono, int64_t length, double sampleRate);
+
+// Smart Musical Auto-N slicer (e.g. targetCount = 16): trims silence, scores onsets by
+// spectral flux + energy + musical spacing, and picks the best `targetCount` chops.
+// `seed == 0` picks deterministic top chops; `seed > 0` varies selection ("Find Best Chops").
+std::vector<int64_t> smartSelectSlices (const float* mono, int64_t length, double sampleRate,
+                                        int targetCount = 16, uint32_t seed = 0);
+
+// Musical Flip / Remix groove generator for chopped slices.
+// `sliceKinds`: optional per-slice role hint (0=other/melodic, 1=kick, 2=snare/clap, 3=hat/perc).
+enum class FlipStyle : int { Original = 0, BoomBap = 1, Trap = 2, LoFi = 3, House = 4 };
+std::vector<SliceNote> generateFlipGroove (int sliceCount, const std::vector<int>& sliceRoles,
+                                           int firstNote, FlipStyle style, uint32_t seed = 0);
 } // namespace ttmix::sampler
