@@ -330,7 +330,7 @@ private:
     int devicePage = 0; // 0 knobs, 1 stretch, 2 FX, 3 modulation, 4 layers
 
     // Top bar
-    juce::TextButton cookButton, saveButton, openButton, packButton;
+    juce::TextButton cookButton, stopAllButton, saveButton, openButton, packButton;
     juce::OwnedArray<DropButton> tabs;
 
     // Library
@@ -350,7 +350,7 @@ private:
 
     // Sample + pad device
     WaveView wave { *this };
-    juce::TextButton shuffleButton, lidButton, lockButton;
+    juce::TextButton shuffleButton, lidButton, lockButton, gateQuickButton;
     juce::OwnedArray<juce::TextButton> pageButtons;
     juce::OwnedArray<PadKnob> closedKnobs, openKnobs;
     juce::ComboBox modeBox, chokeBox, outBox, loopBarsBox, loopStartBox;

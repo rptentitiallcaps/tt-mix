@@ -71,6 +71,23 @@ SamplerProcessor::SamplerProcessor()
             }
         if (slot >= keyZoneBase && slot < numSlots)
             checkZoneOctave();
+        if (slot >= 0 && slot < numPads && autoGateOnLoad[(size_t) slot])
+        {
+            autoGateOnLoad[(size_t) slot] = false;
+            if (const auto* smp = kit.getSample (slot))
+            {
+                const double sec = smp->sampleRate > 0.0 ? (double) smp->length / smp->sampleRate : 0.0;
+                if (sec >= 1.5 || smp->info.bpm > 0.0f)
+                {
+                    auto p = kit.getPad (slot);
+                    if (p.oneShot)
+                    {
+                        p.oneShot = false;
+                        kit.setPad (slot, p);
+                    }
+                }
+            }
+        }
         if (slot == previewSlot && kit.getSample (previewSlot) != nullptr
             && kit.getPath (previewSlot) == previewPath && ! kit.needsRender (previewSlot))
             previewRequest.store (1);
@@ -175,6 +192,12 @@ void SamplerProcessor::triggerPad (int pad, bool down, float velocity)
     const auto scope = padFifo.write (1);
     if (scope.blockSize1 > 0)
         padEvents[(size_t) scope.startIndex1] = (vel << 16) | (pad * 2 + (down ? 1 : 0));
+}
+
+void SamplerProcessor::stopAllSound() noexcept
+{
+    stopPreview();
+    stopAllRequested.store (true, std::memory_order_release);
 }
 
 void SamplerProcessor::playKey (int note, float velocity)
@@ -316,6 +339,16 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     const auto* snap = kit.acquire();
     engine.setSnapshot (snap);
+
+    if (stopAllRequested.exchange (false, std::memory_order_acq_rel))
+    {
+        engine.allNotesOff();
+        uiHeld.fill (0.0f);
+        midiHeld.fill (0.0f);
+        numHeld = 0;
+        repeater.stop();
+        keyboard.reset();
+    }
 
     // Adds pad clicks from the UI to the host's MIDI, and lights the pads for host notes.
     keyboard.processNextMidiBuffer (midi, 0, numSamples, true);

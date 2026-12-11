@@ -3679,6 +3679,48 @@ int main (int argc, char** argv)
                 check (errCents < 15.0, "Integration [PHIM DAN MIDI]: holding C4 steers 220 Hz voice to 261.63 Hz", errCents);
                 check (diffCents < 15.0, "Differential [Offline VPE vs Real-time PSOLA]: both engines agree within 15 cents", diffCents);
             }
+
+            // [BAT2 Gate & Stop-All Panic Verification]
+            {
+                std::vector<float> longTone ((size_t) (sr * 2.0), 0.0f);
+                for (size_t i = 0; i < longTone.size(); ++i)
+                    longTone[i] = 0.5f * std::sin (2.0f * 3.14159265f * 220.0f * (float) i / (float) sr);
+                auto smp = makeSample (longTone, sr);
+                auto snap = std::make_unique<KitSnapshot>();
+                snap->samples[0] = smp.get();
+                snap->pads[0].oneShot = false; // Gate mode: stops on noteOff
+                snap->pads[0].releaseMs = 20.0f;
+                snap->pads[1].oneShot = true;  // One-shot mode: must still stop immediately on allNotesOff (STOP button)
+                snap->samples[1] = smp.get();
+
+                auto eng = std::make_unique<SamplerEngine>();
+                eng->prepare (sr);
+                eng->setSnapshot (snap.get());
+
+                std::vector<float> bl (2048, 0.0f), br (2048, 0.0f);
+                float* outs[2] = { bl.data(), br.data() };
+                eng->noteOn (0, 0.9f);
+                eng->render (outs, 1, 1024);
+                eng->noteOff (0);
+                for (int k = 0; k < 4; ++k)
+                {
+                    std::fill (bl.begin(), bl.end(), 0.0f);
+                    std::fill (br.begin(), br.end(), 0.0f);
+                    eng->render (outs, 1, 1024);
+                }
+                check (eng->activeVoices() == 0, "BAT2 Gate: oneShot=false stops voice cleanly after noteOff", (double) eng->activeVoices());
+
+                eng->noteOn (1, 0.9f);
+                eng->render (outs, 1, 1024);
+                eng->allNotesOff();
+                for (int k = 0; k < 3; ++k)
+                {
+                    std::fill (bl.begin(), bl.end(), 0.0f);
+                    std::fill (br.begin(), br.end(), 0.0f);
+                    eng->render (outs, 1, 1024);
+                }
+                check (eng->activeVoices() == 0, "BAT2 Panic STOP: allNotesOff silences even oneShot=true pads", (double) eng->activeVoices());
+            }
         }
     }
 

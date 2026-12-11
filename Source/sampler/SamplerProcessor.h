@@ -65,6 +65,14 @@ public:
 
     // A pad hit from the UI (always the pad, also in keys mode). Message thread.
     void triggerPad (int pad, bool down, float velocity = 0.85f);
+    // Lock-free panic stop: immediately silences all pads, loops, previews & held keys on audio thread.
+    void stopAllSound() noexcept;
+    // Flag a pad to auto-select Gate (oneShot = false) if the newly loaded sample is long (>= 1.5 s) or a loop.
+    void markAutoGateOnLoad (int pad) noexcept
+    {
+        if (pad >= 0 && pad < numPads)
+            autoGateOnLoad[(size_t) pad] = true;
+    }
     // A note of the keys from the UI (on-screen or computer keyboard), never a pad. velocity 0 = off.
     void playKey (int note, float velocity);
     // LAP (note repeat): held pads (UI and MIDI) play again every step (NoteRepeat::stepBeats).
@@ -190,6 +198,8 @@ private:
     void checkZoneOctave();
     std::atomic<double> hostBpm { 0.0 };
     std::atomic<int> statesPending { 0 };   // setStateInformation calls waiting for the message thread
+    std::atomic<bool> stopAllRequested { false };
+    std::array<bool, numPads> autoGateOnLoad {}; // message thread only
     juce::String previewPath;
     float outGainSmoothed = 1.0f, gainCoef = 0.01f;
     int mcpSlot = -1;

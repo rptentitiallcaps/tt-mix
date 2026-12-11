@@ -245,11 +245,26 @@ void PadButton::mouseDown (const juce::MouseEvent& e)
     editor.selectPad (pad);
     if (e.mods.isPopupMenu())
     {
+        const bool isGate = ! editor.proc.kit.getPad (pad).oneShot;
         juce::PopupMenu m;
+        m.addItem (2, isGate
+                          ? juce::String::fromUTF8 ("Chuy\xe1\xbb\x83n sang M\xe1\xbb\x98T CH\xe1\xba\xa0M (ch\xe1\xba\xa1y h\xe1\xba\xbft)")
+                          : juce::String::fromUTF8 ("Chuy\xe1\xbb\x83n sang GI\xe1\xbb\xae (nh\xe1\xba\xa3 tay l\xc3\xa0 d\xe1\xbb\xabng)"));
+        m.addItem (3, juce::String::fromUTF8 ("\xe2\x96\xa0 D\xe1\xbb\xaaNG t\xe1\xba\xa5t c\xe1\xba\xa3 ti\xe1\xba\xbfng"));
+        m.addSeparator();
         m.addItem (1, juce::String::fromUTF8 ("Xo\xc3\xa1 pad"), editor.proc.kit.getPath (pad).isNotEmpty());
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [this] (int r) {
             if (r == 1)
                 editor.proc.kit.clearPad (pad);
+            else if (r == 2)
+            {
+                auto p = editor.proc.kit.getPad (pad);
+                p.oneShot = ! p.oneShot;
+                editor.proc.kit.setPad (pad, p);
+                editor.refreshPanel();
+            }
+            else if (r == 3)
+                editor.proc.stopAllSound();
         });
         return;
     }
@@ -1198,7 +1213,14 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     packButton.setButtonText (juce::String::fromUTF8 ("G\xc3\x93I"));
     packButton.setTooltip (juce::String::fromUTF8 ("\xc4\x90\xc3\xb3ng g\xc3\xb3i kit: ch\xc3\xa9p sample v\xc3\xa0o m\xe1\xbb\x99t th\xc6\xb0 m\xe1\xbb\xa5" "c \xc4\x91\xe1\xbb\x83 mang sang m\xc3\xa1y kh\xc3\xa1" "c"));
     packButton.onClick = [this] { packKit(); };
-    for (auto* b : { &cookButton, &saveButton, &openButton, &packButton })
+    stopAllButton.setButtonText (juce::String::fromUTF8 ("\xe2\x96\xa0 D\xe1\xbb\xaaNG"));
+    stopAllButton.setColour (juce::TextButton::textColourOffId, juce::Colour (0xfff87171));
+    stopAllButton.setTooltip (juce::String::fromUTF8 ("D\xe1\xbb\xabng ngay m\xe1\xbb\x8di sample, pad, loop v\xc3\xa0 ph\xc3\xadm \xc4\x91" "ang ph\xc3\xa1t (Esc)"));
+    stopAllButton.onClick = [this] {
+        proc.stopAllSound();
+        showToast (juce::String::fromUTF8 ("\xc4\x90\xc3\x83 D\xe1\xbb\xaaNG T\xe1\xba\xa4T C\xe1\xba\xa2 TI\xe1\xba\xbeNG"));
+    };
+    for (auto* b : { &cookButton, &stopAllButton, &saveButton, &openButton, &packButton })
         addAndMakeVisible (b);
 
     const char* tabNames[] = { "PAD", "PH\xc3\x8dM", "CHOP", "TH\xc6\xaf VI\xe1\xbb\x86N", "D\xe1\xba\xaaN \xc4\x90\xc6\xaf\xe1\xbb\x9cNG" };
@@ -1296,6 +1318,17 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     lockButton.setClickingTogglesState (true);
     lockButton.setTooltip (juce::String::fromUTF8 ("Gi\xe1\xbb\xaf pad n\xc3\xa0y khi X\xc3\x81O KIT"));
     lockButton.onClick = [this] { proc.kit.setLocked (selectedPad, lockButton.getToggleState()); for (auto* b : pads) b->repaint(); };
+    gateQuickButton.setClickingTogglesState (true);
+    gateQuickButton.setColour (juce::TextButton::buttonOnColourId, colours::cyan);
+    gateQuickButton.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff0b0d11));
+    gateQuickButton.setTooltip (juce::String::fromUTF8 ("GI\xe1\xbb\xae = nh\xe1\xba\xa3 tay l\xc3\xa0 d\xe1\xbb\xabng ngay | 1 CH\xe1\xba\xa0M = ch\xe1\xba\xa1y h\xe1\xba\xbft sample"));
+    gateQuickButton.onClick = [this] {
+        auto p = proc.kit.getPad (selectedPad);
+        p.oneShot = ! gateQuickButton.getToggleState();
+        proc.kit.setPad (selectedPad, p);
+        refreshPanel();
+    };
+    addAndMakeVisible (gateQuickButton);
     addAndMakeVisible (lockButton);
     addAndMakeVisible (shuffleButton);
     addAndMakeVisible (lidButton);
@@ -1670,6 +1703,7 @@ void SamplerEditor::assignFiles (int firstPad, const juce::StringArray& paths)
             continue;
         const auto lower = f.getFileNameWithoutExtension().toLowerCase();
         const auto tag = guessTag (lower.toStdString(), f.getParentDirectory().getFileName().toLowerCase().toStdString());
+        proc.markAutoGateOnLoad (pad);
         proc.kit.assign (pad, f, tag, true);
         ++pad;
     }
@@ -2201,6 +2235,8 @@ void SamplerEditor::refreshPanel()
     for (auto* k : openKnobs)
         k->refresh (p);
     modeBox.setSelectedId (p.oneShot ? 1 : 2, juce::dontSendNotification);
+    gateQuickButton.setToggleState (! p.oneShot, juce::dontSendNotification);
+    gateQuickButton.setButtonText (p.oneShot ? juce::String::fromUTF8 ("1 CH\xe1\xba\xa0M") : juce::String::fromUTF8 ("GI\xe1\xbb\xae"));
     chokeBox.setSelectedId (p.choke + 1, juce::dontSendNotification);
     outBox.setSelectedId (p.output + 1, juce::dontSendNotification);
     monoToggle.setToggleState (p.mono, juce::dontSendNotification);
@@ -2423,7 +2459,8 @@ void SamplerEditor::layoutPanel()
 {
     const auto panel = panelArea();
     const bool padTab = tab == 0;
-    for (juce::Component* c : { (juce::Component*) &wave, (juce::Component*) &shuffleButton, (juce::Component*) &lockButton })
+    for (juce::Component* c : { (juce::Component*) &wave, (juce::Component*) &shuffleButton,
+                                (juce::Component*) &lockButton, (juce::Component*) &gateQuickButton })
         c->setVisible (padTab);
     lidButton.setVisible (padTab && devicePage == 0);
     for (auto* b : pageButtons)
@@ -2447,7 +2484,8 @@ void SamplerEditor::layoutPanel()
     if (! padTab)
         return;
     shuffleButton.setBounds (panel.getRight() - 24 - (devicePage == 0 ? 196 : 90), panel.getY() + 12, 90, 26);
-    lockButton.setBounds (shuffleButton.getX() - 84, panel.getY() + 12, 78, 26);
+    lockButton.setBounds (shuffleButton.getX() - 72, panel.getY() + 12, 66, 26);
+    gateQuickButton.setBounds (lockButton.getX() - 74, panel.getY() + 12, 68, 26);
     lidButton.setBounds (panel.getRight() - 24 - 100, panel.getY() + 12, 100, 26);
     lidButton.setToggleState (lidOpen, juce::dontSendNotification);
     {
@@ -2525,11 +2563,12 @@ void SamplerEditor::resized()
         t->setBounds (x, 13, w, 30);
         x += w + 6;
     }
-    packButton.setBounds (getWidth() - 20 - 56, 13, 56, 30);
-    openButton.setBounds (packButton.getX() - 62, 13, 56, 30);
-    saveButton.setBounds (openButton.getX() - 62, 13, 56, 30);
+    packButton.setBounds (getWidth() - 20 - 52, 13, 52, 30);
+    openButton.setBounds (packButton.getX() - 56, 13, 52, 30);
+    saveButton.setBounds (openButton.getX() - 56, 13, 52, 30);
+    stopAllButton.setBounds (saveButton.getX() - 76, 13, 70, 30);
     {
-        const int from = x + 6, to = saveButton.getX() - 14;
+        const int from = x + 6, to = stopAllButton.getX() - 10;
         const int w = juce::jmin (160, to - from);
         songBar.setBounds (to - w, 13, w, 30);
     }
@@ -2776,9 +2815,8 @@ bool SamplerEditor::keyPressed (const juce::KeyPress& key)
 {
     if (key.isKeyCode (juce::KeyPress::escapeKey) || (! typingInText() && key.isKeyCode (juce::KeyPress::spaceKey)))
     {
-        proc.stopPreview();
-        proc.engine.allNotesOff();
-        showToast (juce::String::fromUTF8 ("D\xe1\xbb\xaaNG T\xe1\xba\xa4T C\xe1\xba\xa2 LOOP"));
+        proc.stopAllSound();
+        showToast (juce::String::fromUTF8 ("\xc4\x90\xc3\x83 D\xe1\xbb\xaaNG T\xe1\xba\xa4T C\xe1\xba\xa2 TI\xe1\xba\xbeNG"));
         return true;
     }
     if (typingInText())
