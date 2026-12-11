@@ -146,15 +146,17 @@ bool saveWav24 (const juce::String& path, const std::vector<float>& l, const std
     juce::File f (path);
     f.getParentDirectory().createDirectory();
     f.deleteFile();
-    auto stream = f.createOutputStream();
+    std::unique_ptr<juce::OutputStream> stream (f.createOutputStream());
     if (stream == nullptr)
     {
         err = "Cannot open output WAV for writing: " + path;
         return false;
     }
     juce::WavAudioFormat wav;
-    std::unique_ptr<juce::AudioFormatWriter> writer (
-        wav.createWriterFor (stream.release(), sr, 2, 24, {}, 0));
+    auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions()
+                                                   .withSampleRate (sr)
+                                                   .withNumChannels (2)
+                                                   .withBitsPerSample (24));
     if (writer == nullptr)
     {
         err = "Failed to initialize 24-bit WAV writer: " + path;
@@ -433,6 +435,26 @@ juce::var handleToolCall (juce::AudioFormatManager& fm, const juce::String& name
         return list;
     };
 
+    // How many live instances a command will reach, so the caller knows when the
+    // plug-in is not open (commands then sit unused in the ring buffer).
+    auto annotateTargets = [&] (juce::var& out, int targetKind, int targetSlot) {
+        int reach = 0;
+        for (const auto& v : collectInstances())
+        {
+            const int k = (int) propDef (v, "kind", 0);
+            const int sl = (int) propDef (v, "slot", -1);
+            if ((targetKind == 0 || targetKind == k) && (targetSlot < 0 || targetSlot == sl))
+                ++reach;
+        }
+        setProp (out, "delivered_to", reach);
+        if (reach == 0)
+            setProp (out, "warning", targetKind == 2
+                ? "No live Bep Anh Trung 2 instance found: open the plug-in in the DAW or Standalone first."
+                : (targetKind == 1
+                    ? "No live Bep Anh Trung instance found: open the plug-in in the DAW or Standalone first."
+                    : "No live Bep Anh Trung instance found: open a plug-in in the DAW or Standalone first."));
+    };
+
     if (name == "bat_health")
     {
         auto out = makeObj();
@@ -472,9 +494,9 @@ juce::var handleToolCall (juce::AudioFormatManager& fm, const juce::String& name
         auto out = makeObj();
         setProp (out, "ok", true);
         setProp (out, "command_seq", (int) seq);
+        annotateTargets (out, c.targetKind, c.targetSlot);
         setProp (out, "param_id", pid);
         setProp (out, "value", (double) val);
-        setProp (out, "live_instances_seen", collectInstances().size());
         return makeToolResult (out);
     }
 
@@ -492,6 +514,7 @@ juce::var handleToolCall (juce::AudioFormatManager& fm, const juce::String& name
         auto out = makeObj();
         setProp (out, "ok", true);
         setProp (out, "command_seq", (int) seq);
+        annotateTargets (out, c.targetKind, c.targetSlot);
         setProp (out, "preset_name", pname);
         return makeToolResult (out);
     }
@@ -511,6 +534,7 @@ juce::var handleToolCall (juce::AudioFormatManager& fm, const juce::String& name
         auto out = makeObj();
         setProp (out, "ok", true);
         setProp (out, "command_seq", (int) seq);
+        annotateTargets (out, c.targetKind, c.targetSlot);
         return makeToolResult (out);
     }
 
@@ -526,6 +550,7 @@ juce::var handleToolCall (juce::AudioFormatManager& fm, const juce::String& name
         auto out = makeObj();
         setProp (out, "ok", true);
         setProp (out, "command_seq", (int) seq);
+        annotateTargets (out, c.targetKind, c.targetSlot);
         return makeToolResult (out);
     }
 
@@ -547,6 +572,7 @@ juce::var handleToolCall (juce::AudioFormatManager& fm, const juce::String& name
         auto out = makeObj();
         setProp (out, "ok", true);
         setProp (out, "command_seq", (int) seq);
+        annotateTargets (out, c.targetKind, c.targetSlot);
         setProp (out, "note_count", c.i0);
         return makeToolResult (out);
     }
@@ -563,6 +589,7 @@ juce::var handleToolCall (juce::AudioFormatManager& fm, const juce::String& name
         auto out = makeObj();
         setProp (out, "ok", true);
         setProp (out, "command_seq", (int) seq);
+        annotateTargets (out, c.targetKind, c.targetSlot);
         setProp (out, "pad", c.i0);
         return makeToolResult (out);
     }
@@ -641,6 +668,7 @@ juce::var handleToolCall (juce::AudioFormatManager& fm, const juce::String& name
         {
             bridge.publishPattern (patName.toRawUTF8(), bpm, bars * 4.0, pNotes.data(), (int) pNotes.size(), -1, true);
             setProp (out, "pushed_to_bat2_live", true);
+            annotateTargets (out, 2, -1);
         }
 
         const juce::String bridgeJsonPath = propDef (args, "daw_bridge_json", "").toString();

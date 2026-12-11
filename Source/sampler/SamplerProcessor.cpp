@@ -795,6 +795,7 @@ void SamplerProcessor::pollMcpCommands()
 {
     ttmix::mcp::McpCommand cmd;
     auto& bridge = ttmix::mcp::McpBridge::get();
+    bridge.touch (mcpSlot);
     while (bridge.pollCommand (mcpLastSeq, mcpSlot, ttmix::mcp::InstanceKind::BepAnhTrung2, cmd))
     {
         const auto kind = (ttmix::mcp::CmdKind) cmd.cmd;
