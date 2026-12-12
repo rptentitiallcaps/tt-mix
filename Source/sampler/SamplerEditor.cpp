@@ -1227,8 +1227,8 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     for (auto* b : { &cookButton, &stopAllButton, &kitMenuButton })
         addAndMakeVisible (b);
 
-    const char* tabNames[] = { "PAD", "PH\xc3\x8dM", "CHOP", "TH\xc6\xaf VI\xe1\xbb\x86N", "D\xe1\xba\xaaN \xc4\x90\xc6\xaf\xe1\xbb\x9cNG" };
-    for (int i = 0; i < 5; ++i)
+    const char* tabNames[] = { "PAD", "PH\xc3\x8dM", "CHOP", "TH\xc6\xaf VI\xe1\xbb\x86N", "D\xe1\xba\xaaN \xc4\x90\xc6\xaf\xe1\xbb\x9cNG", "V\xe1\xba\xbc" };
+    for (int i = 0; i < 6; ++i)
     {
         auto* b = tabs.add (new DropButton (String::fromUTF8 (tabNames[i])));
         b->setToggleState (i == 0, juce::dontSendNotification);
@@ -1527,6 +1527,7 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     addAndMakeVisible (outKnobLabel);
 
     addChildComponent (chopView);
+    addChildComponent (drawView);
     addChildComponent (keysView);
     addChildComponent (cookOverlay);
 
@@ -1664,11 +1665,14 @@ void SamplerEditor::libraryMenu (int row)
 
 void SamplerEditor::setTab (int t)
 {
-    tab = juce::jlimit (0, 4, t);
+    tab = juce::jlimit (0, 5, t);
     libraryTable.setVisible (tab == 3);
     guideView.setVisible (tab == 4);
     if (tab == 4)
         guideView.refresh();
+    drawView.setVisible (tab == 5);
+    if (tab == 5)
+        drawView.refresh();
     for (int i = 0; i < tabs.size(); ++i)
         tabs[i]->setToggleState (i == tab, juce::dontSendNotification);
     chopView.setVisible (tab == 2);
@@ -2299,6 +2303,8 @@ void SamplerEditor::timerCallback()
             keysView.refresh();
         if (tab == 4)
             guideView.refresh();
+        if (tab == 5)
+            drawView.refresh();
         keysSound.repaint();
         wave.repaint();
         for (auto* b : pads)
@@ -2323,6 +2329,8 @@ void SamplerEditor::timerCallback()
         updateKeyButtons();
     songBar.poll();
     resampleBar.poll();
+    if (tab == 5)
+        drawView.poll();
 
     // Nem: a row hovered for a moment plays.
     if (tasteButton.getToggleState() && hoverRow >= 0 && hoverRow != tastedRow
@@ -2608,6 +2616,7 @@ void SamplerEditor::resized()
     const int waveH = juce::jmax (180, (getHeight() - 64) * 36 / 100);
     wave.setBounds (left, 64, right - left, waveH);
     chopView.setBounds (left, 64, right - left, getHeight() - 74);
+    drawView.setBounds (left, 64, right - left, getHeight() - 74);
     keysView.setBounds (left, 64, right - left, getHeight() - 74);
     libraryTable.setBounds (left, 64, right - left, getHeight() - 74);
     guideView.setBounds (left, 64, right - left, getHeight() - 74);

@@ -6,6 +6,7 @@
 #include "KitModel.h"
 #include "PackLibrary.h"
 #include "dsp/NoteRepeat.h"
+#include "dsp/PatternPlayer.h"
 #include "dsp/SamplerEngine.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -82,6 +83,16 @@ public:
     int getRepeatStep() const noexcept { return repeatStep.load(); }
     void setRepeatSwing (float s) { repeatSwing.store (juce::jlimit (0.0f, 0.75f, s)); }
     float getRepeatSwing() const noexcept { return repeatSwing.load(); }
+
+    // Tab VE pattern sequencer controls (thread-safe).
+    void setPatternPlaying (bool on) noexcept { patternPlaying.store (on, std::memory_order_release); }
+    bool isPatternPlaying() const noexcept { return patternPlaying.load (std::memory_order_acquire); }
+    void setPatternRecording (bool on) noexcept { patternRecording.store (on, std::memory_order_release); }
+    bool isPatternRecording() const noexcept { return patternRecording.load (std::memory_order_acquire); }
+    void setPatternSwing (float s) noexcept { patternSwing.store (juce::jlimit (0.0f, 0.75f, s), std::memory_order_relaxed); }
+    float getPatternSwing() const noexcept { return patternSwing.load (std::memory_order_relaxed); }
+    int getPatternStep() const noexcept { return patternStep.load (std::memory_order_relaxed); }
+    juce::File exportPatternMidi (int filterOutput = -1);
     // The keys' own sound: the root note follows the sample once it is analysed. Message thread.
     void assignKeysSound (const juce::File&, Tag);
     // Several sounds on the keys (a folder dropped on them): each on the note in its name
@@ -145,6 +156,7 @@ private:
         {
             owner.applyCcValues();
             owner.drainNotes();
+            owner.drainRecordedSteps();
             owner.pollMcpCommands();
         }
 
@@ -153,7 +165,9 @@ private:
     };
     void applyCcValues();
     void drainNotes();
+    void drainRecordedSteps();
     void pollMcpCommands();
+    void publishPattern (const PatternData& p);
 
     struct NoteEvent
     {
@@ -192,6 +206,17 @@ private:
     std::array<float, numPads> midiHeld {}; // audio thread: velocity of pads held by MIDI notes
     int numHeld = 0;                        // pads held by either
     NoteRepeat repeater;
+    PatternPlayer patternPlayer;
+    std::array<PatternData, 2> patternBuf {};
+    std::atomic<int> patternReadIdx { 0 };
+    std::atomic<bool> patternPlaying { false };
+    std::atomic<bool> patternRecording { false };
+    std::atomic<float> patternSwing { 0.0f };
+    std::atomic<int> patternStep { -1 };
+    struct RecHit { int pad = 0; int step = 0; uint8_t vel = 100; };
+    juce::AbstractFifo recFifo { 128 };
+    std::array<RecHit, 128> recEvents {};
+    void pushRecHit (int pad, uint8_t vel) noexcept;
     void holdPad (std::array<float, numPads>& which, int pad, float velocity, int offset) noexcept;
     bool keysAutoRoot = false;              // message thread
     bool zoneOctaveCheck = false;           // message thread: fix the zones' octave once they load
