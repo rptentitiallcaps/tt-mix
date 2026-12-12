@@ -693,12 +693,12 @@ void SamplerEngine::renderChunk (float* const* outs, int numPairs, int numSample
         int64_t filled = (int64_t) (st.state.load() & filledMask);
         const bool stereo = s->numChannels > 1;
 
-        int o = pad.output;
+        int o = v.keyNote >= 0 ? snapshot->keys.output : pad.output;
         if (o < 0 || o >= numPairs || outs[2 * o] == nullptr)
             o = 0;
         float* outL = outs[2 * o];
         float* outR = outs[2 * o + 1] != nullptr ? outs[2 * o + 1] : outs[2 * o];
-        if (v.slot < numPads && routed[(size_t) v.slot])
+        if (v.slot < numPads && routed[(size_t) v.slot] && (v.keyNote < 0 || snapshot->keys.output == pad.output))
         {
             outL = padBus.data() + (size_t) v.slot * 2 * chunkFrames;
             outR = outL + chunkFrames;

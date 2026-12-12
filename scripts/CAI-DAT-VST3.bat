@@ -42,8 +42,16 @@ for %%E in ("Bep Anh Trung.exe" "Bep Anh Trung 2.exe") do (
 )
 
 if exist "%SRC%daw-scripts" (
-    echo -^> Dang cai bo Script DAW (REAPER / FL Studio / Ableton)...
+    echo -^> Dang cai bo Script DAW ^(REAPER / FL Studio / Ableton^)...
     xcopy /e /i /y /q "%SRC%daw-scripts" "%APP_DST%\daw-scripts\" >nul
+    set "FL_HW=%USERPROFILE%\Documents\Image-Line\FL Studio\Settings\Hardware"
+    if exist "%SRC%daw-scripts\FL_BepAnhTrung_AutoColor" (
+        if exist "%USERPROFILE%\Documents\Image-Line\FL Studio\Settings" (
+            if not exist "!FL_HW!" mkdir "!FL_HW!"
+            xcopy /e /i /y /q "%SRC%daw-scripts\FL_BepAnhTrung_AutoColor" "!FL_HW!\FL_BepAnhTrung_AutoColor\" >nul
+            echo -^> Da cai script FL Studio Auto-Color vao: !FL_HW!\FL_BepAnhTrung_AutoColor
+        )
+    )
 )
 
 echo.

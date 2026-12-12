@@ -6,6 +6,7 @@
 // Text on screen: names and values only, no instructions.
 
 #include "dsp/FolderTree.h"
+#include "dsp/GenrePresets.h"
 #include <set>
 #include "Recipes.h"
 #include "SamplerPages.h"
@@ -197,6 +198,7 @@ private:
     juce::Rectangle<int> collectionArea (int i) const;
     std::set<juce::String> chosenCollectionFiles() const;
     std::array<juce::File, padsPerBank> picks;
+    juce::ToggleButton splitOutToggle;
     juce::TextButton shuffle, cook, close, addFolder;
 };
 
