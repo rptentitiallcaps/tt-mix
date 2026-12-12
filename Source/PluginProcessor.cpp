@@ -60,6 +60,7 @@ TTMixProcessor::TTMixProcessor()
   mcpSlot = mcp::McpBridge::get().registerInstance(
       mcp::InstanceKind::BepAnhTrung1, "Bep Anh Trung");
   mcpLastSeq = mcp::McpBridge::get().latestCommandSeq();
+  mcpTimer.startTimerHz(30);
   spectrumBuffer.assign((size_t)spectrumFifo.getTotalSize(), 0.0f);
   spectrumSideBuffer.assign((size_t)spectrumFifo.getTotalSize(), 0.0f);
 
@@ -77,6 +78,7 @@ void TTMixProcessor::valueTreePropertyChanged(
 
 TTMixProcessor::~TTMixProcessor() {
   aliveToken->store(false, std::memory_order_release);
+  mcpTimer.stopTimer();
   mcp::McpBridge::get().unregisterInstance(mcpSlot);
   apvts.state.removeListener(this);
   InstanceHub::get().release(hubSlot);
@@ -719,21 +721,13 @@ void TTMixProcessor::processBlock(juce::AudioBuffer<float> &buffer,
         pSpaceY != nullptr ? pSpaceY->load() : 0.22f,
         pSpaceZ != nullptr ? pSpaceZ->load() : 0.0f, (float)ctx.bpm,
         ctx.playing);
-    if (mcp::McpBridge::get().latestCommandSeq() != mcpLastSeq &&
-        !mcpPollScheduled.exchange(true, std::memory_order_acq_rel)) {
-      juce::MessageManager::callAsync([this, alive = aliveToken] {
-        if (!alive->load(std::memory_order_acquire))
-          return;
-        mcpPollScheduled.store(false, std::memory_order_release);
-        pollMcpCommands();
-      });
-    }
   }
 }
 
 void TTMixProcessor::pollMcpCommands() {
   mcp::McpCommand cmd;
   auto &bridge = mcp::McpBridge::get();
+  bridge.touch(mcpSlot);
   while (bridge.pollCommand(mcpLastSeq, mcpSlot,
                             mcp::InstanceKind::BepAnhTrung1, cmd)) {
     const auto kind = (mcp::CmdKind)cmd.cmd;

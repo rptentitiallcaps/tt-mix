@@ -292,7 +292,18 @@ private:
   InstanceHub::Slot *hubSlot = nullptr;
   int mcpSlot = -1;
   uint32_t mcpLastSeq = 0;
-  std::atomic<bool> mcpPollScheduled{false};
+  // Polls MCP commands on the message thread (the audio thread never posts
+  // messages or allocates for MCP) and keeps this slot's heartbeat alive while
+  // the host is not processing audio.
+  class McpTimer : public juce::Timer {
+  public:
+    explicit McpTimer(TTMixProcessor &p) : owner(p) {}
+    void timerCallback() override { owner.pollMcpCommands(); }
+
+  private:
+    TTMixProcessor &owner;
+  };
+  McpTimer mcpTimer{*this};
   std::array<dsp::Biquad, 6> linkBands;
   std::array<float, 6> linkEnv{};
   std::array<float, 6> linkedVocal{};
