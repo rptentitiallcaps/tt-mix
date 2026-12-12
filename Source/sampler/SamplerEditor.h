@@ -391,6 +391,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> outAttachment;
 
     ChopView chopView { *this };
+    DrawView drawView { *this };
     LibraryTable libraryTable { *this };
     GuideView guideView { *this };
     ResampleBar resampleBar { *this };

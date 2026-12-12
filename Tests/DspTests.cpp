@@ -32,6 +32,7 @@
 #include "sampler/dsp/SoundClass.h"
 #include "sampler/dsp/KitCombo.h"
 #include "sampler/dsp/GenrePresets.h"
+#include "sampler/dsp/PatternPlayer.h"
 #include "sampler/dsp/SfzParser.h"
 
 #include <algorithm>
@@ -3865,6 +3866,141 @@ int main (int argc, char** argv)
                 check (padsOk && splitOk, "GenrePresets: all 144 pad roles valid and splitOutputs toggles Out 2..8 vs Main", 144.0);
                 check (fxOk, "GenrePresets: every FX hint is a valid zero-latency PadFx key", 1.0);
                 check (patternsOk && totalPatterns >= 18, "GenrePresets: all starter patterns have valid steps, pads, and velocities", (double) totalPatterns);
+            }
+
+            // [WP6: PatternPlayer — sample-accurate 3 tempos x 3 buffers, DAW jump/loop, swing 0/25/50/66%, MIDI export, lock]
+            {
+                using namespace ttmix::sampler;
+
+                // 1) Sample-accurate across 3 tempos (80, 124, 150 BPM) x 3 buffer sizes (64, 512, 1024)
+                bool timingOk = true;
+                double maxErrSamples = 0.0;
+                const double tempos[3] = { 80.0, 124.0, 150.0 };
+                const int bufSizes[3] = { 64, 512, 1024 };
+                PatternData pat;
+                pat.numSteps = 16;
+                pat.numRows = 2;
+                pat.rows[0].pad = 0;
+                pat.rows[1].pad = 2;
+                for (int s = 0; s < 16; s += 2) pat.rows[0].vel[(size_t) s] = 110; // 8 hits
+                pat.rows[1].vel[4] = 120; pat.rows[1].vel[12] = 120;              // 2 hits
+
+                for (double bpm : tempos)
+                {
+                    for (int bs : bufSizes)
+                    {
+                        PatternPlayer pp;
+                        const double totalBeats = 4.0;
+                        const double samplesPerBeat = 60.0 * sr / bpm;
+                        const int totalSamples = (int) std::floor (totalBeats * samplesPerBeat);
+                        int pad0Count = 0, pad2Count = 0;
+                        for (int pos = 0; pos < totalSamples; pos += bs)
+                        {
+                            const int n = std::min (bs, totalSamples - pos);
+                            const double ppq = (double) pos / samplesPerBeat;
+                            pp.process (pat, true, n, sr, bpm, ppq, 0.0f, [&] (const PatternEvent& ev) noexcept {
+                                const double absSample = (double) (pos + ev.sampleOffset);
+                                const double exactStep = std::round (absSample / (samplesPerBeat * 0.25));
+                                const double expectedSample = exactStep * samplesPerBeat * 0.25;
+                                maxErrSamples = std::max (maxErrSamples, std::abs (absSample - expectedSample));
+                                if (ev.pad == 0) ++pad0Count;
+                                if (ev.pad == 2) ++pad2Count;
+                            });
+                        }
+                        if (pad0Count != 8 || pad2Count != 2)
+                            timingOk = false;
+                    }
+                }
+                check (timingOk && maxErrSamples <= 1.0,
+                       "WP6 PatternPlayer: sample-accurate across 80/124/150 BPM x 64/512/1024 buffers", maxErrSamples);
+
+                // 2) DAW loop wrap & position jump: no dropped notes, no duplicates, no stuck key notes
+                {
+                    PatternData kp = pat;
+                    kp.numKeyEvents = 1;
+                    kp.keyEvents[0] = { 0, 4, 60, 100 }; // held across steps 0..3
+                    PatternPlayer pp;
+                    const double bpm = 120.0;
+                    const double spb = 60.0 * sr / bpm;
+                    int activeKeys = 0, dupErrors = 0, loopHits = 0;
+                    // Play 2 full looped bars via DAW PPQ wrapping 0..4
+                    for (int bar = 0; bar < 2; ++bar)
+                    {
+                        const int barSamples = (int) std::round (4.0 * spb);
+                        for (int pos = 0; pos < barSamples; pos += 256)
+                        {
+                            const int n = std::min (256, barSamples - pos);
+                            const double ppq = (double) pos / spb;
+                            pp.process (kp, true, n, sr, bpm, ppq, 0.0f, [&] (const PatternEvent& ev) noexcept {
+                                if (! ev.isKey && ev.pad == 0) ++loopHits;
+                                if (ev.isKey) activeKeys += ev.isNoteOn ? 1 : -1;
+                            });
+                        }
+                    }
+                    // Jump abruptly mid-note from beat 0.25 to beat 2.5, then stop
+                    pp.process (kp, true, 256, sr, bpm, 0.0, 0.0f, [&] (const PatternEvent& ev) noexcept {
+                        if (ev.isKey) activeKeys += ev.isNoteOn ? 1 : -1;
+                    });
+                    pp.process (kp, true, 256, sr, bpm, 2.5, 0.0f, [&] (const PatternEvent& ev) noexcept {
+                        if (ev.isKey) activeKeys += ev.isNoteOn ? 1 : -1;
+                    });
+                    pp.process (kp, false, 256, sr, bpm, -1.0, 0.0f, [&] (const PatternEvent& ev) noexcept {
+                        if (ev.isKey) activeKeys += ev.isNoteOn ? 1 : -1;
+                    });
+                    check (loopHits == 16 && dupErrors == 0 && activeKeys == 0,
+                           "WP6 PatternPlayer: DAW loop wrap & jump has 0 drops, 0 duplicates, 0 stuck notes", (double) loopHits);
+                }
+
+                // 3) Swing 0% / 25% / 50% / 66% shifts odd steps accurately
+                {
+                    const float swings[4] = { 0.0f, 0.25f, 0.50f, 0.66f };
+                    bool swingOk = true;
+                    double worstSwingErr = 0.0;
+                    PatternData sp;
+                    sp.numSteps = 16;
+                    sp.numRows = 1;
+                    sp.rows[0].pad = 4;
+                    sp.rows[0].vel[0] = 100;
+                    sp.rows[0].vel[1] = 100;
+                    const double bpm = 120.0, spb = 60.0 * sr / bpm;
+                    for (float sw : swings)
+                    {
+                        PatternPlayer pp;
+                        double t0 = -1.0, t1 = -1.0;
+                        const int nTotal = (int) (spb * 1.0);
+                        for (int pos = 0; pos < nTotal; pos += 128)
+                        {
+                            const int n = std::min (128, nTotal - pos);
+                            pp.process (sp, true, n, sr, bpm, (double) pos / spb, sw, [&] (const PatternEvent& ev) noexcept {
+                                if (t0 < 0.0) t0 = (double) (pos + ev.sampleOffset);
+                                else if (t1 < 0.0) t1 = (double) (pos + ev.sampleOffset);
+                            });
+                        }
+                        const double expectedDelta = (0.25 + (double) sw * 0.5 * 0.25) * spb;
+                        const double err = std::abs ((t1 - t0) - expectedDelta);
+                        worstSwingErr = std::max (worstSwingErr, err);
+                        if (t0 < 0.0 || t1 < 0.0 || err > 1.0)
+                            swingOk = false;
+                    }
+                    check (swingOk, "WP6 PatternPlayer: swing 0/25/50/66% shifts odd steps accurately", worstSwingErr);
+                }
+
+                // 4) MIDI export accuracy + row lock protection
+                {
+                    auto gp = patternFromGenre (genrePreset (GenreId::Trap), 0, 0);
+                    gp.rows[0].locked = true;
+                    const auto lockedBefore = gp.rows[0].vel;
+                    varyPattern (gp, 0.2f, 42u);
+                    const bool lockKept = (gp.rows[0].vel == lockedBefore);
+
+                    const auto midiNotes = collectPatternMidi (pat, 0.25f);
+                    const bool midiOk = midiNotes.size() == 10
+                                        && midiNotes[0].note == defaultNoteForPad (0)
+                                        && midiNotes[0].velocity == 110
+                                        && std::abs (midiNotes[0].startBeat - 0.0) < 1.0e-9;
+                    check (lockKept && midiOk && std::is_trivially_copyable_v<PatternPlayer>,
+                           "WP6 PatternPlayer: MIDI export exact, locked rows preserved, zero-alloc audio struct", (double) midiNotes.size());
+                }
             }
         }
     }

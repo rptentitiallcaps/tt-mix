@@ -2996,4 +2996,405 @@ void ResampleBar::KeepBox::mouseDrag (const juce::MouseEvent& e)
     if (file.existsAsFile())
         juce::DragAndDropContainer::performExternalDragDropOfFiles ({ file.getFullPathName() }, false, this);
 }
+
+// ---- DrawView (Tab VE) -------------------------------------------------------------------------
+
+void DrawView::PatternDragBox::paint (juce::Graphics& g)
+{
+    const auto r = getLocalBounds().toFloat().reduced (1.0f);
+    g.setColour (juce::Colour (0xff12303c));
+    g.fillRoundedRectangle (r, 5.0f);
+    g.setColour (colours::accent);
+    g.drawRoundedRectangle (r, 5.0f, 1.2f);
+    g.setFont (hudFont (10.5f, true));
+    g.setColour (colours::text);
+    g.drawText (caption, r, juce::Justification::centred);
+}
+
+void DrawView::PatternDragBox::mouseDrag (const juce::MouseEvent& e)
+{
+    if (dragging || e.getDistanceFromDragStart() < 6)
+        return;
+    dragging = true;
+    // Auto-stop PHAT when dragging MIDI into DAW (confirmed WP0/WP6 rule).
+    owner.editor.proc.setPatternPlaying (false);
+    owner.playBtn.setToggleState (false, juce::dontSendNotification);
+    const int filterOut = roleOnly ? defaultOutputForTag (owner.editor.proc.kit.getTag (owner.editor.getSelectedPad())) : -1;
+    const auto f = owner.editor.proc.exportPatternMidi (filterOut);
+    if (f.existsAsFile())
+        juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this);
+}
+
+DrawView::DrawView (SamplerEditor& e) : editor (e)
+{
+    playBtn.setButtonText (juce::String::fromUTF8 ("PH\xc3\x81T"));
+    playBtn.setClickingTogglesState (true);
+    playBtn.setTooltip (juce::String::fromUTF8 ("Ph\xc3\xa1t l\xc6\xb0\xe1\xbb\x9bi \xc4\x91\xe1\xbb\x93ng b\xe1\xbb\x99 DAW ho\xe1\xba\xb7" "c tempo n\xe1\xbb\x99i b\xe1\xbb\x99"));
+    playBtn.onClick = [this] { editor.proc.setPatternPlaying (playBtn.getToggleState()); };
+
+    recBtn.setButtonText ("GHI");
+    recBtn.setClickingTogglesState (true);
+    recBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffb91c1c));
+    recBtn.setTooltip (juce::String::fromUTF8 ("Ghi tr\xe1\xbb\xb1" "c ti\xe1\xba\xbfp pad \xc4\x91" "ang g\xc3\xb5 v\xc3\xa0o \xc3\xb4 nh\xe1\xbb\x8bp hi\xe1\xbb\x87n t\xe1\xba\xa1i"));
+    recBtn.onClick = [this] { editor.proc.setPatternRecording (recBtn.getToggleState()); };
+
+    stepsBtn.setButtonText ("16");
+    stepsBtn.setTooltip (juce::String::fromUTF8 ("\xc4\x90\xe1\xbb\x95i \xc4\x91\xe1\xbb\x99 d\xc3\xa0i l\xc6\xb0\xe1\xbb\x9bi 16 / 32 b\xc6\xb0\xe1\xbb\x9b" "c"));
+    stepsBtn.onClick = [this] {
+        auto pat = editor.proc.kit.getPattern();
+        pat.numSteps = (pat.numSteps == 16) ? 32 : 16;
+        editor.proc.kit.setPattern (pat);
+        refresh();
+    };
+
+    suggestBtn.setButtonText (juce::String::fromUTF8 ("G\xe1\xbb\xa2I \xc3\x9d"));
+    suggestBtn.setTooltip (juce::String::fromUTF8 ("N\xe1\xba\xa1p nh\xe1\xbb\x8bp m\xe1\xba\xabu theo th\xe1\xbb\x83 lo\xe1\xba\xa1i"));
+    suggestBtn.onClick = [this] {
+        const auto& all = genrePresets();
+        const auto& g = all[(size_t) (suggestIdx / 2) % all.size()];
+        const auto pat = patternFromGenre (g, suggestIdx % (int) g.patterns.size(), editor.getBank() * padsPerBank);
+        ++suggestIdx;
+        editor.proc.kit.setPattern (pat);
+        editor.proc.setPatternSwing (g.swing);
+        refresh();
+    };
+
+    varyBtn.setButtonText (juce::String::fromUTF8 ("BI\xe1\xba\xbeN T\xe1\xba\xa4U"));
+    varyBtn.setTooltip (juce::String::fromUTF8 ("Bi\xe1\xba\xbfn t\xe1\xba\xa5u c\xc3\xa1" "c d\xc3\xb2ng kh\xc3\xb4ng kho\xc3\xa1 theo m\xe1\xba\xad" "t \xc4\x91\xe1\xbb\x99"));
+    varyBtn.onClick = [this] {
+        auto pat = editor.proc.kit.getPattern();
+        varyPattern (pat, (float) densitySlider.getValue() * 0.01f, ++varySeed * 2654435761u);
+        editor.proc.kit.setPattern (pat);
+        repaint();
+    };
+
+    addRowBtn.setButtonText (juce::String::fromUTF8 ("+ D\xc3\x92NG"));
+    addRowBtn.setTooltip (juce::String::fromUTF8 ("Th\xc3\xaam d\xc3\xb2ng m\xe1\xbb\x9bi cho pad \xc4\x91" "ang ch\xe1\xbb\x8dn"));
+    addRowBtn.onClick = [this] {
+        auto pat = editor.proc.kit.getPattern();
+        if (pat.numRows >= maxPatternRows)
+            return;
+        const int wantPad = editor.getSelectedPad();
+        auto& r = pat.rows[(size_t) pat.numRows++];
+        r = PatternRow {};
+        r.pad = wantPad;
+        editor.proc.kit.setPattern (pat);
+        repaint();
+    };
+
+    clearBtn.setButtonText (juce::String::fromUTF8 ("XO\xc3\x81"));
+    clearBtn.setTooltip (juce::String::fromUTF8 ("Xo\xc3\xa1 n\xe1\xbb\x91t tr\xc3\xaan c\xc3\xa1" "c d\xc3\xb2ng kh\xc3\xb4ng kho\xc3\xa1"));
+    clearBtn.onClick = [this] {
+        auto pat = editor.proc.kit.getPattern();
+        for (int r = 0; r < pat.numRows; ++r)
+            if (! pat.rows[(size_t) r].locked)
+                pat.rows[(size_t) r].vel.fill (0);
+        editor.proc.kit.setPattern (pat);
+        repaint();
+    };
+
+    densitySlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    densitySlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    densitySlider.setRange (10.0, 100.0, 1.0);
+    densitySlider.setValue (65.0, juce::dontSendNotification);
+    densitySlider.setTooltip (juce::String::fromUTF8 ("M\xe1\xba\xad" "t \xc4\x91\xe1\xbb\x99 n\xe1\xbb\x91t khi b\xe1\xba\xa5m BI\xe1\xba\xbeN T\xe1\xba\xa4U"));
+    densityLabel.setText (juce::String::fromUTF8 ("M\xe1\xba\xacT \xc4\x90\xe1\xbb\x98"), juce::dontSendNotification);
+    densityLabel.setFont (hudFont (9.5f, true));
+    densityLabel.setColour (juce::Label::textColourId, colours::textDim);
+
+    swingBox.addItem ("SW 0%", 1);
+    swingBox.addItem ("SW 25%", 2);
+    swingBox.addItem ("SW 50%", 3);
+    swingBox.addItem ("SW 66%", 4);
+    swingBox.setSelectedId (1, juce::dontSendNotification);
+    swingBox.onChange = [this] {
+        static constexpr float vals[4] = { 0.0f, 0.25f, 0.50f, 0.66f };
+        editor.proc.setPatternSwing (vals[juce::jlimit (0, 3, swingBox.getSelectedId() - 1)]);
+    };
+
+    bpmDownBtn.setButtonText ("-");
+    bpmUpBtn.setButtonText ("+");
+    bpmHalfBtn.setButtonText (juce::String::fromUTF8 ("\xc3\xb7" "2"));
+    bpmDblBtn.setButtonText (juce::String::fromUTF8 ("\xc3\x97" "2"));
+    tapBtn.setButtonText ("TAP");
+    bpmDownBtn.onClick = [this] { changeTempo (editor.proc.kit.getSong().tempo - 1.0); };
+    bpmUpBtn.onClick = [this] { changeTempo (editor.proc.kit.getSong().tempo + 1.0); };
+    bpmHalfBtn.onClick = [this] { changeTempo (editor.proc.kit.getSong().tempo * 0.5); };
+    bpmDblBtn.onClick = [this] { changeTempo (editor.proc.kit.getSong().tempo * 2.0); };
+    tapBtn.onClick = [this] {
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        if (lastTapMs > 0.0 && now - lastTapMs > 200.0 && now - lastTapMs < 2000.0)
+            changeTempo (60000.0 / (now - lastTapMs));
+        lastTapMs = now;
+    };
+    bpmReadout.setFont (hudFont (11.0f, true));
+    bpmReadout.setJustificationType (juce::Justification::centred);
+    bpmReadout.setColour (juce::Label::textColourId, colours::accent);
+
+    dragAllBox.setTooltip (juce::String::fromUTF8 ("K\xc3\xa9o to\xc3\xa0n b\xe1\xbb\x99 l\xc6\xb0\xe1\xbb\x9bi ra DAW d\xe1\xba\xa1ng MIDI (t\xe1\xbb\xb1 t\xe1\xba\xaft PH\xc3\x81T)"));
+    dragRoleBox.setTooltip (juce::String::fromUTF8 ("K\xc3\xa9o ri\xc3\xaang nh\xc3\xb3m vai c\xe1\xbb\xa7" "a pad \xc4\x91" "ang ch\xe1\xbb\x8dn ra DAW d\xe1\xba\xa1ng MIDI (t\xe1\xbb\xb1 t\xe1\xba\xaft PH\xc3\x81T)"));
+
+    juce::Component* controls[] = { &playBtn, &recBtn, &stepsBtn, &suggestBtn, &varyBtn, &addRowBtn, &clearBtn,
+                                    &bpmDownBtn, &bpmUpBtn, &bpmHalfBtn, &bpmDblBtn, &tapBtn,
+                                    &swingBox, &densitySlider, &densityLabel, &bpmReadout, &dragAllBox, &dragRoleBox };
+    for (auto* c : controls)
+        addAndMakeVisible (c);
+    refresh();
+}
+
+void DrawView::changeTempo (double bpm)
+{
+    auto sg = editor.proc.kit.getSong();
+    sg.tempo = juce::jlimit (40.0, 240.0, std::round (bpm));
+    editor.proc.kit.setSong (sg);
+    refresh();
+}
+
+void DrawView::refresh()
+{
+    const auto& pat = editor.proc.kit.getPattern();
+    stepsBtn.setButtonText (String (pat.numSteps));
+    playBtn.setToggleState (editor.proc.isPatternPlaying(), juce::dontSendNotification);
+    recBtn.setToggleState (editor.proc.isPatternRecording(), juce::dontSendNotification);
+    const double host = editor.proc.getHostBpm();
+    const double bpm = host > 0.0 ? host : editor.proc.kit.getSong().tempo;
+    bpmReadout.setText (String (juce::roundToInt (bpm)) + (host > 0.0 ? " DAW" : " BPM"), juce::dontSendNotification);
+    repaint();
+}
+
+void DrawView::poll()
+{
+    const int st = editor.proc.getPatternStep();
+    const bool playing = editor.proc.isPatternPlaying();
+    if (playBtn.getToggleState() != playing)
+        playBtn.setToggleState (playing, juce::dontSendNotification);
+    if (st != lastStep)
+    {
+        lastStep = st;
+        repaint (gridArea());
+    }
+}
+
+juce::Rectangle<int> DrawView::gridArea() const
+{
+    return getLocalBounds().reduced (12).withTrimmedTop (76);
+}
+
+int DrawView::rowHeight() const
+{
+    const int rows = juce::jmax (1, editor.proc.kit.getPattern().numRows);
+    return juce::jlimit (22, 46, gridArea().getHeight() / rows);
+}
+
+void DrawView::resized()
+{
+    auto top = getLocalBounds().reduced (12).removeFromTop (68);
+    auto r1 = top.removeFromTop (30);
+    playBtn.setBounds (r1.removeFromLeft (56).reduced (1));
+    recBtn.setBounds (r1.removeFromLeft (44).reduced (1));
+    stepsBtn.setBounds (r1.removeFromLeft (36).reduced (1));
+    r1.removeFromLeft (4);
+    suggestBtn.setBounds (r1.removeFromLeft (60).reduced (1));
+    varyBtn.setBounds (r1.removeFromLeft (72).reduced (1));
+    r1.removeFromLeft (4);
+    densityLabel.setBounds (r1.removeFromLeft (44));
+    densitySlider.setBounds (r1.removeFromLeft (juce::jmin (84, r1.getWidth() - 80)));
+    swingBox.setBounds (r1.removeFromRight (78).reduced (1));
+
+    top.removeFromTop (6);
+    auto r2 = top.removeFromTop (30);
+    bpmDownBtn.setBounds (r2.removeFromLeft (24).reduced (1));
+    bpmReadout.setBounds (r2.removeFromLeft (64));
+    bpmUpBtn.setBounds (r2.removeFromLeft (24).reduced (1));
+    bpmHalfBtn.setBounds (r2.removeFromLeft (28).reduced (1));
+    bpmDblBtn.setBounds (r2.removeFromLeft (28).reduced (1));
+    tapBtn.setBounds (r2.removeFromLeft (36).reduced (1));
+    r2.removeFromLeft (6);
+    addRowBtn.setBounds (r2.removeFromLeft (62).reduced (1));
+    clearBtn.setBounds (r2.removeFromLeft (44).reduced (1));
+    dragRoleBox.setBounds (r2.removeFromRight (74).reduced (1));
+    r2.removeFromRight (4);
+    dragAllBox.setBounds (r2.removeFromRight (88).reduced (1));
+}
+
+void DrawView::paint (juce::Graphics& g)
+{
+    drawHudPanel (g, getLocalBounds().toFloat(), false, 8.0f);
+    const auto ga = gridArea();
+    const auto& pat = editor.proc.kit.getPattern();
+    const int steps = (pat.numSteps == 32) ? 32 : 16;
+    const int rh = rowHeight();
+    const int hw = headerWidth();
+    const float cellW = (float) juce::jmax (1, ga.getWidth() - hw) / (float) steps;
+    const int curStep = editor.proc.getPatternStep();
+
+    for (int r = 0; r < pat.numRows; ++r)
+    {
+        const auto& row = pat.rows[(size_t) r];
+        const int y = ga.getY() + r * rh;
+        if (y + rh > ga.getBottom() + 2)
+            break;
+
+        const auto hdr = juce::Rectangle<float> ((float) ga.getX(), (float) y + 1.0f, (float) hw - 4.0f, (float) rh - 2.0f);
+        g.setColour (row.pad == editor.getSelectedPad() ? juce::Colour (0xff152834) : juce::Colour (0xff0e141a));
+        g.fillRoundedRectangle (hdr, 4.0f);
+        const Tag t = editor.proc.kit.getTag (row.pad);
+        const auto col = sliceTagColour (t);
+        g.setColour (col.withAlpha (row.muted ? 0.25f : 0.95f));
+        g.fillRoundedRectangle (hdr.withWidth (4.0f).reduced (0.0f, 3.0f), 2.0f);
+
+        const String padLabel = bankName (row.pad / padsPerBank) + String (row.pad % padsPerBank + 1) + " "
+                                + (editor.proc.kit.getName (row.pad).isNotEmpty()
+                                       ? editor.proc.kit.getName (row.pad)
+                                       : String::fromUTF8 (tagName (t)));
+        g.setFont (hudFont (10.5f, row.pad == editor.getSelectedPad()));
+        g.setColour (row.muted ? colours::textDim.withAlpha (0.45f) : colours::text);
+        g.drawText (padLabel, hdr.withTrimmedLeft (8.0f).withTrimmedRight (46.0f), juce::Justification::centredLeft, true);
+
+        const auto kBox = juce::Rectangle<float> (hdr.getRight() - 44.0f, hdr.getY() + 3.0f, 20.0f, hdr.getHeight() - 6.0f);
+        const auto mBox = juce::Rectangle<float> (hdr.getRight() - 22.0f, hdr.getY() + 3.0f, 20.0f, hdr.getHeight() - 6.0f);
+        g.setColour (row.locked ? colours::warn.withAlpha (0.28f) : juce::Colour (0xff19232c));
+        g.fillRoundedRectangle (kBox, 3.0f);
+        g.setColour (row.locked ? colours::warn : colours::textDim);
+        g.setFont (hudFont (9.5f, true));
+        g.drawText ("K", kBox, juce::Justification::centred);
+
+        g.setColour (row.muted ? colours::hot.withAlpha (0.28f) : juce::Colour (0xff19232c));
+        g.fillRoundedRectangle (mBox, 3.0f);
+        g.setColour (row.muted ? colours::hot : colours::textDim);
+        g.drawText ("M", mBox, juce::Justification::centred);
+
+        for (int s = 0; s < steps; ++s)
+        {
+            const auto cell = juce::Rectangle<float> ((float) (ga.getX() + hw) + (float) s * cellW + 1.0f,
+                                                      (float) y + 2.0f, cellW - 2.0f, (float) rh - 4.0f);
+            const bool beatAlt = ((s / 4) & 1) != 0;
+            const uint8_t v = row.vel[(size_t) s];
+            g.setColour (beatAlt ? juce::Colour (0xff121920) : juce::Colour (0xff0c1116));
+            g.fillRoundedRectangle (cell, 3.0f);
+            if (v > 0)
+            {
+                const float alpha = row.muted ? 0.25f : (0.35f + 0.65f * ((float) v / 127.0f));
+                g.setColour (col.withAlpha (alpha));
+                g.fillRoundedRectangle (cell.reduced (1.0f), 3.0f);
+            }
+            if (s == curStep)
+            {
+                g.setColour (colours::accent.withAlpha (0.75f));
+                g.drawRoundedRectangle (cell, 3.0f, 1.4f);
+            }
+        }
+    }
+}
+
+bool DrawView::hitTestGrid (juce::Point<int> pt, int& row, int& step) const
+{
+    const auto ga = gridArea();
+    if (! ga.contains (pt))
+        return false;
+    const auto& pat = editor.proc.kit.getPattern();
+    const int rh = rowHeight();
+    row = (pt.y - ga.getY()) / rh;
+    if (row < 0 || row >= pat.numRows)
+        return false;
+    const int hw = headerWidth();
+    if (pt.x < ga.getX() + hw)
+    {
+        step = -1;
+        return true;
+    }
+    const int steps = (pat.numSteps == 32) ? 32 : 16;
+    const float cellW = (float) juce::jmax (1, ga.getWidth() - hw) / (float) steps;
+    step = juce::jlimit (0, steps - 1, (int) ((float) (pt.x - (ga.getX() + hw)) / cellW));
+    return true;
+}
+
+void DrawView::setCell (int row, int step, uint8_t vel)
+{
+    auto pat = editor.proc.kit.getPattern();
+    if (row < 0 || row >= pat.numRows || step < 0 || step >= pat.numSteps)
+        return;
+    if (pat.rows[(size_t) row].vel[(size_t) step] == vel)
+        return;
+    pat.rows[(size_t) row].vel[(size_t) step] = vel;
+    editor.proc.kit.setPattern (pat);
+    repaint (gridArea());
+}
+
+void DrawView::mouseDown (const juce::MouseEvent& e)
+{
+    int r = -1, s = -1;
+    if (! hitTestGrid (e.getPosition(), r, s))
+        return;
+    auto pat = editor.proc.kit.getPattern();
+    if (s < 0)
+    {
+        const auto ga = gridArea();
+        const int hdrRight = ga.getX() + headerWidth() - 4;
+        if (e.x >= hdrRight - 44 && e.x < hdrRight - 24)
+        {
+            pat.rows[(size_t) r].locked = ! pat.rows[(size_t) r].locked;
+            editor.proc.kit.setPattern (pat);
+            repaint();
+            return;
+        }
+        if (e.x >= hdrRight - 22)
+        {
+            pat.rows[(size_t) r].muted = ! pat.rows[(size_t) r].muted;
+            editor.proc.kit.setPattern (pat);
+            repaint();
+            return;
+        }
+        editor.selectPad (pat.rows[(size_t) r].pad);
+        editor.playPad (pat.rows[(size_t) r].pad, true);
+        editor.playPad (pat.rows[(size_t) r].pad, false);
+        return;
+    }
+
+    const uint8_t cur = pat.rows[(size_t) r].vel[(size_t) s];
+    if (e.mods.isPopupMenu())
+    {
+        const uint8_t next = (cur == 0) ? 72 : (cur < 96 ? 104 : (cur < 120 ? 124 : 0));
+        setCell (r, s, next);
+        return;
+    }
+    paintVal = (cur > 0) ? 0 : 104;
+    painting = true;
+    setCell (r, s, paintVal);
+}
+
+void DrawView::mouseDrag (const juce::MouseEvent& e)
+{
+    if (! painting)
+        return;
+    int r = -1, s = -1;
+    if (hitTestGrid (e.getPosition(), r, s) && s >= 0)
+        setCell (r, s, paintVal);
+}
+
+void DrawView::mouseUp (const juce::MouseEvent&)
+{
+    painting = false;
+}
+
+bool DrawView::isInterestedInDragSource (const SourceDetails& d)
+{
+    return d.description.toString().startsWith ("file:");
+}
+
+void DrawView::itemDropped (const SourceDetails& d)
+{
+    int r = -1, s = -1;
+    if (! hitTestGrid (d.localPosition, r, s))
+        return;
+    juce::StringArray paths;
+    paths.addLines (d.description.toString().fromFirstOccurrenceOf ("file:", false, false));
+    paths.removeEmptyStrings();
+    if (! paths.isEmpty())
+    {
+        const int pad = editor.proc.kit.getPattern().rows[(size_t) r].pad;
+        editor.assignFiles (pad, { paths[0] });
+        repaint();
+    }
+}
 } // namespace ttmix::sampler
