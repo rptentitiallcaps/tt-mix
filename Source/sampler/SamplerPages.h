@@ -539,15 +539,19 @@ private:
     };
 
     juce::Rectangle<int> gridArea() const;
+    juce::Rectangle<int> keyLaneArea() const;
     int rowHeight() const;
     int headerWidth() const { return 166; }
     bool hitTestGrid (juce::Point<int> pt, int& row, int& step) const;
+    bool hitTestKeyLane (juce::Point<int> pt, int& laneRow, int& step) const;
     void setCell (int row, int step, uint8_t vel);
+    void toggleKeyCell (int laneRow, int step, bool removeOnly);
     void changeTempo (double bpm);
 
     SamplerEditor& editor;
-    juce::TextButton playBtn, recBtn, stepsBtn, suggestBtn, varyBtn, addRowBtn, clearBtn;
+    juce::TextButton playBtn, recBtn, stepsBtn, suggestBtn, varyBtn, addRowBtn, clearBtn, keepToGridBtn;
     juce::TextButton bpmDownBtn, bpmUpBtn, bpmHalfBtn, bpmDblBtn, tapBtn;
+    juce::OwnedArray<juce::TextButton> slotButtons;
     juce::ComboBox swingBox;
     juce::Slider densitySlider;
     juce::Label densityLabel, bpmReadout;
@@ -556,7 +560,7 @@ private:
 
     int suggestIdx = 0;
     uint32_t varySeed = 1;
-    int lastStep = -1;
+    int lastStep = -1, lastPlayingSlot = -1, lastPendingSlot = -1;
     bool painting = false;
     uint8_t paintVal = 104;
     double lastTapMs = 0.0;

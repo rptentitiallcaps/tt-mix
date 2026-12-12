@@ -3134,7 +3134,27 @@ DrawView::DrawView (SamplerEditor& e) : editor (e)
     dragAllBox.setTooltip (juce::String::fromUTF8 ("K\xc3\xa9o to\xc3\xa0n b\xe1\xbb\x99 l\xc6\xb0\xe1\xbb\x9bi ra DAW d\xe1\xba\xa1ng MIDI (t\xe1\xbb\xb1 t\xe1\xba\xaft PH\xc3\x81T)"));
     dragRoleBox.setTooltip (juce::String::fromUTF8 ("K\xc3\xa9o ri\xc3\xaang nh\xc3\xb3m vai c\xe1\xbb\xa7" "a pad \xc4\x91" "ang ch\xe1\xbb\x8dn ra DAW d\xe1\xba\xa1ng MIDI (t\xe1\xbb\xb1 t\xe1\xba\xaft PH\xc3\x81T)"));
 
-    juce::Component* controls[] = { &playBtn, &recBtn, &stepsBtn, &suggestBtn, &varyBtn, &addRowBtn, &clearBtn,
+    keepToGridBtn.setButtonText (juce::String::fromUTF8 ("GI\xe1\xbb\xae L\xe1\xba\xa0I \xe2\x86\x92 L\xc6\xaf\xe1\xbb\x9aI"));
+    keepToGridBtn.setTooltip (juce::String::fromUTF8 ("\xc4\x90\xc6\xb0" "a c\xc3\xa1" "c n\xe1\xbb\x91t v\xe1\xbb\xab" "a ch\xc6\xa1i (60 gi\xc3\xa2y) v\xc3\xa0o l\xc6\xb0\xe1\xbb\x9bi \xc4\x91\xc3\xbang l\xc6\xb0\xe1\xbb\xa3ng t\xe1\xbb\xad"));
+    keepToGridBtn.onClick = [this] {
+        editor.proc.importRecentToPattern();
+        refresh();
+    };
+
+    for (int i = 0; i < numPatternSlots; ++i)
+    {
+        auto* b = slotButtons.add (new juce::TextButton (String::charToString ((juce::juce_wchar) ('A' + i))));
+        b->setTooltip (juce::String::fromUTF8 ("M\xe1\xba\xabu ") + String::charToString ((juce::juce_wchar) ('A' + i))
+                       + juce::String::fromUTF8 (" (khi \xc4\x91" "ang PH\xc3\x81T s\xe1\xba\xbd \xc4\x91\xe1\xbb\x95i \xc4\x91\xc3\xbang \xc4\x91\xe1\xba\xa7u \xc3\xb4 k\xe1\xba\xbf)"));
+        b->onClick = [this, i] {
+            editor.proc.kit.setActivePatternSlot (i);
+            editor.proc.requestPatternSlot (i);
+            refresh();
+        };
+        addAndMakeVisible (b);
+    }
+
+    juce::Component* controls[] = { &playBtn, &recBtn, &stepsBtn, &suggestBtn, &varyBtn, &addRowBtn, &clearBtn, &keepToGridBtn,
                                     &bpmDownBtn, &bpmUpBtn, &bpmHalfBtn, &bpmDblBtn, &tapBtn,
                                     &swingBox, &densitySlider, &densityLabel, &bpmReadout, &dragAllBox, &dragRoleBox };
     for (auto* c : controls)
@@ -3156,6 +3176,13 @@ void DrawView::refresh()
     stepsBtn.setButtonText (String (pat.numSteps));
     playBtn.setToggleState (editor.proc.isPatternPlaying(), juce::dontSendNotification);
     recBtn.setToggleState (editor.proc.isPatternRecording(), juce::dontSendNotification);
+    const int active = editor.proc.kit.getActivePatternSlot();
+    const int pending = editor.proc.getPendingPatternSlot();
+    for (int i = 0; i < slotButtons.size(); ++i)
+    {
+        slotButtons[i]->setToggleState (i == active, juce::dontSendNotification);
+        slotButtons[i]->setColour (juce::TextButton::textColourOffId, i == pending ? colours::warn : colours::text);
+    }
     const double host = editor.proc.getHostBpm();
     const double bpm = host > 0.0 ? host : editor.proc.kit.getSong().tempo;
     bpmReadout.setText (String (juce::roundToInt (bpm)) + (host > 0.0 ? " DAW" : " BPM"), juce::dontSendNotification);
@@ -3166,18 +3193,32 @@ void DrawView::poll()
 {
     const int st = editor.proc.getPatternStep();
     const bool playing = editor.proc.isPatternPlaying();
+    const int playSlot = editor.proc.getPlayingPatternSlot();
+    const int pendSlot = editor.proc.getPendingPatternSlot();
     if (playBtn.getToggleState() != playing)
         playBtn.setToggleState (playing, juce::dontSendNotification);
+    if (playSlot != lastPlayingSlot || pendSlot != lastPendingSlot)
+    {
+        lastPlayingSlot = playSlot;
+        lastPendingSlot = pendSlot;
+        refresh();
+    }
     if (st != lastStep)
     {
         lastStep = st;
         repaint (gridArea());
+        repaint (keyLaneArea());
     }
 }
 
 juce::Rectangle<int> DrawView::gridArea() const
 {
-    return getLocalBounds().reduced (12).withTrimmedTop (76);
+    return getLocalBounds().reduced (12).withTrimmedTop (104).withTrimmedBottom (94);
+}
+
+juce::Rectangle<int> DrawView::keyLaneArea() const
+{
+    return getLocalBounds().reduced (12).removeFromBottom (88);
 }
 
 int DrawView::rowHeight() const
@@ -3188,8 +3229,8 @@ int DrawView::rowHeight() const
 
 void DrawView::resized()
 {
-    auto top = getLocalBounds().reduced (12).removeFromTop (68);
-    auto r1 = top.removeFromTop (30);
+    auto top = getLocalBounds().reduced (12).removeFromTop (98);
+    auto r1 = top.removeFromTop (28);
     playBtn.setBounds (r1.removeFromLeft (56).reduced (1));
     recBtn.setBounds (r1.removeFromLeft (44).reduced (1));
     stepsBtn.setBounds (r1.removeFromLeft (36).reduced (1));
@@ -3201,8 +3242,8 @@ void DrawView::resized()
     densitySlider.setBounds (r1.removeFromLeft (juce::jmin (84, r1.getWidth() - 80)));
     swingBox.setBounds (r1.removeFromRight (78).reduced (1));
 
-    top.removeFromTop (6);
-    auto r2 = top.removeFromTop (30);
+    top.removeFromTop (5);
+    auto r2 = top.removeFromTop (28);
     bpmDownBtn.setBounds (r2.removeFromLeft (24).reduced (1));
     bpmReadout.setBounds (r2.removeFromLeft (64));
     bpmUpBtn.setBounds (r2.removeFromLeft (24).reduced (1));
@@ -3215,6 +3256,13 @@ void DrawView::resized()
     dragRoleBox.setBounds (r2.removeFromRight (74).reduced (1));
     r2.removeFromRight (4);
     dragAllBox.setBounds (r2.removeFromRight (88).reduced (1));
+
+    top.removeFromTop (5);
+    auto r3 = top.removeFromTop (26);
+    for (auto* b : slotButtons)
+        b->setBounds (r3.removeFromLeft (28).reduced (1));
+    r3.removeFromLeft (8);
+    keepToGridBtn.setBounds (r3.removeFromLeft (118).reduced (1));
 }
 
 void DrawView::paint (juce::Graphics& g)
@@ -3285,6 +3333,91 @@ void DrawView::paint (juce::Graphics& g)
             }
         }
     }
+
+    // Scale-locked PHIM note lane (5 scale degrees x numSteps).
+    const auto ka = keyLaneArea();
+    int sc = 0, sk = 0;
+    keysScaleFor (editor.proc.kit.getKeys(), editor.proc.kit.getSong().key, editor.proc.kit.getSong().minor, sc, sk);
+    const int oct = juce::jlimit (2, 6, editor.getKeyOctave());
+    constexpr int laneRows = 5;
+    const float lh = (float) ka.getHeight() / (float) laneRows;
+    const float kCellW = (float) juce::jmax (1, ka.getWidth() - hw) / (float) steps;
+    for (int lr = 0; lr < laneRows; ++lr)
+    {
+        const int note = scaleLaneNote (sc, sk, oct, (laneRows - 1) - lr);
+        const float y = (float) ka.getY() + (float) lr * lh;
+        const auto hdr = juce::Rectangle<float> ((float) ka.getX(), y + 1.0f, (float) hw - 4.0f, lh - 2.0f);
+        g.setColour (juce::Colour (0xff101824));
+        g.fillRoundedRectangle (hdr, 3.0f);
+        g.setColour (juce::Colour (0xff14b8a6));
+        g.fillRect (hdr.withWidth (3.0f));
+        g.setFont (hudFont (9.5f, lr == laneRows - 1));
+        g.setColour (colours::text);
+        g.drawText (juce::String::fromUTF8 ("PH\xc3\x8dM  ") + noteName (note), hdr.withTrimmedLeft (8.0f), juce::Justification::centredLeft);
+
+        for (int s = 0; s < steps; ++s)
+        {
+            const auto cell = juce::Rectangle<float> ((float) (ka.getX() + hw) + (float) s * kCellW + 1.0f,
+                                                      y + 1.0f, kCellW - 2.0f, lh - 2.0f);
+            const bool beatAlt = ((s / 4) & 1) != 0;
+            g.setColour (beatAlt ? juce::Colour (0xff121a24) : juce::Colour (0xff0c121a));
+            g.fillRoundedRectangle (cell, 2.5f);
+            for (int k = 0; k < pat.numKeyEvents; ++k)
+                if (pat.keyEvents[(size_t) k].velocity > 0 && pat.keyEvents[(size_t) k].step == s && pat.keyEvents[(size_t) k].note == note)
+                {
+                    g.setColour (juce::Colour (0xff14b8a6).withAlpha (0.85f));
+                    g.fillRoundedRectangle (cell.reduced (1.0f), 2.5f);
+                    break;
+                }
+            if (s == curStep)
+            {
+                g.setColour (colours::accent.withAlpha (0.65f));
+                g.drawRoundedRectangle (cell, 2.5f, 1.1f);
+            }
+        }
+    }
+}
+
+bool DrawView::hitTestKeyLane (juce::Point<int> pt, int& laneRow, int& step) const
+{
+    const auto ka = keyLaneArea();
+    if (! ka.contains (pt) || pt.x < ka.getX() + headerWidth())
+        return false;
+    constexpr int laneRows = 5;
+    laneRow = juce::jlimit (0, laneRows - 1, (int) ((float) (pt.y - ka.getY()) / ((float) ka.getHeight() / (float) laneRows)));
+    const int steps = (editor.proc.kit.getPattern().numSteps == 32) ? 32 : 16;
+    const float cellW = (float) juce::jmax (1, ka.getWidth() - headerWidth()) / (float) steps;
+    step = juce::jlimit (0, steps - 1, (int) ((float) (pt.x - (ka.getX() + headerWidth())) / cellW));
+    return true;
+}
+
+void DrawView::toggleKeyCell (int laneRow, int step, bool removeOnly)
+{
+    auto pat = editor.proc.kit.getPattern();
+    int sc = 0, sk = 0;
+    keysScaleFor (editor.proc.kit.getKeys(), editor.proc.kit.getSong().key, editor.proc.kit.getSong().minor, sc, sk);
+    const int note = scaleLaneNote (sc, sk, juce::jlimit (2, 6, editor.getKeyOctave()), 4 - laneRow);
+
+    for (int k = 0; k < pat.numKeyEvents; ++k)
+    {
+        if (pat.keyEvents[(size_t) k].step == step && pat.keyEvents[(size_t) k].note == note)
+        {
+            for (int j = k; j + 1 < pat.numKeyEvents; ++j)
+                pat.keyEvents[(size_t) j] = pat.keyEvents[(size_t) (j + 1)];
+            --pat.numKeyEvents;
+            editor.proc.kit.setPattern (pat);
+            repaint (keyLaneArea());
+            return;
+        }
+    }
+    if (! removeOnly && pat.numKeyEvents < maxPatternKeyEvents)
+    {
+        pat.keyEvents[(size_t) pat.numKeyEvents++] = { step, 2, note, 100 };
+        editor.proc.kit.setPattern (pat);
+        editor.proc.playKey (note, 0.8f);
+        editor.proc.playKey (note, 0.0f);
+        repaint (keyLaneArea());
+    }
 }
 
 bool DrawView::hitTestGrid (juce::Point<int> pt, int& row, int& step) const
@@ -3323,6 +3456,12 @@ void DrawView::setCell (int row, int step, uint8_t vel)
 
 void DrawView::mouseDown (const juce::MouseEvent& e)
 {
+    int lr = -1, ks = -1;
+    if (hitTestKeyLane (e.getPosition(), lr, ks))
+    {
+        toggleKeyCell (lr, ks, e.mods.isPopupMenu());
+        return;
+    }
     int r = -1, s = -1;
     if (! hitTestGrid (e.getPosition(), r, s))
         return;

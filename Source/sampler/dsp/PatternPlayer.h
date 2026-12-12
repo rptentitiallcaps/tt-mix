@@ -53,6 +53,11 @@ struct PatternData
     }
 };
 
+struct PatternBank
+{
+    std::array<PatternData, numPatternSlots> slots {};
+};
+
 struct PatternEvent
 {
     int sampleOffset = 0; // 0..numSamples-1
@@ -75,10 +80,52 @@ public:
         freeBeat = 0.0;
         expectedNextPpq = 0.0;
         currentStep = -1;
+        pendingSlot = -1;
         activeKeys.fill (false);
     }
 
     int getCurrentStep() const noexcept { return currentStep; }
+    int getActiveSlot() const noexcept { return activeSlot; }
+    int getPendingSlot() const noexcept { return pendingSlot; }
+
+    // Bar-quantized MAU A..H playback: when playing, switching slots queues pendingSlot and
+    // commits strictly on the next bar wrap (step 0) with zero stuck notes.
+    template <typename EmitFn>
+    void processBank (const PatternBank& bank, int requestedSlot, bool playing, int numSamples,
+                      double sampleRate, double tempo, double ppqNow, float swing, EmitFn&& emit) noexcept
+    {
+        const int req = std::clamp (requestedSlot, 0, numPatternSlots - 1);
+        if (! playing)
+        {
+            activeSlot = req;
+            pendingSlot = -1;
+            process (bank.slots[(size_t) activeSlot], false, numSamples, sampleRate, tempo, ppqNow, swing, emit);
+            return;
+        }
+        if (req != activeSlot)
+            pendingSlot = req;
+        else
+            pendingSlot = -1;
+
+        const auto& cur = bank.slots[(size_t) activeSlot];
+        const int steps = (cur.numSteps == 32) ? 32 : 16;
+        const double lenBeats = (double) steps * stepBeats;
+        const double bpm = (tempo > 10.0) ? tempo : 120.0;
+        const double blockBeats = (double) numSamples * (bpm / (60.0 * std::max (1.0, sampleRate)));
+
+        // Detect bar wrap to commit pendingSlot cleanly at the start of the next bar.
+        if (pendingSlot >= 0 && wasPlaying)
+        {
+            const double b0 = ppqNow >= 0.0 ? std::fmod (std::max (0.0, ppqNow), lenBeats) : freeBeat;
+            if (b0 + blockBeats >= lenBeats || (b0 < blockBeats && currentStep > steps / 2))
+            {
+                releaseActiveKeys (0, emit);
+                activeSlot = pendingSlot;
+                pendingSlot = -1;
+            }
+        }
+        process (bank.slots[(size_t) activeSlot], true, numSamples, sampleRate, tempo, ppqNow, swing, emit);
+    }
 
     // Beat position of step s inside [0, numSteps * stepBeats) with odd-step swing.
     static double beatOfStep (int step, float swing) noexcept
@@ -220,6 +267,8 @@ private:
     double freeBeat = 0.0;
     double expectedNextPpq = 0.0;
     int currentStep = -1;
+    int activeSlot = 0;
+    int pendingSlot = -1;
     std::array<bool, 128> activeKeys {};
 };
 
@@ -352,11 +401,106 @@ inline std::vector<PatternMidiNote> collectPatternMidi (const PatternData& pat, 
         }
     }
 
+    // Also include scale-locked PHIM notes when exporting all or Out 7 (KEYS).
+    if (filterOutput < 0 || filterOutput == 6)
+    {
+        const int kCount = std::clamp (pat.numKeyEvents, 0, maxPatternKeyEvents);
+        for (int k = 0; k < kCount; ++k)
+        {
+            const auto& ke = pat.keyEvents[(size_t) k];
+            if (ke.velocity == 0 || ke.step < 0 || ke.step >= steps || ke.note < 0 || ke.note >= 128)
+                continue;
+            out.push_back ({ PatternPlayer::beatOfStep (ke.step, swing),
+                             PatternPlayer::stepBeats * std::max (1, ke.lengthSteps) * 0.92,
+                             ke.note, ke.velocity, -1 });
+        }
+    }
+
     std::sort (out.begin(), out.end(), [] (const PatternMidiNote& a, const PatternMidiNote& b) {
         if (std::abs (a.startBeat - b.startBeat) > 1.0e-9)
             return a.startBeat < b.startBeat;
         return a.note < b.note;
     });
     return out;
+}
+
+// Returns the Nth ascending note (degreeIdx = 0..11) in the active scale starting at (octave, tonic).
+inline int scaleLaneNote (int scale, int tonic, int octave, int degreeIdx) noexcept
+{
+    const int base = std::clamp ((octave + 1) * 12 + (tonic % 12 + 12) % 12, 24, 96);
+    if (scale <= 0 || scale >= numScales)
+        return std::clamp (base + degreeIdx, 0, 127);
+    int found = 0;
+    for (int semi = 0; semi < 36; ++semi)
+    {
+        const int n = base + semi;
+        if (n > 127)
+            break;
+        if (inScale (n, scale, tonic))
+        {
+            if (found == degreeIdx)
+                return n;
+            ++found;
+        }
+    }
+    return quantizeToScale (std::clamp (base + degreeIdx * 2, 0, 127), scale, tonic);
+}
+
+struct CapturedNote
+{
+    double timeSec = 0.0;
+    int note = 60;
+    uint8_t velocity = 100;
+};
+
+// Quantizes recently played notes (GIU LAI 60s) into the last 16/32-step loop of PatternData.
+// Notes matching pad notes (36..51) go onto pad rows; higher notes quantize onto the scale-locked PHIM lane.
+inline int quantizeRecentToPattern (const std::vector<CapturedNote>& recent, double tempo, int scale, int tonic,
+                                    PatternData& pat)
+{
+    if (recent.empty())
+        return 0;
+    const int steps = (pat.numSteps == 32) ? 32 : 16;
+    const double bpm = (tempo > 10.0) ? tempo : 120.0;
+    const double stepSec = (60.0 / bpm) * PatternPlayer::stepBeats;
+    const double loopSec = stepSec * (double) steps;
+
+    double lastTime = recent.back().timeSec;
+    for (const auto& c : recent)
+        lastTime = std::max (lastTime, c.timeSec);
+    const double windowStart = lastTime - loopSec + stepSec * 0.5;
+
+    int imported = 0;
+    for (const auto& c : recent)
+    {
+        if (c.velocity == 0 || c.timeSec < windowStart - stepSec * 0.5)
+            continue;
+        const int st = std::clamp ((int) std::llround ((c.timeSec - windowStart) / stepSec), 0, steps - 1);
+        if (c.note >= 36 && c.note < 36 + padsPerBank)
+        {
+            const int pad = c.note - 36;
+            int row = -1;
+            for (int r = 0; r < pat.numRows; ++r)
+                if (pat.rows[(size_t) r].pad == pad) { row = r; break; }
+            if (row < 0 && pat.numRows < maxPatternRows)
+            {
+                row = pat.numRows++;
+                pat.rows[(size_t) row] = PatternRow {};
+                pat.rows[(size_t) row].pad = pad;
+            }
+            if (row >= 0 && ! pat.rows[(size_t) row].locked)
+            {
+                pat.rows[(size_t) row].vel[(size_t) st] = std::max<uint8_t> (1, c.velocity);
+                ++imported;
+            }
+        }
+        else if (pat.numKeyEvents < maxPatternKeyEvents)
+        {
+            const int qNote = quantizeToScale (std::clamp (c.note, 24, 108), scale, tonic);
+            pat.keyEvents[(size_t) pat.numKeyEvents++] = { st, 2, qNote, std::max<uint8_t> (1, c.velocity) };
+            ++imported;
+        }
+    }
+    return imported;
 }
 } // namespace ttmix::sampler
