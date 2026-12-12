@@ -92,6 +92,13 @@ public:
     void setPatternSwing (float s) noexcept { patternSwing.store (juce::jlimit (0.0f, 0.75f, s), std::memory_order_relaxed); }
     float getPatternSwing() const noexcept { return patternSwing.load (std::memory_order_relaxed); }
     int getPatternStep() const noexcept { return patternStep.load (std::memory_order_relaxed); }
+    void requestPatternSlot (int slot) noexcept
+    {
+        requestedPatternSlot.store (juce::jlimit (0, numPatternSlots - 1, slot), std::memory_order_release);
+    }
+    int getPlayingPatternSlot() const noexcept { return playingPatternSlot.load (std::memory_order_relaxed); }
+    int getPendingPatternSlot() const noexcept { return pendingPatternSlot.load (std::memory_order_relaxed); }
+    int importRecentToPattern();
     juce::File exportPatternMidi (int filterOutput = -1);
     // The keys' own sound: the root note follows the sample once it is analysed. Message thread.
     void assignKeysSound (const juce::File&, Tag);
@@ -167,7 +174,7 @@ private:
     void drainNotes();
     void drainRecordedSteps();
     void pollMcpCommands();
-    void publishPattern (const PatternData& p);
+    void publishPatternBank (const PatternBank& b);
 
     struct NoteEvent
     {
@@ -207,8 +214,11 @@ private:
     int numHeld = 0;                        // pads held by either
     NoteRepeat repeater;
     PatternPlayer patternPlayer;
-    std::array<PatternData, 2> patternBuf {};
+    std::array<PatternBank, 2> patternBankBuf {};
     std::atomic<int> patternReadIdx { 0 };
+    std::atomic<int> requestedPatternSlot { 0 };
+    std::atomic<int> playingPatternSlot { 0 };
+    std::atomic<int> pendingPatternSlot { -1 };
     std::atomic<bool> patternPlaying { false };
     std::atomic<bool> patternRecording { false };
     std::atomic<float> patternSwing { 0.0f };

@@ -47,8 +47,8 @@ SamplerProcessor::SamplerProcessor()
     mcpLastSeq = ttmix::mcp::McpBridge::get().latestCommandSeq();
     kit.findMissing = [this] (const juce::String& name, juce::int64 size) { return library.findByName (name, size); };
     kit.hostTempo = [this] { return hostBpm.load(); };
-    kit.onPatternChanged = [this] (const PatternData& p) { publishPattern (p); };
-    publishPattern (kit.getPattern());
+    kit.onPatternBankChanged = [this] (const PatternBank& b) { publishPatternBank (b); };
+    publishPatternBank (kit.getPatternBank());
     // A preview starts once the sample (and its render at the song's tempo / key) is ready.
     kit.onLoaded = [this] (int slot) {
         if (slot == keysSlot && keysAutoRoot)
@@ -204,11 +204,31 @@ void SamplerProcessor::stopAllSound() noexcept
     stopAllRequested.store (true, std::memory_order_release);
 }
 
-void SamplerProcessor::publishPattern (const PatternData& p)
+void SamplerProcessor::publishPatternBank (const PatternBank& b)
 {
     const int writeIdx = 1 - patternReadIdx.load (std::memory_order_acquire);
-    patternBuf[(size_t) writeIdx] = p;
+    patternBankBuf[(size_t) writeIdx] = b;
     patternReadIdx.store (writeIdx, std::memory_order_release);
+}
+
+int SamplerProcessor::importRecentToPattern()
+{
+    if (recentNotes.empty())
+        return 0;
+    std::vector<CapturedNote> cap;
+    cap.reserve (recentNotes.size());
+    for (const auto& n : recentNotes)
+        if (n.velocity > 0.0f)
+            cap.push_back ({ n.time, n.note, (uint8_t) juce::jlimit (1, 127, juce::roundToInt (n.velocity * 127.0f)) });
+    if (cap.empty())
+        return 0;
+    auto pat = kit.getPattern();
+    int sc = 0, sk = 0;
+    keysScaleFor (kit.getKeys(), kit.getSong().key, kit.getSong().minor, sc, sk);
+    const int count = quantizeRecentToPattern (cap, kit.currentTempo(), sc, sk, pat);
+    if (count > 0)
+        kit.setPattern (pat);
+    return count;
 }
 
 void SamplerProcessor::pushRecHit (int pad, uint8_t vel) noexcept
@@ -616,14 +636,17 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     std::array<PatternEvent, 128> patEvents {};
     int numPatEvents = 0;
     {
-        const auto& pat = patternBuf[(size_t) patternReadIdx.load (std::memory_order_acquire)];
-        patternPlayer.process (pat, patternPlaying.load (std::memory_order_acquire), numSamples, currentRate,
-                               tempoNow, ppqNow, patternSwing.load (std::memory_order_relaxed),
-                               [&] (const PatternEvent& ev) noexcept {
-                                   if (numPatEvents < (int) patEvents.size())
-                                       patEvents[(size_t) numPatEvents++] = ev;
-                               });
+        const auto& bank = patternBankBuf[(size_t) patternReadIdx.load (std::memory_order_acquire)];
+        patternPlayer.processBank (bank, requestedPatternSlot.load (std::memory_order_acquire),
+                                   patternPlaying.load (std::memory_order_acquire), numSamples, currentRate,
+                                   tempoNow, ppqNow, patternSwing.load (std::memory_order_relaxed),
+                                   [&] (const PatternEvent& ev) noexcept {
+                                       if (numPatEvents < (int) patEvents.size())
+                                           patEvents[(size_t) numPatEvents++] = ev;
+                                   });
         patternStep.store (patternPlayer.getCurrentStep(), std::memory_order_relaxed);
+        playingPatternSlot.store (patternPlayer.getActiveSlot(), std::memory_order_relaxed);
+        pendingPatternSlot.store (patternPlayer.getPendingSlot(), std::memory_order_relaxed);
     }
     int patCursor = 0;
     auto dispatchPatternUntil = [&] (int upTo) {
