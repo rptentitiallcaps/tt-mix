@@ -1182,13 +1182,20 @@ KeysView::KeysView (SamplerEditor& e) : editor (e), keyboard (keyState, e.proc.k
     addAndMakeVisible (scaleBox);
     addAndMakeVisible (keyBox);
 
+    for (int i = 0; i < numOutputs; ++i)
+        outBox.addItem (i == 0 ? String ("1-2") : String (i * 2 + 1) + "-" + String (i * 2 + 2), i + 1);
+    outBox.setTooltip (juce::String::fromUTF8 ("\xc4\x90\xe1\xba\xa7u ra ri\xc3\xaang c\xe1\xbb\xa7" "a PH\xc3\x8dM (Out 7 = 13-14 cho template 8 track FL)"));
+    outBox.onChange = [this] { edit ([this] (KeysSettings& k) { k.output = outBox.getSelectedId() - 1; }); };
+    addAndMakeVisible (outBox);
+
     setupCaption (rootLabel, juce::String::fromUTF8 ("N\xe1\xbb\x90T G\xe1\xbb\x90" "C"));
     setupCaption (glideLabel, juce::String::fromUTF8 ("L\xc6\xaf\xe1\xbb\x9aT"));
     setupCaption (bendLabel, juce::String::fromUTF8 ("U\xe1\xbb\x90N"));
     setupCaption (scaleLabel, "THANG");
     setupCaption (keyLabel, juce::String::fromUTF8 ("T\xc3\x94NG"));
     setupCaption (modeLabel, juce::String::fromUTF8 ("CH\xe1\xba\xbe \xc4\x90\xe1\xbb\x98"));
-    for (auto* l : { &rootLabel, &glideLabel, &bendLabel, &scaleLabel, &keyLabel, &modeLabel })
+    setupCaption (outLabel, juce::String::fromUTF8 ("\xc4\x90\xe1\xba\xa6U RA"));
+    for (auto* l : { &rootLabel, &glideLabel, &bendLabel, &scaleLabel, &keyLabel, &modeLabel, &outLabel })
         addAndMakeVisible (l);
 
     detectButton.setButtonText (juce::String::fromUTF8 ("D\xc3\x92 N\xe1\xbb\x90T G\xe1\xbb\x90" "C"));
@@ -1356,6 +1363,7 @@ void KeysView::refresh()
     scaleBox.setSelectedId (k.scale + 1, juce::dontSendNotification);
     keyBox.setSelectedId (k.scaleKey + 1, juce::dontSendNotification);
     keyBox.setEnabled (k.scale != 0 && ! k.followSong);
+    outBox.setSelectedId (juce::jlimit (0, numOutputs - 1, k.output) + 1, juce::dontSendNotification);
     const auto* smp = editor.proc.kit.getSample (soundSlot());
     detectButton.setEnabled (smp != nullptr && (smp->info.note >= 0.0f || smp->info.keyTonic >= 0));
     keyboard.repaint();
@@ -1442,6 +1450,8 @@ void KeysView::resized()
     }
     modeRow.removeFromLeft (16);
     detectButton.setBounds (modeRow.removeFromLeft (110).reduced (2, 0)); // root note from the analysis
+    outBox.setBounds (modeRow.removeFromRight (84).reduced (0, 2));
+    outLabel.setBounds (modeRow.removeFromRight (58));
     body.removeFromTop (12);
 
     auto right = body.removeFromRight (juce::jmin (190, body.getWidth() / 3));

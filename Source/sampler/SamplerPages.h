@@ -210,8 +210,8 @@ private:
     std::unique_ptr<juce::FileChooser> sfzChooser;
     juce::OwnedArray<juce::TextButton> modeButtons;
     juce::Slider rootKnob, glideKnob, bendKnob;
-    juce::Label rootLabel, glideLabel, bendLabel, scaleLabel, keyLabel, modeLabel;
-    juce::ComboBox scaleBox, keyBox;
+    juce::Label rootLabel, glideLabel, bendLabel, scaleLabel, keyLabel, modeLabel, outLabel;
+    juce::ComboBox scaleBox, keyBox, outBox;
     juce::TextButton detectButton, followSong;
     OctaveSelector octave;
     ScaleKeyboard keyboard;

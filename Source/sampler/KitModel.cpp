@@ -1051,6 +1051,9 @@ juce::ValueTree KitModel::toTree() const
 {
     juce::ValueTree kit (kitType());
     kit.setProperty ("version", 1, nullptr);
+    if (genreSlug.isNotEmpty())
+        kit.setProperty ("genre", genreSlug, nullptr);
+    kit.setProperty ("splitOut", splitOutputs, nullptr);
     for (int i = 0; i < numPads; ++i)
     {
         const auto& s = slots[(size_t) i];
@@ -1095,6 +1098,7 @@ juce::ValueTree KitModel::toTree() const
     k.setProperty ("multi", keys.multi, nullptr);
     k.setProperty ("split", keys.split, nullptr);
     k.setProperty ("followSong", keys.followSong, nullptr);
+    k.setProperty ("out", keys.output, nullptr);
     for (int z = 0; z < numKeyZones; ++z)
     {
         const auto& zs = slots[(size_t) (keyZoneBase + z)];
@@ -1207,6 +1211,7 @@ void KitModel::fromTree (const juce::ValueTree& kit)
         slots[(size_t) keysSlot].settings = readPad (sound);
     }
     keys.followSong = (bool) k.getProperty ("followSong", false);
+    keys.output = juce::jlimit (0, numOutputs - 1, (int) k.getProperty ("out", d.output));
     int z = 0;
     for (const auto& zone : k)
     {
@@ -1242,6 +1247,18 @@ void KitModel::fromTree (const juce::ValueTree& kit)
     song.tempo = juce::jlimit (40.0, 240.0, (double) sg.getProperty ("tempo", sd.tempo));
     song.key = juce::jlimit (-1, 11, (int) sg.getProperty ("key", sd.key));
     song.minor = (bool) sg.getProperty ("minor", sd.minor);
+    genreSlug = kit.getProperty ("genre", "").toString();
+    splitOutputs = (bool) kit.getProperty ("splitOut", true);
     publish();
+}
+
+bool KitModel::isEmpty() const
+{
+    for (int i = 0; i < numPads; ++i)
+        if (slots[(size_t) i].path.isNotEmpty())
+            return false;
+    if (slots[(size_t) keysSlot].path.isNotEmpty())
+        return false;
+    return keyZoneCount() == 0;
 }
 } // namespace ttmix::sampler

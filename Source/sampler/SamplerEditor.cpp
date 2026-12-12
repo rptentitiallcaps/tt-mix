@@ -910,63 +910,112 @@ CookOverlay::CookOverlay (SamplerEditor& e) : editor (e)
     cook.setButtonText (juce::String::fromUTF8 ("N\xe1\xba\xa4U"));
     close.setButtonText ("X");
     addFolder.setButtonText (juce::String::fromUTF8 ("+ TH\xc3\x8aM FOLDER"));
+    splitOutToggle.setButtonText ("CHIA OUT 2..8");
+    splitOutToggle.setToggleState (true, juce::dontSendNotification);
+    splitOutToggle.setTooltip (juce::String::fromUTF8 ("T\xe1\xbb\xb1 chia 16 pad ra Out 2..8 v\xc3\xa0 PH\xc3\x8dM ra Out 7 (kh\xe1\xbb\x9bp template 8 track FL)"));
     cook.setToggleState (true, juce::dontSendNotification);
     shuffle.onClick = [this] { reroll(); };
     close.onClick = [this] { setVisible (false); };
     addFolder.onClick = [this] { editor.addPackFolder(); };
     cook.onClick = [this] {
-        const auto& r = recipes()[(size_t) recipe];
+        const auto& all = genrePresets();
+        const auto& g = all[(size_t) juce::jlimit (0, (int) all.size() - 1, recipe)];
+        const bool split = splitOutToggle.getToggleState();
         const int base = editor.getBank() * padsPerBank;
+
+        editor.proc.kit.setGenreSlug (g.slug);
+        editor.proc.kit.setSplitOutputs (split);
+
+        SongSettings sg = editor.proc.kit.getSong();
+        sg.tempo = (double) g.bpm;
+        sg.key = g.defaultTonic;
+        sg.minor = g.isMinor;
+        editor.proc.kit.setSong (sg);
+
+        editor.proc.setRepeatStep (g.repeatStep);
+        editor.proc.setRepeatSwing (g.swing);
+
         for (int i = 0; i < padsPerBank; ++i)
         {
             if (picks[(size_t) i].existsAsFile())
             {
-                const auto t = r.tags[(size_t) i];
-                editor.proc.kit.assign (base + i, picks[(size_t) i], t, true);
-                // A touch of the reverb bus on tonal sounds and claps, so the kit sounds finished.
-                auto fx = editor.proc.kit.getFx (base + i);
-                fx.send[0] = (t == Tag::Vox || isInstrument (t)) ? 0.18f
-                           : (t == Tag::Clap || t == Tag::Snare) ? 0.08f : 0.0f;
-                fx.send[1] = (t == Tag::Vox && recipe != 3) ? 0.10f : 0.0f;
-                editor.proc.kit.setFx (base + i, fx);
-                auto p = editor.proc.kit.getPad (base + i);
+                const auto& r = g.pads[(size_t) i];
+                editor.proc.kit.assign (base + i, picks[(size_t) i], r.tag, false);
+                auto p = padSettingsForGenre (g, i, split);
                 for (const auto& en : editor.entries)
                     if (en.loop && en.file == picks[(size_t) i])
                     {
                         applyLoopSettings (p);
                         break;
                     }
-                p.followKey = isPitched (t);
+                p.followKey = isPitched (r.tag);
                 editor.proc.kit.setPad (base + i, p);
+
+                auto fx = editor.proc.kit.getFx (base + i);
+                fx.slots = {};
+                int slotIdx = 0;
+                for (const char* hint : r.fxHints)
+                    if (hint != nullptr && hint[0] != '\0' && isPadFxKey (hint) && slotIdx < fxSlotsPerPad)
+                        fx.slots[(size_t) slotIdx++] = defaultFxSlot (hint);
+                fx.send[0] = r.sendA;
+                fx.send[1] = r.sendB;
+                editor.proc.kit.setFx (base + i, fx);
             }
             else
                 editor.proc.kit.clearPad (base + i);
         }
+
+        // Keys scale, tonic, output (Out 7 when split is on), and auto-pick instrument when empty.
+        auto ks = editor.proc.kit.getKeys();
+        ks.scale = (int) g.scale;
+        ks.scaleKey = g.defaultTonic;
+        ks.output = split ? g.keysOutput : 0;
+        editor.proc.kit.setKeys (ks);
+
+        if (editor.keysAreEmpty())
+        {
+            const auto fromCollections = chosenCollectionFiles();
+            auto kpool = editor.entriesFor (g.keysTag, &folderOn, &fromCollections);
+            if (kpool.empty())
+                for (const auto& en : editor.allEntries())
+                    if (! en.loop && isInstrument (en.tag) && en.folder < (int) folderOn.size() && folderOn[(size_t) en.folder])
+                        kpool.push_back (en);
+            if (! kpool.empty())
+            {
+                const auto& picked = kpool[(size_t) editor.random.nextInt ((int) kpool.size())];
+                editor.proc.assignKeysSound (picked.file, picked.tag);
+            }
+        }
+
         editor.selectPad (base);
+        editor.showToast (juce::String::fromUTF8 (g.name) + "  " + juce::String ((int) g.bpm) + " BPM"
+                          + (split ? juce::String ("  OUT 2..8") : juce::String()));
         setVisible (false);
     };
+    addAndMakeVisible (splitOutToggle);
     for (auto* b : { &shuffle, &cook, &close, &addFolder })
         addAndMakeVisible (b);
 }
 
 juce::Rectangle<int> CookOverlay::panelArea() const
 {
-    return getLocalBounds().withSizeKeepingCentre (juce::jmin (getWidth() - 40, 980), juce::jmin (getHeight() - 40, 640));
+    return getLocalBounds().withSizeKeepingCentre (juce::jmin (getWidth() - 32, 1020), juce::jmin (getHeight() - 32, 668));
 }
 
 juce::Rectangle<int> CookOverlay::cardArea (int i) const
 {
-    const auto p = panelArea().reduced (32);
-    const int n = (int) recipes().size();
-    const int w = (p.getWidth() - (n - 1) * 12) / n;
-    return { p.getX() + i * (w + 12), p.getY() + 70, w, 96 };
+    const auto p = panelArea().reduced (28);
+    constexpr int cols = 3;
+    const int w = (p.getWidth() - (cols - 1) * 10) / cols;
+    const int row = i / cols, col = i % cols;
+    return { p.getX() + col * (w + 10), p.getY() + 56 + row * 56, w, 48 };
 }
 
 juce::Rectangle<int> CookOverlay::folderArea (int i) const
 {
-    const auto p = panelArea().reduced (32);
+    const auto p = panelArea().reduced (28);
     const int w = (p.getWidth() - 3 * 10) / 4;
-    return { p.getX() + (i % 4) * (w + 10), p.getY() + 214 + (i / 4) * 30, w, 26 };
+    return { p.getX() + (i % 4) * (w + 10), p.getY() + 250 + (i / 4) * 30, w, 26 };
 }
 
 juce::Rectangle<int> CookOverlay::collectionArea (int i) const
@@ -987,14 +1036,17 @@ std::set<juce::String> CookOverlay::chosenCollectionFiles() const
 
 juce::Rectangle<int> CookOverlay::slotArea (int i) const
 {
-    const auto p = panelArea().reduced (32);
+    const auto p = panelArea().reduced (28);
     const int w = (p.getWidth() - 7 * 8) / 8;
     const int row = i / 8, col = i % 8;
-    return { p.getX() + col * (w + 8), p.getY() + 330 + row * 74, w, 66 };
+    return { p.getX() + col * (w + 8), p.getY() + 362 + row * 72, w, 64 };
 }
 
 void CookOverlay::open()
 {
+    if (const auto* g = findGenreBySlug (editor.proc.kit.getGenreSlug().toStdString()))
+        recipe = (int) g->id;
+    splitOutToggle.setToggleState (editor.proc.kit.getSplitOutputs(), juce::dontSendNotification);
     folderOn.assign ((size_t) editor.proc.library.getFolders().size(), true);
     collectionOn.assign (editor.proc.library.getCollections().size(), false);
     resized();
@@ -1013,27 +1065,29 @@ void CookOverlay::libraryChanged()
 
 void CookOverlay::reroll()
 {
-    const auto& r = recipes()[(size_t) recipe];
+    const auto& all = genrePresets();
+    const auto& g = all[(size_t) juce::jlimit (0, (int) all.size() - 1, recipe)];
     std::vector<juce::File> used;
     // Collections switched on: their sounds only, whatever the folders say.
     const auto fromCollections = chosenCollectionFiles();
     for (int i = 0; i < padsPerBank; ++i)
     {
-        auto pool = editor.entriesFor (r.tags[(size_t) i], &folderOn, &fromCollections);
+        const Tag wantTag = g.pads[(size_t) i].tag;
+        auto pool = editor.entriesFor (wantTag, &folderOn, &fromCollections);
         if (pool.empty())
         {
             // The packs have none of that kind: a close kind (any instrument for KEYS...).
             if (fromCollections.empty())
             {
                 for (const auto& e : editor.allEntries())
-                    if (e.tag != r.tags[(size_t) i] && sameGroup (e.tag, r.tags[(size_t) i])
+                    if (e.tag != wantTag && sameGroup (e.tag, wantTag)
                         && e.folder < (int) folderOn.size() && folderOn[(size_t) e.folder])
                         pool.push_back (e);
             }
             else
             {
                 for (const auto& e : editor.libraryEntries())
-                    if (e.tag != r.tags[(size_t) i] && sameGroup (e.tag, r.tags[(size_t) i])
+                    if (e.tag != wantTag && sameGroup (e.tag, wantTag)
                         && fromCollections.count (e.file.getFullPathName()) > 0)
                         pool.push_back (e);
             }
@@ -1073,8 +1127,9 @@ void CookOverlay::resized()
 {
     const auto p = panelArea();
     close.setBounds (p.getRight() - 44, p.getY() + 14, 30, 26);
-    shuffle.setBounds (p.getRight() - 32 - 300, p.getBottom() - 32 - 44, 140, 44);
-    cook.setBounds (p.getRight() - 32 - 150, p.getBottom() - 32 - 44, 150, 44);
+    splitOutToggle.setBounds (p.getX() + 28, p.getBottom() - 26 - 36, 170, 32);
+    shuffle.setBounds (p.getRight() - 28 - 296, p.getBottom() - 26 - 40, 138, 40);
+    cook.setBounds (p.getRight() - 28 - 148, p.getBottom() - 26 - 40, 148, 40);
     addFolder.setBounds (collectionArea ((int) editor.proc.library.getCollections().size()).withWidth (160));
 }
 
@@ -1084,33 +1139,39 @@ void CookOverlay::paint (juce::Graphics& g)
     const auto p = panelArea();
     drawHudPanel (g, p.toFloat(), true, 12.0f);
 
-    const auto inner = p.reduced (32);
+    const auto inner = p.reduced (28);
     g.setColour (colours::text);
-    g.setFont (hudFont (22.0f, true));
-    g.drawText (juce::String::fromUTF8 ("N\xe1\xba\xa4U NHANH"), inner.getX(), inner.getY(), 400, 30, juce::Justification::centredLeft);
+    g.setFont (hudFont (20.0f, true));
+    g.drawText (juce::String::fromUTF8 ("TH\xe1\xbb\x82 LO\xe1\xba\xa0I"), inner.getX(), inner.getY(), 400, 28, juce::Justification::centredLeft);
 
     g.setFont (hudFont (11.0f, true));
     g.setColour (colours::textDim);
-    g.drawText ("GU", inner.getX(), inner.getY() + 48, 200, 16, juce::Justification::centredLeft);
+    g.drawText ("9 GU", inner.getX(), inner.getY() + 36, 200, 16, juce::Justification::centredLeft);
     g.drawText (editor.proc.library.getCollections().empty() ? String ("FOLDER PACK") : juce::String::fromUTF8 ("FOLDER PACK  \xc2\xb7  B\xe1\xbb\x98 S\xc6\xafU T\xe1\xba\xacP"),
-                inner.getX(), inner.getY() + 192, 400, 16, juce::Justification::centredLeft);
+                inner.getX(), inner.getY() + 230, 400, 16, juce::Justification::centredLeft);
     g.drawText (juce::String::fromUTF8 ("KIT  \xc2\xb7  BANK ") + String::charToString ((juce::juce_wchar) ('A' + editor.getBank())), inner.getX(),
-                inner.getY() + 308, 300, 16, juce::Justification::centredLeft);
+                inner.getY() + 342, 300, 16, juce::Justification::centredLeft);
 
-    for (int i = 0; i < (int) recipes().size(); ++i)
+    static constexpr const char* tonicNames[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    const auto& all = genrePresets();
+    for (int i = 0; i < (int) all.size(); ++i)
     {
-        const auto& r = recipes()[(size_t) i];
-        const auto style = styleOf ((ui::Family) r.family);
+        const auto& gp = all[(size_t) i];
+        const auto style = styleOf ((ui::Family) gp.family);
         const auto area = cardArea (i).toFloat();
         drawFaceplate (g, area, style);
         if (i == recipe)
         {
             g.setColour (colours::accent);
-            g.drawRoundedRectangle (area.expanded (2.0f), 10.0f, 2.5f);
+            g.drawRoundedRectangle (area.expanded (2.0f), 8.0f, 2.5f);
         }
         g.setColour (style.ink);
-        g.setFont (hudFont (14.0f, true));
-        g.drawText (String::fromUTF8 (r.name), area.reduced (16.0f, 12.0f), juce::Justification::topLeft);
+        g.setFont (hudFont (13.0f, true));
+        g.drawText (String::fromUTF8 (gp.name), area.reduced (12.0f, 6.0f).removeFromTop (20.0f), juce::Justification::centredLeft);
+        g.setFont (hudFont (10.5f));
+        g.setColour (style.ink.withAlpha (0.78f));
+        const String meta = String ((int) gp.bpm) + " BPM  \xc2\xb7  " + String (tonicNames[gp.defaultTonic % 12]) + (gp.isMinor ? "m" : "");
+        g.drawText (meta, area.reduced (12.0f, 5.0f).removeFromBottom (16.0f), juce::Justification::centredLeft);
     }
 
     // Collections switched on take over from the folders (drawn dimmer then).
@@ -1145,7 +1206,7 @@ void CookOverlay::paint (juce::Graphics& g)
         g.drawText (cols[(size_t) i].name, a.reduced (12.0f, 0.0f).withTrimmedLeft (10.0f), juce::Justification::centredLeft, true);
     }
 
-    const auto& r = recipes()[(size_t) recipe];
+    const auto& cur = all[(size_t) juce::jlimit (0, (int) all.size() - 1, recipe)];
     for (int i = 0; i < padsPerBank; ++i)
     {
         const auto a = slotArea (i).toFloat();
@@ -1154,11 +1215,11 @@ void CookOverlay::paint (juce::Graphics& g)
         g.fillRoundedRectangle (a, 6.0f);
         g.setColour (juce::Colour (0xff283741));
         g.drawRoundedRectangle (a, 6.0f, 1.0f);
-        g.setColour (tagColour (r.tags[(size_t) i]).withAlpha (has ? 1.0f : 0.3f));
+        g.setColour (tagColour (cur.pads[(size_t) i].tag).withAlpha (has ? 1.0f : 0.3f));
         g.fillRoundedRectangle (a.reduced (6.0f).withHeight (4.0f), 2.0f);
         g.setFont (hudFont (10.5f, true));
         g.setColour (has ? colours::text : colours::textDim);
-        g.drawText (String::fromUTF8 (tagName (r.tags[(size_t) i])), a.reduced (8.0f).withTrimmedTop (8.0f),
+        g.drawText (String::fromUTF8 (tagName (cur.pads[(size_t) i].tag)), a.reduced (8.0f).withTrimmedTop (8.0f),
                     juce::Justification::topLeft);
         if (has)
         {
@@ -1172,7 +1233,8 @@ void CookOverlay::paint (juce::Graphics& g)
 
 void CookOverlay::mouseDown (const juce::MouseEvent& e)
 {
-    for (int i = 0; i < (int) recipes().size(); ++i)
+    const auto& all = genrePresets();
+    for (int i = 0; i < (int) all.size(); ++i)
         if (cardArea (i).contains (e.getPosition()))
         {
             recipe = i;
@@ -1204,7 +1266,8 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     setLookAndFeel (&lookAndFeel);
 
     // Top bar
-    cookButton.setButtonText (juce::String::fromUTF8 ("N\xe1\xba\xa4U NHANH"));
+    cookButton.setButtonText (juce::String::fromUTF8 ("TH\xe1\xbb\x82 LO\xe1\xba\xa0I"));
+    cookButton.setTooltip (juce::String::fromUTF8 ("Ch\xe1\xbb\x8dn 1 trong 9 th\xe1\xbb\x83 lo\xe1\xba\xa1i \xc4\x91\xe1\xbb\x83 n\xe1\xba\xa5u kit, chia Out 2..8 v\xc3\xa0 ch\xe1\xbb\x8dn nh\xe1\xba\xa1" "c c\xe1\xbb\xa5 PH\xc3\x8dM"));
     cookButton.onClick = [this] { cookOverlay.open(); cookOverlay.setBounds (getLocalBounds()); };
     kitMenuButton.setButtonText (juce::String::fromUTF8 ("KIT \xe2\x96\xbe"));
     kitMenuButton.onClick = [this] {
@@ -1462,7 +1525,7 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     addAndMakeVisible (shuffleKeysButton);
     splitOutButton.setButtonText ("CHIA OUT");
     splitOutButton.onClick = [this] { splitOutputsByRole(); };
-    splitOutButton.setTooltip (juce::String::fromUTF8 ("Chia nhanh 16 pad ra Out 2..6 theo vai (Kick/808/Snare/Hat/Perc)"));
+    splitOutButton.setTooltip (juce::String::fromUTF8 ("Chia nhanh 16 pad ra Out 2..8 theo vai v\xc3\xa0 PH\xc3\x8dM ra Out 7"));
     addAndMakeVisible (splitOutButton);
     for (int i = 0; i < padsPerBank; ++i)
         addAndMakeVisible (pads.add (new PadButton (*this)));
@@ -1536,11 +1599,8 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     setSize (1180, 720);
     startTimerHz (30);
 
-    // Empty kit: start in the kitchen.
-    bool empty = true;
-    for (int i = 0; i < numPads && empty; ++i)
-        empty = proc.kit.getPath (i).isEmpty();
-    if (empty)
+    // Empty kit: start in the genre picker.
+    if (proc.kit.isEmpty())
         juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<SamplerEditor> (this)] {
             if (safe != nullptr)
             {
@@ -1812,24 +1872,24 @@ void SamplerEditor::shuffleKit()
 void SamplerEditor::splitOutputsByRole()
 {
     const int base = bank * padsPerBank;
-    const auto& roles = comboLayout();
+    const auto* activeGenre = findGenreBySlug (proc.kit.getGenreSlug().toStdString());
+    const auto& fallbackRoles = comboLayout();
     for (int i = 0; i < padsPerBank; ++i)
     {
         auto s = proc.kit.getPad (base + i);
-        switch (roles[(size_t) i])
-        {
-            case Tag::Kick: s.output = 1; break;      // Out 2
-            case Tag::Bass808: s.output = 2; break;   // Out 3
-            case Tag::Snare:
-            case Tag::Clap: s.output = 3; break;      // Out 4
-            case Tag::Hat:
-            case Tag::OpenHat: s.output = 4; break;   // Out 5
-            default: s.output = 5; break;             // Out 6 (Perc / Cymbal / Fx)
-        }
+        const Tag t = proc.kit.getPath (base + i).isNotEmpty()
+                          ? proc.kit.getTag (base + i)
+                          : (activeGenre != nullptr ? activeGenre->pads[(size_t) i].tag : fallbackRoles[(size_t) i]);
+        s.output = defaultOutputForTag (t);
         proc.kit.setPad (base + i, s);
     }
+    auto ks = proc.kit.getKeys();
+    ks.output = 6; // Out 7 (KEYS)
+    proc.kit.setKeys (ks);
+    proc.kit.setSplitOutputs (true);
+    keysView.refresh();
     refreshPanel();
-    showToast (juce::String::fromUTF8 ("CHIA OUT THEO VAI: O2 Kick \xc2\xb7 O3 808 \xc2\xb7 O4 Snare \xc2\xb7 O5 Hat \xc2\xb7 O6 Perc"));
+    showToast (juce::String::fromUTF8 ("CHIA OUT 2..8: O2 Kick \xc2\xb7 O3 808 \xc2\xb7 O4 Snare \xc2\xb7 O5 Hat \xc2\xb7 O6 Perc \xc2\xb7 O7 Ph\xc3\xadm \xc2\xb7 O8 Vox"));
     repaint();
 }
 
