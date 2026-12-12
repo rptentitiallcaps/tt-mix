@@ -141,6 +141,7 @@ struct KeysSettings
     bool split = true;        // on: notes below keysSplitNote still play the pads (one MIDI track
                               // plays drums and keys); off: every note plays the keys
     bool followSong = false;  // the scale lock takes the song's key (and major / minor when off)
+    int output = 0;           // 0 = main (1-2), 1..15 = extra stereo outputs (Out 7 = 6)
 };
 
 // Scale lock the keys play with: their own, or the song's key when they follow it.

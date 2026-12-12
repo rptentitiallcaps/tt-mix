@@ -3866,6 +3866,57 @@ int main (int argc, char** argv)
                 check (fxOk, "GenrePresets: every FX hint is a valid zero-latency PadFx key", 1.0);
                 check (patternsOk && totalPatterns >= 18, "GenrePresets: all starter patterns have valid steps, pads, and velocities", (double) totalPatterns);
             }
+
+            // [WP2: KeysSettings::output multi-out routing (Out 7 for PHIM, Out 2 for Kick)]
+            {
+                using namespace ttmix::sampler;
+                auto eng = std::make_unique<SamplerEngine>();
+                eng->prepare (sr);
+                auto snap = std::make_unique<KitSnapshot>();
+                SampleData sPad, sKey;
+                sPad.sampleRate = sKey.sampleRate = sr;
+                sPad.numChannels = sKey.numChannels = 1;
+                sPad.length = sKey.length = 4096;
+                sPad.preloadLength = sKey.preloadLength = 4096;
+                sPad.preload[0].resize (4096, 0.5f);
+                sKey.preload[0].resize (4096, 0.5f);
+
+                snap->samples[0] = &sPad;
+                snap->pads[0].output = 1; // Out 2 (Kick)
+                snap->pads[0].oneShot = true;
+
+                snap->samples[keysSlot] = &sKey;
+                snap->pads[keysSlot].oneShot = false;
+                snap->keys.enabled = true;
+                snap->keys.output = 6; // Out 7 (KEYS)
+                eng->setSnapshot (snap.get());
+
+                std::array<std::vector<float>, 16> chs;
+                float* outs[16] {};
+                for (int c = 0; c < 16; ++c)
+                {
+                    chs[(size_t) c].assign (512, 0.0f);
+                    outs[c] = chs[(size_t) c].data();
+                }
+
+                eng->keyOn (60, 0.9f);
+                eng->render (outs, 8, 512);
+                const double mainRms = rmsOf (chs[0], 0, 512);
+                const double out7Rms = rmsOf (chs[12], 0, 512);
+                check (out7Rms > 0.05 && mainRms < 1.0e-6,
+                       "WP2 Keys multi-out: PHIM routes strictly to Out 7 with zero bleed on Main", out7Rms);
+
+                for (auto& v : chs) std::fill (v.begin(), v.end(), 0.0f);
+                eng->allNotesOff();
+                eng->render (outs, 8, 512);
+                for (auto& v : chs) std::fill (v.begin(), v.end(), 0.0f);
+                eng->noteOn (0, 0.9f);
+                eng->render (outs, 8, 512);
+                const double out2Rms = rmsOf (chs[2], 0, 512);
+                const double out7AfterPad = rmsOf (chs[12], 0, 512);
+                check (out2Rms > 0.05 && out7AfterPad < 1.0e-6,
+                       "WP2 Pad multi-out: Kick pad routes strictly to Out 2", out2Rms);
+            }
         }
     }
 

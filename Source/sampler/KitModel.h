@@ -86,6 +86,13 @@ public:
     const KeysSettings& getKeys() const { return keys; }
     void setKeys (const KeysSettings&);
 
+    // Selected genre slug (empty = none / legacy kit) and multi-out split preference.
+    const juce::String& getGenreSlug() const noexcept { return genreSlug; }
+    void setGenreSlug (const juce::String& slug) { genreSlug = slug; }
+    bool getSplitOutputs() const noexcept { return splitOutputs; }
+    void setSplitOutputs (bool on) noexcept { splitOutputs = on; }
+    bool isEmpty() const;
+
     // Song tempo and key. The DAW's tempo wins when there is one.
     const SongSettings& getSong() const { return song; }
     void setSong (const SongSettings&);
@@ -174,6 +181,8 @@ private:
     std::array<Slot, numSlots> slots {};
     KeysSettings keys;
     SongSettings song;
+    juce::String genreSlug;
+    bool splitOutputs = true;
     std::array<PadFxSettings, numPads> fx {};
     std::array<std::array<FxSlotSettings, fxSlotsPerPad>, numSends> sendFx {};
     std::array<std::unique_ptr<FxChain>, numPads> chains;
