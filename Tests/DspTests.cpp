@@ -4001,6 +4001,55 @@ int main (int argc, char** argv)
                     check (lockKept && midiOk && std::is_trivially_copyable_v<PatternPlayer>,
                            "WP6 PatternPlayer: MIDI export exact, locked rows preserved, zero-alloc audio struct", (double) midiNotes.size());
                 }
+
+                // [WP7: Scale-locked PHIM lane, GIU LAI -> LUOI quantizer, and bar-quantized MAU A..H switch]
+                {
+                    bool scaleLaneOk = true;
+                    for (int d = 0; d < 5; ++d)
+                    {
+                        const int n = scaleLaneNote ((int) Scale::PentaNorth, 2, 4, d); // D ngu cung Bac
+                        if (! inScale (n, (int) Scale::PentaNorth, 2))
+                            scaleLaneOk = false;
+                    }
+                    check (scaleLaneOk, "WP7 PHIM lane: all scaleLaneNote degrees stay strictly inside active scale", 5.0);
+
+                    PatternData qpat;
+                    qpat.numSteps = 16;
+                    qpat.numRows = 1;
+                    qpat.rows[0].pad = 0;
+                    const double bpm = 120.0;
+                    const double stepSec = (60.0 / bpm) * 0.25; // 0.125s
+                    std::vector<CapturedNote> cap {
+                        { 10.00, 36, 110 },                // Kick step 0
+                        { 10.00 + 4 * stepSec, 38, 115 },  // Snare step 4
+                        { 10.00 + 8 * stepSec, 61, 95 },   // Key C#4 -> quantized into C minor
+                    };
+                    const int imported = quantizeRecentToPattern (cap, bpm, (int) Scale::Minor, 0, qpat);
+                    const bool qKeyInScale = qpat.numKeyEvents == 1 && inScale (qpat.keyEvents[0].note, (int) Scale::Minor, 0);
+                    check (imported == 3 && qKeyInScale, "WP7 GIU LAI -> LUOI: quantizes pad & scale-locked key notes onto grid", (double) imported);
+
+                    // Bar-quantized MAU A..H switching: requesting slot 1 mid-bar must wait until bar wrap
+                    PatternBank bank;
+                    bank.slots[0].numSteps = 16;
+                    bank.slots[0].numRows = 1;
+                    bank.slots[0].rows[0].pad = 0;
+                    bank.slots[0].rows[0].vel[0] = 100;
+                    bank.slots[1].numSteps = 16;
+                    bank.slots[1].numRows = 1;
+                    bank.slots[1].rows[0].pad = 1;
+                    bank.slots[1].rows[0].vel[0] = 100;
+
+                    PatternPlayer pp;
+                    // Start bar 0 on slot 0 (beat 0.0 -> 1.0)
+                    pp.processBank (bank, 0, true, 256, sr, bpm, 0.0, 0.0f, [] (const PatternEvent&) noexcept {});
+                    // Request slot 1 mid-bar at beat 1.5 -> must stay on slot 0 with pendingSlot == 1
+                    pp.processBank (bank, 1, true, 256, sr, bpm, 1.5, 0.0f, [] (const PatternEvent&) noexcept {});
+                    const bool stayedMidBar = (pp.getActiveSlot() == 0 && pp.getPendingSlot() == 1);
+                    // Cross bar wrap (beat 3.99 -> 4.0+) -> must switch cleanly to slot 1
+                    pp.processBank (bank, 1, true, 512, sr, bpm, 3.99, 0.0f, [] (const PatternEvent&) noexcept {});
+                    const bool switchedOnBar = (pp.getActiveSlot() == 1 && pp.getPendingSlot() == -1);
+                    check (stayedMidBar && switchedOnBar, "WP7 MAU A..H: queues mid-bar and switches strictly on next bar boundary", 1.0);
+                }
             }
         }
     }

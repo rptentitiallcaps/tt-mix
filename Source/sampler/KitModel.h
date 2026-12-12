@@ -93,10 +93,17 @@ public:
     double currentTempo() const;
     std::function<double()> hostTempo; // 0 = the host gives none
 
-    // Tab VE step pattern (message thread; synced to audio thread via onPatternChanged).
-    const PatternData& getPattern() const noexcept { return pattern; }
+    // Tab VE step patterns (MAU A..H, message thread; synced to audio thread via onPatternBankChanged).
+    const PatternData& getPattern() const noexcept { return patternBank.slots[(size_t) activePatternSlot]; }
+    const PatternData& getPattern (int slot) const noexcept
+    {
+        return patternBank.slots[(size_t) juce::jlimit (0, numPatternSlots - 1, slot)];
+    }
+    const PatternBank& getPatternBank() const noexcept { return patternBank; }
+    int getActivePatternSlot() const noexcept { return activePatternSlot; }
+    void setActivePatternSlot (int slot);
     void setPattern (const PatternData& p);
-    std::function<void (const PatternData&)> onPatternChanged;
+    std::function<void (const PatternBank&)> onPatternBankChanged;
 
     // Co gian of a pad as it plays now.
     struct StretchState
@@ -180,7 +187,8 @@ private:
     std::array<Slot, numSlots> slots {};
     KeysSettings keys;
     SongSettings song;
-    PatternData pattern;
+    PatternBank patternBank;
+    int activePatternSlot = 0;
     std::array<PadFxSettings, numPads> fx {};
     std::array<std::array<FxSlotSettings, fxSlotsPerPad>, numSends> sendFx {};
     std::array<std::unique_ptr<FxChain>, numPads> chains;

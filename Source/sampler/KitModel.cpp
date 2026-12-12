@@ -410,14 +410,22 @@ void KitModel::setSong (const SongSettings& sg)
     publish();
 }
 
+void KitModel::setActivePatternSlot (int slot)
+{
+    activePatternSlot = juce::jlimit (0, numPatternSlots - 1, slot);
+    ++changeCount;
+}
+
 void KitModel::setPattern (const PatternData& p)
 {
-    pattern = p;
-    pattern.numSteps = (pattern.numSteps == 32) ? 32 : 16;
-    pattern.numRows = juce::jlimit (1, maxPatternRows, pattern.numRows);
+    auto& dst = patternBank.slots[(size_t) activePatternSlot];
+    dst = p;
+    dst.numSteps = (dst.numSteps == 32) ? 32 : 16;
+    dst.numRows = juce::jlimit (1, maxPatternRows, dst.numRows);
+    dst.numKeyEvents = juce::jlimit (0, maxPatternKeyEvents, dst.numKeyEvents);
     ++changeCount;
-    if (onPatternChanged)
-        onPatternChanged (pattern);
+    if (onPatternBankChanged)
+        onPatternBankChanged (patternBank);
 }
 
 double KitModel::currentTempo() const
@@ -1147,33 +1155,57 @@ juce::ValueTree KitModel::toTree() const
         kit.appendChild (send, nullptr);
     }
 
-    juce::ValueTree pt ("Pattern");
-    pt.setProperty ("steps", pattern.numSteps, nullptr);
-    pt.setProperty ("rows", pattern.numRows, nullptr);
-    for (int r = 0; r < pattern.numRows && r < maxPatternRows; ++r)
-    {
-        const auto& row = pattern.rows[(size_t) r];
-        juce::String stepsHex;
-        bool any = false;
-        for (int s = 0; s < pattern.numSteps; ++s)
+    auto writePatternTree = [] (const PatternData& pat, int slotIndex) {
+        juce::ValueTree pt ("Pattern");
+        pt.setProperty ("slot", slotIndex, nullptr);
+        pt.setProperty ("steps", pat.numSteps, nullptr);
+        pt.setProperty ("rows", pat.numRows, nullptr);
+        bool hasData = false;
+        for (int r = 0; r < pat.numRows && r < maxPatternRows; ++r)
         {
-            if (row.vel[(size_t) s] > 0)
-                any = true;
-            if (s > 0)
-                stepsHex << ",";
-            stepsHex << (int) row.vel[(size_t) s];
+            const auto& row = pat.rows[(size_t) r];
+            juce::String stepsHex;
+            bool any = false;
+            for (int s = 0; s < pat.numSteps; ++s)
+            {
+                if (row.vel[(size_t) s] > 0)
+                    any = true;
+                if (s > 0)
+                    stepsHex << ",";
+                stepsHex << (int) row.vel[(size_t) s];
+            }
+            if (! any && ! row.locked && ! row.muted && row.pad == r)
+                continue;
+            hasData = true;
+            juce::ValueTree rt ("Row");
+            rt.setProperty ("i", r, nullptr);
+            rt.setProperty ("pad", row.pad, nullptr);
+            rt.setProperty ("lock", row.locked, nullptr);
+            rt.setProperty ("mute", row.muted, nullptr);
+            rt.setProperty ("vel", stepsHex, nullptr);
+            pt.appendChild (rt, nullptr);
         }
-        if (! any && ! row.locked && ! row.muted && row.pad == r)
-            continue;
-        juce::ValueTree rt ("Row");
-        rt.setProperty ("i", r, nullptr);
-        rt.setProperty ("pad", row.pad, nullptr);
-        rt.setProperty ("lock", row.locked, nullptr);
-        rt.setProperty ("mute", row.muted, nullptr);
-        rt.setProperty ("vel", stepsHex, nullptr);
-        pt.appendChild (rt, nullptr);
+        for (int k = 0; k < pat.numKeyEvents && k < maxPatternKeyEvents; ++k)
+        {
+            const auto& ke = pat.keyEvents[(size_t) k];
+            if (ke.velocity == 0)
+                continue;
+            hasData = true;
+            juce::ValueTree kt ("Key");
+            kt.setProperty ("s", ke.step, nullptr);
+            kt.setProperty ("l", ke.lengthSteps, nullptr);
+            kt.setProperty ("n", ke.note, nullptr);
+            kt.setProperty ("v", (int) ke.velocity, nullptr);
+            pt.appendChild (kt, nullptr);
+        }
+        return std::pair<juce::ValueTree, bool> { pt, hasData };
+    };
+    for (int sl = 0; sl < numPatternSlots; ++sl)
+    {
+        auto [pt, hasData] = writePatternTree (patternBank.slots[(size_t) sl], sl);
+        if (hasData || sl == activePatternSlot)
+            kit.appendChild (pt, nullptr);
     }
-    kit.appendChild (pt, nullptr);
     return kit;
 }
 
@@ -1281,31 +1313,45 @@ void KitModel::fromTree (const juce::ValueTree& kit)
     song.key = juce::jlimit (-1, 11, (int) sg.getProperty ("key", sd.key));
     song.minor = (bool) sg.getProperty ("minor", sd.minor);
 
-    pattern = PatternData {};
-    const auto pt = kit.getChildWithName ("Pattern");
-    if (pt.isValid())
+    patternBank = PatternBank {};
+    activePatternSlot = 0;
+    for (const auto& pt : kit)
     {
-        pattern.numSteps = ((int) pt.getProperty ("steps", 16) == 32) ? 32 : 16;
-        pattern.numRows = juce::jlimit (1, maxPatternRows, (int) pt.getProperty ("rows", 6));
-        for (const auto& rt : pt)
+        if (! pt.hasType ("Pattern"))
+            continue;
+        const int sl = juce::jlimit (0, numPatternSlots - 1, (int) pt.getProperty ("slot", 0));
+        auto& pat = patternBank.slots[(size_t) sl];
+        pat.numSteps = ((int) pt.getProperty ("steps", 16) == 32) ? 32 : 16;
+        pat.numRows = juce::jlimit (1, maxPatternRows, (int) pt.getProperty ("rows", 6));
+        pat.numKeyEvents = 0;
+        for (const auto& child : pt)
         {
-            if (! rt.hasType ("Row"))
-                continue;
-            const int r = (int) rt.getProperty ("i", -1);
-            if (! juce::isPositiveAndBelow (r, maxPatternRows))
-                continue;
-            auto& row = pattern.rows[(size_t) r];
-            row.pad = juce::jlimit (0, numPads - 1, (int) rt.getProperty ("pad", r));
-            row.locked = (bool) rt.getProperty ("lock", false);
-            row.muted = (bool) rt.getProperty ("mute", false);
-            row.vel.fill (0);
-            const auto toks = juce::StringArray::fromTokens (rt.getProperty ("vel").toString(), ",", "");
-            for (int s = 0; s < toks.size() && s < maxPatternSteps; ++s)
-                row.vel[(size_t) s] = (uint8_t) juce::jlimit (0, 127, toks[s].getIntValue());
+            if (child.hasType ("Row"))
+            {
+                const int r = (int) child.getProperty ("i", -1);
+                if (! juce::isPositiveAndBelow (r, maxPatternRows))
+                    continue;
+                auto& row = pat.rows[(size_t) r];
+                row.pad = juce::jlimit (0, numPads - 1, (int) child.getProperty ("pad", r));
+                row.locked = (bool) child.getProperty ("lock", false);
+                row.muted = (bool) child.getProperty ("mute", false);
+                row.vel.fill (0);
+                const auto toks = juce::StringArray::fromTokens (child.getProperty ("vel").toString(), ",", "");
+                for (int s = 0; s < toks.size() && s < maxPatternSteps; ++s)
+                    row.vel[(size_t) s] = (uint8_t) juce::jlimit (0, 127, toks[s].getIntValue());
+            }
+            else if (child.hasType ("Key") && pat.numKeyEvents < maxPatternKeyEvents)
+            {
+                auto& ke = pat.keyEvents[(size_t) pat.numKeyEvents++];
+                ke.step = juce::jlimit (0, maxPatternSteps - 1, (int) child.getProperty ("s", 0));
+                ke.lengthSteps = juce::jlimit (1, maxPatternSteps, (int) child.getProperty ("l", 2));
+                ke.note = juce::jlimit (0, 127, (int) child.getProperty ("n", 60));
+                ke.velocity = (uint8_t) juce::jlimit (0, 127, (int) child.getProperty ("v", 96));
+            }
         }
     }
-    if (onPatternChanged)
-        onPatternChanged (pattern);
+    if (onPatternBankChanged)
+        onPatternBankChanged (patternBank);
     publish();
 }
 } // namespace ttmix::sampler
