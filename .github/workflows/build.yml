@@ -48,6 +48,7 @@ jobs:
           Copy-Item -Recurse "build\TTMix_artefacts\Release\VST3\Bep Anh Trung.vst3" dist\
           Copy-Item "build\TTMix_artefacts\Release\Standalone\Bep Anh Trung.exe" dist\
           Copy-Item "build\BepAnhTrungMCP_artefacts\Release\BepAnhTrungMCP.exe" dist\
+          Copy-Item scripts\CAI-DAT-VST3.bat dist\
           Copy-Item docs\CAI-DAT.md dist\
           Copy-Item docs\HUONG-DAN.md dist\
           Copy-Item -Recurse scripts\daw dist\daw-scripts
@@ -58,6 +59,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist2 | Out-Null
           Copy-Item -Recurse "build\BepAnhTrung2_artefacts\Release\VST3\Bep Anh Trung 2.vst3" dist2\
           Copy-Item "build\BepAnhTrung2_artefacts\Release\Standalone\Bep Anh Trung 2.exe" dist2\
+          Copy-Item scripts\CAI-DAT-VST3.bat dist2\
+          Copy-Item docs\CAI-DAT.md dist2\
+          Copy-Item docs\TEMPLATE-FL.md dist2\
+          Copy-Item -Recurse scripts\daw dist2\daw-scripts
 
       - uses: actions/upload-artifact@v5
         with:
@@ -170,6 +175,8 @@ jobs:
           tr -d '\r' < scripts/CAI-DAT-MAC.command > dist2-mac/CAI-DAT-MAC.command
           chmod +x dist2-mac/CAI-DAT-MAC.command
           cp docs/CAI-DAT.md dist2-mac/
+          cp docs/TEMPLATE-FL.md dist2-mac/
+          cp -R scripts/daw dist2-mac/daw-scripts
 
       - uses: actions/upload-artifact@v5
         with:
