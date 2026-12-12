@@ -47,6 +47,8 @@ SamplerProcessor::SamplerProcessor()
     mcpLastSeq = ttmix::mcp::McpBridge::get().latestCommandSeq();
     kit.findMissing = [this] (const juce::String& name, juce::int64 size) { return library.findByName (name, size); };
     kit.hostTempo = [this] { return hostBpm.load(); };
+    kit.onPatternChanged = [this] (const PatternData& p) { publishPattern (p); };
+    publishPattern (kit.getPattern());
     // A preview starts once the sample (and its render at the song's tempo / key) is ready.
     kit.onLoaded = [this] (int slot) {
         if (slot == keysSlot && keysAutoRoot)
@@ -197,7 +199,107 @@ void SamplerProcessor::triggerPad (int pad, bool down, float velocity)
 void SamplerProcessor::stopAllSound() noexcept
 {
     stopPreview();
+    patternPlaying.store (false, std::memory_order_release);
+    patternRecording.store (false, std::memory_order_release);
     stopAllRequested.store (true, std::memory_order_release);
+}
+
+void SamplerProcessor::publishPattern (const PatternData& p)
+{
+    const int writeIdx = 1 - patternReadIdx.load (std::memory_order_acquire);
+    patternBuf[(size_t) writeIdx] = p;
+    patternReadIdx.store (writeIdx, std::memory_order_release);
+}
+
+void SamplerProcessor::pushRecHit (int pad, uint8_t vel) noexcept
+{
+    const int st = patternStep.load (std::memory_order_relaxed);
+    if (! patternRecording.load (std::memory_order_relaxed) || ! patternPlaying.load (std::memory_order_relaxed)
+        || st < 0 || pad < 0 || pad >= numPads)
+        return;
+    const auto scope = recFifo.write (1);
+    if (scope.blockSize1 > 0)
+        recEvents[(size_t) scope.startIndex1] = { pad, st, vel };
+}
+
+void SamplerProcessor::drainRecordedSteps()
+{
+    const int ready = recFifo.getNumReady();
+    if (ready <= 0)
+        return;
+    auto pat = kit.getPattern();
+    bool changed = false;
+    const auto scope = recFifo.read (ready);
+    auto apply = [&] (int start, int n) {
+        for (int i = 0; i < n; ++i)
+        {
+            const auto& h = recEvents[(size_t) (start + i)];
+            if (h.step < 0 || h.step >= pat.numSteps)
+                continue;
+            int row = -1;
+            for (int r = 0; r < pat.numRows; ++r)
+                if (pat.rows[(size_t) r].pad == h.pad)
+                {
+                    row = r;
+                    break;
+                }
+            if (row < 0 && pat.numRows < maxPatternRows)
+            {
+                row = pat.numRows++;
+                pat.rows[(size_t) row] = PatternRow {};
+                pat.rows[(size_t) row].pad = h.pad;
+            }
+            if (row >= 0)
+            {
+                pat.rows[(size_t) row].vel[(size_t) h.step] = std::max<uint8_t> (1, h.vel);
+                changed = true;
+            }
+        }
+    };
+    apply (scope.startIndex1, scope.blockSize1);
+    apply (scope.startIndex2, scope.blockSize2);
+    if (changed)
+        kit.setPattern (pat);
+}
+
+juce::File SamplerProcessor::exportPatternMidi (int filterOutput)
+{
+    const auto& pat = kit.getPattern();
+    std::array<int, maxPatternRows> rowOuts {};
+    for (int r = 0; r < pat.numRows && r < maxPatternRows; ++r)
+        rowOuts[(size_t) r] = defaultOutputForTag (kit.getTag (pat.rows[(size_t) r].pad));
+
+    const auto notes = collectPatternMidi (pat, patternSwing.load (std::memory_order_relaxed),
+                                           filterOutput, filterOutput >= 0 ? &rowOuts : nullptr);
+    if (notes.empty())
+        return {};
+
+    constexpr short ppq = 960;
+    juce::MidiMessageSequence seq;
+    const double bpm = kit.currentTempo();
+    seq.addEvent (juce::MidiMessage::tempoMetaEvent ((int) std::lround (60000000.0 / (bpm > 10.0 ? bpm : 120.0))), 0.0);
+    for (const auto& n : notes)
+    {
+        const double onTick = n.startBeat * ppq;
+        const double offTick = (n.startBeat + n.durBeats) * ppq;
+        seq.addEvent (juce::MidiMessage::noteOn (1, n.note, (juce::uint8) n.velocity), onTick);
+        seq.addEvent (juce::MidiMessage::noteOff (1, n.note), offTick);
+    }
+    seq.updateMatchedPairs();
+
+    juce::MidiFile mf;
+    mf.setTicksPerQuarterNote (ppq);
+    mf.addTrack (seq);
+    const juce::String suffix = filterOutput >= 0 ? ("_out" + juce::String (filterOutput + 1)) : "_all";
+    const auto file = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                          .getChildFile ("BepAnhTrung2_Ve" + suffix + ".mid");
+    if (auto os = file.createOutputStream())
+    {
+        os->setPosition (0);
+        os->truncate();
+        mf.writeTo (*os);
+    }
+    return file;
 }
 
 void SamplerProcessor::playKey (int note, float velocity)
@@ -347,6 +449,8 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         midiHeld.fill (0.0f);
         numHeld = 0;
         repeater.stop();
+        patternPlayer.reset();
+        patternStep.store (-1, std::memory_order_relaxed);
         keyboard.reset();
     }
 
@@ -461,6 +565,8 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 {
                     pushNote (t, defaultNoteForPad (pad), down ? vel : 0.0f);
                     holdPad (uiHeld, pad, down ? vel : 0.0f, 0);
+                    if (down)
+                        pushRecHit (pad, (uint8_t) (e >> 16));
                 }
             }
         };
@@ -506,13 +612,60 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         }
     }
 
+    // Tab VE PatternPlayer: collect sample-accurate events for this block (zero allocations).
+    std::array<PatternEvent, 128> patEvents {};
+    int numPatEvents = 0;
+    {
+        const auto& pat = patternBuf[(size_t) patternReadIdx.load (std::memory_order_acquire)];
+        patternPlayer.process (pat, patternPlaying.load (std::memory_order_acquire), numSamples, currentRate,
+                               tempoNow, ppqNow, patternSwing.load (std::memory_order_relaxed),
+                               [&] (const PatternEvent& ev) noexcept {
+                                   if (numPatEvents < (int) patEvents.size())
+                                       patEvents[(size_t) numPatEvents++] = ev;
+                               });
+        patternStep.store (patternPlayer.getCurrentStep(), std::memory_order_relaxed);
+    }
+    int patCursor = 0;
+    auto dispatchPatternUntil = [&] (int upTo) {
+        while (patCursor < numPatEvents && patEvents[(size_t) patCursor].sampleOffset <= upTo)
+        {
+            const auto& ev = patEvents[(size_t) patCursor++];
+            const float vf = (float) ev.velocity / 127.0f;
+            if (ev.isKey)
+            {
+                if (ev.isNoteOn)
+                    engine.keyOn (ev.note, vf);
+                else
+                    engine.keyOff (ev.note);
+            }
+            else if (ev.pad >= 0 && ev.pad < numPads)
+            {
+                engine.noteOn (ev.pad, vf);
+                pushNote ((double) (samplesPlayed + ev.sampleOffset) / currentRate, defaultNoteForPad (ev.pad), vf);
+            }
+        }
+    };
+
     auto renderPart = [&] (int start, int num) {
         if (num <= 0)
             return;
-        std::array<float*, numOutputs * 2> o {};
-        for (size_t i = 0; i < o.size(); ++i)
-            o[i] = outs[i] != nullptr ? outs[i] + start : nullptr;
-        engine.render (o.data(), numPairs, num);
+        while (num > 0)
+        {
+            dispatchPatternUntil (start);
+            int chunk = num;
+            if (patCursor < numPatEvents)
+            {
+                const int nextAt = patEvents[(size_t) patCursor].sampleOffset;
+                if (nextAt > start && nextAt < start + chunk)
+                    chunk = nextAt - start;
+            }
+            std::array<float*, numOutputs * 2> o {};
+            for (size_t i = 0; i < o.size(); ++i)
+                o[i] = outs[i] != nullptr ? outs[i] + start : nullptr;
+            engine.render (o.data(), numPairs, chunk);
+            start += chunk;
+            num -= chunk;
+        }
     };
     // LAP (note repeat): held pads (UI and MIDI) play again every step, on the sample and, while
     // the DAW plays, on its grid.
@@ -573,7 +726,10 @@ void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             {
                 engine.noteOn (pad, msg.getFloatVelocity());
                 if (pad < numPads)
+                {
                     holdPad (midiHeld, pad, msg.getFloatVelocity(), at);
+                    pushRecHit (pad, (uint8_t) juce::jlimit (1, 127, (int) msg.getVelocity()));
+                }
             }
         }
         else if (msg.isNoteOff())

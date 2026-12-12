@@ -502,4 +502,65 @@ private:
 
     JUCE_DECLARE_NON_COPYABLE (ResampleBar)
 };
+
+// Tab VE: 16/32-step pad sequencer with DAW sync, live record, row lock, density/variation,
+// tempo controls, and MIDI drag-out (all or by role) that auto-stops playback.
+class DrawView : public juce::Component,
+                 public juce::DragAndDropTarget
+{
+public:
+    explicit DrawView (SamplerEditor&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void refresh();
+    void poll();
+
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+
+    bool isInterestedInDragSource (const SourceDetails&) override;
+    void itemDropped (const SourceDetails&) override;
+
+private:
+    class PatternDragBox : public juce::Component, public juce::SettableTooltipClient
+    {
+    public:
+        PatternDragBox (DrawView& o, const juce::String& label, bool byRole)
+            : owner (o), caption (label), roleOnly (byRole) {}
+        void paint (juce::Graphics&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override { dragging = false; }
+
+    private:
+        DrawView& owner;
+        juce::String caption;
+        bool roleOnly = false, dragging = false;
+    };
+
+    juce::Rectangle<int> gridArea() const;
+    int rowHeight() const;
+    int headerWidth() const { return 166; }
+    bool hitTestGrid (juce::Point<int> pt, int& row, int& step) const;
+    void setCell (int row, int step, uint8_t vel);
+    void changeTempo (double bpm);
+
+    SamplerEditor& editor;
+    juce::TextButton playBtn, recBtn, stepsBtn, suggestBtn, varyBtn, addRowBtn, clearBtn;
+    juce::TextButton bpmDownBtn, bpmUpBtn, bpmHalfBtn, bpmDblBtn, tapBtn;
+    juce::ComboBox swingBox;
+    juce::Slider densitySlider;
+    juce::Label densityLabel, bpmReadout;
+    PatternDragBox dragAllBox { *this, juce::String::fromUTF8 ("K\xc3\x89O T\xe1\xba\xa4T C\xe1\xba\xa2"), false };
+    PatternDragBox dragRoleBox { *this, "THEO VAI", true };
+
+    int suggestIdx = 0;
+    uint32_t varySeed = 1;
+    int lastStep = -1;
+    bool painting = false;
+    uint8_t paintVal = 104;
+    double lastTapMs = 0.0;
+
+    JUCE_DECLARE_NON_COPYABLE (DrawView)
+};
 } // namespace ttmix::sampler

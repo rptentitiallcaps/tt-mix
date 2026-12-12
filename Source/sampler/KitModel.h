@@ -6,6 +6,7 @@
 
 #include "dsp/SamplerEngine.h"
 #include "dsp/SampleTags.h"
+#include "dsp/PatternPlayer.h"
 
 #include <juce_data_structures/juce_data_structures.h>
 #include <juce_events/juce_events.h>
@@ -99,6 +100,11 @@ public:
     double currentTempo() const;
     std::function<double()> hostTempo; // 0 = the host gives none
 
+    // Tab VE step pattern (message thread; synced to audio thread via onPatternChanged).
+    const PatternData& getPattern() const noexcept { return pattern; }
+    void setPattern (const PatternData& p);
+    std::function<void (const PatternData&)> onPatternChanged;
+
     // Co gian of a pad as it plays now.
     struct StretchState
     {
@@ -183,6 +189,7 @@ private:
     SongSettings song;
     juce::String genreSlug;
     bool splitOutputs = true;
+    PatternData pattern;
     std::array<PadFxSettings, numPads> fx {};
     std::array<std::array<FxSlotSettings, fxSlotsPerPad>, numSends> sendFx {};
     std::array<std::unique_ptr<FxChain>, numPads> chains;

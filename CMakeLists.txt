@@ -95,6 +95,7 @@ set(TTSAMPLER_DSP_SOURCES
     Source/sampler/dsp/KitCombo.cpp
     Source/sampler/dsp/GenrePresets.h
     Source/sampler/dsp/GenrePresets.cpp
+    Source/sampler/dsp/PatternPlayer.h
     Source/sampler/dsp/SfzParser.h)
 
 # Interface font: Inter (SIL Open Font License 1.1, Helvetica-style neo-grotesque with full Vietnamese).
