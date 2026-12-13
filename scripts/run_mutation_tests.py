@@ -32,6 +32,12 @@ MUTATIONS = [
     ("COMP_VARIMU_CURVE_BROKEN", "Source/dsp/Compressor.cpp",
      "const float effRatio = 1.0f + (ratio - 1.0f) * (0.35f + 0.65f * prog);",
      "const float effRatio = 1.0f;"),
+    ("LINPHASE_FIR_BROKEN", "Source/dsp/EqModule.cpp",
+     "firTime[(size_t) n] = (float) (designBuf[(size_t) srcIdx].real() * win);",
+     "firTime[(size_t) n] = (n == lpHalf) ? 1.0f : 0.0f;"),
+    ("CONV_HEAD_BROKEN", "Source/dsp/Convolution.h",
+     "acc += ring[(size_t) idx] * h[(size_t) k];",
+     "acc += 0.0f;"),
 ]
 
 
