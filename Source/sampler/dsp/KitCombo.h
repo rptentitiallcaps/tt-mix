@@ -74,4 +74,9 @@ float comboScore (const std::vector<ComboCandidate>& pool, const std::array<int,
 std::array<ComboPick, comboPads> buildCombo (const std::vector<ComboCandidate>& pool,
                                              const std::array<int, comboPads>& fixed,
                                              const ComboOptions&);
+
+// Auto-Phase Align for Kick + 808: measures low-passed (< 130 Hz) sub-bass correlation over the
+// first 35 ms. Returns true when inverting the 808 polarity removes destructive low-end cancellation.
+bool detectKick808PhaseConflict (const float* kick, int64_t kickLen, double kickSr,
+                                 const float* bass, int64_t bassLen, double bassSr) noexcept;
 } // namespace ttmix::sampler

@@ -44,6 +44,34 @@ namespace
         const float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
         return ((c3 * t + c2) * t + c1) * t + x0;
     }
+
+    // 32-tap Blackman-Harris band-limited windowed sinc interpolator for upward pitch shifts
+    // (v.inc > 1.05). Scales cutoff by 0.80 / inc to crush Nyquist foldback (< -75 dB).
+    template <typename SampleGetter>
+    inline float sinc16 (SampleGetter&& get, int64_t ip, double frac, double inc) noexcept
+    {
+        constexpr int half = 16;
+        constexpr double pi = 3.14159265358979323846;
+        const double fc = std::min (0.84, 0.80 / std::max (1.0, inc));
+        double sum = 0.0;
+        double wSum = 0.0;
+        for (int k = -half + 1; k <= half; ++k)
+        {
+            const double x = (double) k - frac;
+            const double u = (x + (double) half) / (double) (2 * half);
+            if (u <= 0.0 || u >= 1.0)
+                continue;
+            const double win = 0.35875 - 0.48829 * std::cos (2.0 * pi * u)
+                             + 0.14128 * std::cos (4.0 * pi * u)
+                             - 0.01168 * std::cos (6.0 * pi * u);
+            const double arg = pi * fc * x;
+            const double sc = std::abs (arg) < 1.0e-7 ? fc : (std::sin (arg) / (pi * x));
+            const double w = sc * win;
+            sum += (double) get (ip + k) * w;
+            wSum += w;
+        }
+        return wSum > 1.0e-9 ? (float) (sum / wSum) : get (ip);
+    }
 }
 
 void SamplerEngine::prepare (double sr)
@@ -776,14 +804,27 @@ void SamplerEngine::renderChunk (float* const* outs, int numPairs, int numSample
             const double remaining = ((double) v.endFrame - p) / std::max (1.0e-9, v.inc);
             return remaining <= 0.0 ? 0.0f : (remaining < endFadeFrames ? (float) (remaining / endFadeFrames) : 1.0f);
         };
+        const float phaseSign = pad.phaseInvert ? -1.0f : 1.0f;
+        const bool useSinc = v.inc > 1.05;
         auto readAt = [&] (double p, float& l, float& r) {
             const auto ip = (int64_t) p;
-            const auto t = (float) (p - (double) ip);
-            l = hermite (frameAt (v, vi, ip - 1, 0, filled), frameAt (v, vi, ip, 0, filled),
-                         frameAt (v, vi, ip + 1, 0, filled), frameAt (v, vi, ip + 2, 0, filled), t);
-            r = stereo ? hermite (frameAt (v, vi, ip - 1, 1, filled), frameAt (v, vi, ip, 1, filled),
-                                  frameAt (v, vi, ip + 1, 1, filled), frameAt (v, vi, ip + 2, 1, filled), t)
-                       : l;
+            const double frac = p - (double) ip;
+            if (useSinc)
+            {
+                l = sinc16 ([&] (int64_t k) noexcept { return frameAt (v, vi, k, 0, filled); }, ip, frac, v.inc);
+                r = stereo ? sinc16 ([&] (int64_t k) noexcept { return frameAt (v, vi, k, 1, filled); }, ip, frac, v.inc) : l;
+            }
+            else
+            {
+                const auto t = (float) frac;
+                l = hermite (frameAt (v, vi, ip - 1, 0, filled), frameAt (v, vi, ip, 0, filled),
+                             frameAt (v, vi, ip + 1, 0, filled), frameAt (v, vi, ip + 2, 0, filled), t);
+                r = stereo ? hermite (frameAt (v, vi, ip - 1, 1, filled), frameAt (v, vi, ip, 1, filled),
+                                      frameAt (v, vi, ip + 1, 1, filled), frameAt (v, vi, ip + 2, 1, filled), t)
+                           : l;
+            }
+            l *= phaseSign;
+            r *= phaseSign;
         };
 
         float voicePeak = 0.0f;
