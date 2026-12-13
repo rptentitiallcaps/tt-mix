@@ -322,6 +322,39 @@ juce::File SamplerProcessor::exportPatternMidi (int filterOutput)
     return file;
 }
 
+juce::File SamplerProcessor::exportSingleTrackMidi (int rowIndex)
+{
+    const auto& pat = kit.getPattern();
+    const auto notes = collectSingleTrackMidi (pat, patternSwing.load (std::memory_order_relaxed), rowIndex);
+    if (notes.empty())
+        return {};
+
+    constexpr short ppq = 960;
+    juce::MidiMessageSequence seq;
+    const double bpm = kit.currentTempo();
+    seq.addEvent (juce::MidiMessage::tempoMetaEvent ((int) std::lround (60000000.0 / (bpm > 10.0 ? bpm : 120.0))), 0.0);
+    for (const auto& n : notes)
+    {
+        seq.addEvent (juce::MidiMessage::noteOn (1, n.note, (juce::uint8) n.velocity), n.startBeat * ppq);
+        seq.addEvent (juce::MidiMessage::noteOff (1, n.note), (n.startBeat + n.durBeats) * ppq);
+    }
+    seq.updateMatchedPairs();
+
+    juce::MidiFile mf;
+    mf.setTicksPerQuarterNote (ppq);
+    mf.addTrack (seq);
+    const juce::String suffix = rowIndex < 0 ? "_phim" : ("_row" + juce::String (rowIndex + 1));
+    const auto file = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                          .getChildFile ("BepAnhTrung2_Track" + suffix + ".mid");
+    if (auto os = file.createOutputStream())
+    {
+        os->setPosition (0);
+        os->truncate();
+        mf.writeTo (*os);
+    }
+    return file;
+}
+
 void SamplerProcessor::playKey (int note, float velocity)
 {
     if (! juce::isPositiveAndBelow (note, 128))

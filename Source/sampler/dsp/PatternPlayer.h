@@ -424,6 +424,44 @@ inline std::vector<PatternMidiNote> collectPatternMidi (const PatternData& pat, 
     return out;
 }
 
+// Collects MIDI notes for a SINGLE instrument row (rowIndex >= 0) or ONLY the PHIM lane (rowIndex == -1).
+inline std::vector<PatternMidiNote> collectSingleTrackMidi (const PatternData& pat, float swing, int rowIndex)
+{
+    std::vector<PatternMidiNote> out;
+    const int steps = (pat.numSteps == 32) ? 32 : 16;
+    if (rowIndex < 0)
+    {
+        const int kCount = std::clamp (pat.numKeyEvents, 0, maxPatternKeyEvents);
+        for (int k = 0; k < kCount; ++k)
+        {
+            const auto& ke = pat.keyEvents[(size_t) k];
+            if (ke.velocity == 0 || ke.step < 0 || ke.step >= steps || ke.note < 0 || ke.note >= 128)
+                continue;
+            out.push_back ({ PatternPlayer::beatOfStep (ke.step, swing),
+                             PatternPlayer::stepBeats * std::max (1, ke.lengthSteps) * 0.92,
+                             ke.note, ke.velocity, -1 });
+        }
+    }
+    else if (rowIndex < pat.numRows && rowIndex < maxPatternRows)
+    {
+        const auto& row = pat.rows[(size_t) rowIndex];
+        if (row.pad >= 0 && row.pad < numPads)
+        {
+            const int midiNote = defaultNoteForPad (row.pad);
+            for (int s = 0; s < steps; ++s)
+                if (row.vel[(size_t) s] > 0)
+                    out.push_back ({ PatternPlayer::beatOfStep (s, swing), PatternPlayer::stepBeats * 0.9,
+                                     midiNote, row.vel[(size_t) s], row.pad });
+        }
+    }
+    std::sort (out.begin(), out.end(), [] (const PatternMidiNote& a, const PatternMidiNote& b) {
+        if (std::abs (a.startBeat - b.startBeat) > 1.0e-9)
+            return a.startBeat < b.startBeat;
+        return a.note < b.note;
+    });
+    return out;
+}
+
 // Returns the Nth ascending note (degreeIdx = 0..11) in the active scale starting at (octave, tonic).
 inline int scaleLaneNote (int scale, int tonic, int octave, int degreeIdx) noexcept
 {

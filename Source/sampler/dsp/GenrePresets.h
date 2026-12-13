@@ -27,6 +27,7 @@ enum class GenreId : int
     UkGarage,
     RockIndie,
     DanGian,
+    Pop,
     NumGenres
 };
 

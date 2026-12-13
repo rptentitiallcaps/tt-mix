@@ -45,6 +45,7 @@ set(TTMIX_DSP_SOURCES
     Source/dsp/MixRules.h
     Source/dsp/MixRules.cpp
     Source/dsp/DspUtil.h
+    Source/dsp/Contracts.h
     Source/dsp/Modules.h
     Source/dsp/ModuleRegistry.cpp
     Source/dsp/CoreModules.cpp

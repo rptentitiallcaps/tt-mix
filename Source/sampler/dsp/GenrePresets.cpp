@@ -626,6 +626,71 @@ GenrePreset makeDanGian()
     }
     return g;
 }
+
+GenrePreset makePop()
+{
+    GenrePreset g;
+    g.id = GenreId::Pop;
+    g.slug = "pop";
+    g.name = "POP";
+    g.family = 2;
+    g.bpm = 118.0f;
+    g.swing = 0.08f;
+    g.repeatStep = 3; // 1/16
+    g.scale = Scale::Major;
+    g.defaultTonic = 0; // C major
+    g.isMinor = false;
+    g.keysTag = Tag::Piano;
+    g.keysOutput = 6;
+
+    g.pads = {
+        role (Tag::Kick,    0.0f,  0, true,  true,  65.0f,  "comp",  "eq",    0.0f,  0.0f),
+        role (Tag::Bass,    -1.0f, 2, true,  false, 130.0f, "comp",  "eq",    0.0f,  0.0f),
+        role (Tag::Snare,   -0.5f, 0, false, true,  95.0f,  "comp",  "eq",    0.16f, 0.04f),
+        role (Tag::Clap,    -1.0f, 0, false, true,  90.0f,  "eq",    "trans", 0.18f, 0.06f),
+        role (Tag::Hat,     -3.5f, 1, false, true,  45.0f,  "eq",    "",      0.06f, 0.0f),
+        role (Tag::OpenHat, -4.0f, 1, false, true,  90.0f,  "eq",    "",      0.10f, 0.0f),
+        role (Tag::Perc,    -3.0f, 0, false, true,  80.0f,  "eq",    "",      0.14f, 0.08f),
+        role (Tag::Cymbal,  -5.0f, 0, false, true,  220.0f, "eq",    "",      0.22f, 0.0f),
+        role (Tag::Piano,   -2.0f, 0, false, false, 320.0f, "eq",    "comp",  0.24f, 0.12f),
+        role (Tag::Keys,    -2.5f, 0, false, false, 300.0f, "eq",    "imager", 0.24f, 0.14f),
+        role (Tag::Guitar,  -2.5f, 0, false, false, 260.0f, "eq",    "",      0.22f, 0.12f),
+        role (Tag::Pluck,   -2.5f, 0, false, false, 200.0f, "eq",    "",      0.22f, 0.16f),
+        role (Tag::Vox,     -2.0f, 0, false, false, 260.0f, "comp",  "eq",    0.26f, 0.18f),
+        role (Tag::Vox,     -2.5f, 0, false, false, 260.0f, "doubler", "eq",  0.28f, 0.20f),
+        role (Tag::Fx,      -4.5f, 0, false, true,  180.0f, "eq",    "",      0.26f, 0.20f),
+        role (Tag::Synth,   -2.5f, 0, false, false, 260.0f, "eq",    "imager", 0.24f, 0.14f),
+    };
+
+    // Pattern 1: Modern pop radio bounce (16 steps)
+    {
+        GenrePattern p;
+        p.name = "POP S\xc3\x81NG";
+        p.steps = 16;
+        addHits (p.hits, 0, { 0, 3, 8, 10 }, 118);
+        addHits (p.hits, 2, { 4, 12 }, 114);
+        addHits (p.hits, 3, { 4, 12 }, 96);
+        addHits (p.hits, 4, { 0, 2, 4, 6, 8, 10, 12, 14 }, 86);
+        addHits (p.hits, 5, { 14 }, 84);
+        p.keyNotes = { { 0, 4, 0, 4, 96 }, { 4, 4, 7, 4, 92 }, { 8, 4, 9, 4, 94 }, { 12, 4, 5, 4, 92 } };
+        g.patterns.push_back (std::move (p));
+    }
+    // Pattern 2: Dance-pop chorus lift (16 steps)
+    {
+        GenrePattern p;
+        p.name = "CHORUS POP";
+        p.steps = 16;
+        addHits (p.hits, 0, { 0, 4, 8, 12 }, 120);
+        addHits (p.hits, 2, { 4, 12 }, 116);
+        addHits (p.hits, 3, { 4, 12 }, 106);
+        addHits (p.hits, 4, { 0, 2, 4, 6, 8, 10, 12, 14 }, 90);
+        addHits (p.hits, 5, { 2, 6, 10, 14 }, 84);
+        addHits (p.hits, 7, { 0 }, 94);
+        p.keyNotes = { { 0, 3, 0, 4, 100 }, { 4, 3, 4, 4, 96 }, { 8, 4, 7, 4, 98 }, { 12, 4, 9, 4, 96 } };
+        g.patterns.push_back (std::move (p));
+    }
+    return g;
+}
 } // namespace
 
 const std::vector<GenrePreset>& genrePresets()
@@ -640,6 +705,7 @@ const std::vector<GenrePreset>& genrePresets()
         makeUkGarage(),
         makeRockIndie(),
         makeDanGian(),
+        makePop(),
     };
     return list;
 }
