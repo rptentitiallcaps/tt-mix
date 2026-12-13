@@ -41,6 +41,7 @@ public:
     void filesDropped (const juce::StringArray&, int, int) override;
 
     void pourIntoBank (int bank);
+    void sendToDraw (int bank);         // 1-click CHOP -> VE: pour bank + populate slice pattern + open VE
     juce::File writeMidiFile() const;   // temporary .mid of the slices (bank notes, loop tempo)
 
 private:
@@ -99,7 +100,7 @@ private:
     juce::Label sensLabel, gridLabel, countLabel, bpmLabel, bankLabel;
     juce::ComboBox gridBox, bankBox, flipBox;
     juce::ToggleButton chokeToggle, gateToggle, syncToggle;
-    juce::TextButton pourButton, openButton, findButton, undoButton, halfBpmBtn, dblBpmBtn;
+    juce::TextButton pourButton, toDrawButton, openButton, findButton, undoButton, halfBpmBtn, dblBpmBtn;
     MidiDragBox midiBox { *this };
     std::unique_ptr<juce::FileChooser> chooser;
     juce::ThreadPool pool { 1 };
@@ -540,6 +541,8 @@ private:
 
     juce::Rectangle<int> gridArea() const;
     juce::Rectangle<int> keyLaneArea() const;
+    juce::Rectangle<int> miniKeyArea() const;
+    int hitTestMiniKey (juce::Point<int> pt) const;
     int rowHeight() const;
     int headerWidth() const { return 166; }
     bool hitTestGrid (juce::Point<int> pt, int& row, int& step) const;
@@ -561,6 +564,7 @@ private:
     int suggestIdx = 0;
     uint32_t varySeed = 1;
     int lastStep = -1, lastPlayingSlot = -1, lastPendingSlot = -1;
+    int heldMiniNote = -1;
     bool painting = false;
     uint8_t paintVal = 104;
     double lastTapMs = 0.0;

@@ -2742,6 +2742,34 @@ void SamplerEditor::resized()
     if (cookOverlay.isVisible())
         cookOverlay.setBounds (getLocalBounds());
 }
+
+bool SamplerEditor::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (const auto& f : files)
+        if (juce::File (f).isDirectory())
+            return true;
+    return false;
+}
+
+void SamplerEditor::filesDropped (const juce::StringArray& files, int, int)
+{
+    int added = 0;
+    for (const auto& f : files)
+    {
+        const juce::File dir (f);
+        if (dir.isDirectory())
+        {
+            proc.library.addFolder (dir);
+            ++added;
+        }
+    }
+    if (added > 0)
+    {
+        resized();
+        showToast (juce::String::fromUTF8 ("+\xc4\x90\xc3\xa3 th\xc3\xaam ") + juce::String (added)
+                   + juce::String::fromUTF8 (" th\xc6\xb0 m\xe1\xbb\xa5" "c v\xc3\xa0o th\xc6\xb0 vi\xe1\xbb\x87n"));
+    }
+}
 // ---- Computer keyboard -------------------------------------------------------------------------
 
 namespace

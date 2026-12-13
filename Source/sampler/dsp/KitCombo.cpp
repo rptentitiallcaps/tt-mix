@@ -192,4 +192,40 @@ std::array<ComboPick, comboPads> buildCombo (const std::vector<ComboCandidate>& 
     }
     return out;
 }
+
+bool detectKick808PhaseConflict (const float* kick, int64_t kickLen, double kickSr,
+                                 const float* bass, int64_t bassLen, double bassSr) noexcept
+{
+    if (kick == nullptr || bass == nullptr || kickLen < 64 || bassLen < 64)
+        return false;
+    const double sr = kickSr > 8000.0 ? kickSr : 48000.0;
+    const double bassStep = (bassSr > 8000.0 ? bassSr : sr) / sr;
+    const int n = (int) std::min<int64_t> ((int64_t) (0.035 * sr),
+                                           std::min (kickLen, (int64_t) ((double) bassLen / std::max (0.25, bassStep))));
+    if (n < 64)
+        return false;
+
+    // 2-pole ~130 Hz low-pass isolates sub-bass fundamentals where Kick/808 cancellation occurs.
+    const double alpha = 1.0 - std::exp (-2.0 * 3.14159265358979323846 * 130.0 / sr);
+    double k1 = 0.0, k2 = 0.0, b1 = 0.0, b2 = 0.0;
+    double dot = 0.0, ek = 0.0, eb = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const double ks = (double) kick[i];
+        const int64_t bi = std::min (bassLen - 1, (int64_t) ((double) i * bassStep));
+        const double bs = (double) bass[bi];
+        k1 += alpha * (ks - k1);
+        k2 += alpha * (k1 - k2);
+        b1 += alpha * (bs - b1);
+        b2 += alpha * (b1 - b2);
+        dot += k2 * b2;
+        ek += k2 * k2;
+        eb += b2 * b2;
+    }
+    const double denom = std::sqrt (ek * eb);
+    if (denom < 1.0e-7)
+        return false;
+    const double corr = dot / denom;
+    return corr < -0.18;
+}
 } // namespace ttmix::sampler

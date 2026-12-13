@@ -155,6 +155,11 @@ ChopView::ChopView (SamplerEditor& e) : editor (e)
     pourButton.onClick = [this] { pourIntoBank (bankBox.getSelectedId() - 1); };
     addAndMakeVisible (pourButton);
 
+    toDrawButton.setButtonText (juce::String::fromUTF8 ("\xe2\x86\x92 V\xe1\xba\xbc"));
+    toDrawButton.setColour (juce::TextButton::textColourOffId, colours::accent);
+    toDrawButton.onClick = [this] { sendToDraw (bankBox.getSelectedId() - 1); };
+    addAndMakeVisible (toDrawButton);
+
     openButton.setButtonText (juce::String::fromUTF8 ("M\xe1\xbb\x9e FILE"));
     openButton.onClick = [this] {
         chooser = std::make_unique<juce::FileChooser> (juce::String::fromUTF8 ("Ch\xe1\xbb\x8dn loop"), juce::File(), audioFileWildcard());
@@ -633,9 +638,11 @@ void ChopView::resized()
     gateToggle.setBounds (bottom.removeFromLeft (56));
     syncToggle.setBounds (bottom.removeFromLeft (86));
     chokeToggle.setBounds (bottom.removeFromLeft (92));
-    midiBox.setBounds (bottom.removeFromRight (92));
-    bottom.removeFromRight (6);
-    pourButton.setBounds (bottom.removeFromRight (juce::jmin (104, bottom.getWidth())));
+    midiBox.setBounds (bottom.removeFromRight (84));
+    bottom.removeFromRight (4);
+    toDrawButton.setBounds (bottom.removeFromRight (56));
+    bottom.removeFromRight (4);
+    pourButton.setBounds (bottom.removeFromRight (juce::jmin (84, bottom.getWidth())));
 
     applyInk (*this, styleOf (Family::Space).ink);
 }
@@ -787,6 +794,29 @@ void ChopView::MidiDragBox::mouseDrag (const juce::MouseEvent& e)
     const auto file = owner.writeMidiFile();
     if (file.existsAsFile())
         juce::DragAndDropContainer::performExternalDragDropOfFiles ({ file.getFullPathName() }, false, this);
+}
+
+void ChopView::sendToDraw (int bank)
+{
+    if (source == nullptr || slices.empty())
+        return;
+    pourIntoBank (bank);
+    const int base = juce::jlimit (0, (numPads / padsPerBank) - 1, bank) * padsPerBank;
+    const int nSlices = juce::jlimit (1, juce::jmin (maxPatternRows, (int) slices.size()), (int) slices.size());
+    PatternData pat;
+    pat.numSteps = 16;
+    pat.numRows = juce::jmin (8, nSlices);
+    const int stepSpacing = juce::jmax (1, pat.numSteps / pat.numRows);
+    for (int r = 0; r < pat.numRows; ++r)
+    {
+        pat.rows[(size_t) r].pad = base + r;
+        pat.rows[(size_t) r].vel.fill (0);
+        const int st = (r * stepSpacing) % pat.numSteps;
+        pat.rows[(size_t) r].vel[(size_t) st] = 108;
+    }
+    editor.proc.kit.setPattern (pat);
+    editor.setTab (5);
+    editor.proc.setPatternPlaying (true);
 }
 
 // ---- ScaleKeyboard ----------------------------------------------------------------------------
@@ -3223,12 +3253,41 @@ void DrawView::poll()
 
 juce::Rectangle<int> DrawView::gridArea() const
 {
-    return getLocalBounds().reduced (12).withTrimmedTop (104).withTrimmedBottom (94);
+    return getLocalBounds().reduced (12).withTrimmedTop (104).withTrimmedBottom (126);
 }
 
 juce::Rectangle<int> DrawView::keyLaneArea() const
 {
-    return getLocalBounds().reduced (12).removeFromBottom (88);
+    return getLocalBounds().reduced (12).withTrimmedBottom (32).removeFromBottom (88);
+}
+
+juce::Rectangle<int> DrawView::miniKeyArea() const
+{
+    return getLocalBounds().reduced (12).removeFromBottom (28);
+}
+
+int DrawView::hitTestMiniKey (juce::Point<int> pt) const
+{
+    const auto ma = miniKeyArea();
+    if (! ma.contains (pt))
+        return -1;
+    const int base = (juce::jlimit (2, 6, editor.getKeyOctave()) + 1) * 12;
+    const float wKeyW = (float) ma.getWidth() / 8.0f;
+    static constexpr int whiteOffsets[8] = { 0, 2, 4, 5, 7, 9, 11, 12 };
+    static constexpr int blackAfter[5] = { 0, 1, 3, 4, 5 };
+    static constexpr int blackOffsets[5] = { 1, 3, 6, 8, 10 };
+    if (pt.y < ma.getY() + ma.getHeight() * 62 / 100)
+    {
+        const float bkW = wKeyW * 0.62f;
+        for (int i = 0; i < 5; ++i)
+        {
+            const float cx = (float) ma.getX() + (float) (blackAfter[i] + 1) * wKeyW;
+            if ((float) pt.x >= cx - bkW * 0.5f && (float) pt.x <= cx + bkW * 0.5f)
+                return juce::jlimit (0, 127, base + blackOffsets[i]);
+        }
+    }
+    const int wi = juce::jlimit (0, 7, (int) ((float) (pt.x - ma.getX()) / juce::jmax (1.0f, wKeyW)));
+    return juce::jlimit (0, 127, base + whiteOffsets[wi]);
 }
 
 int DrawView::rowHeight() const
@@ -3400,6 +3459,43 @@ void DrawView::paint (juce::Graphics& g)
             }
         }
     }
+
+    // Live 1-octave mini-keyboard at bottom of Tab VE (playable simultaneously with pads/pattern).
+    const auto ma = miniKeyArea();
+    const int base = (oct + 1) * 12;
+    const float wKeyW = (float) ma.getWidth() / 8.0f;
+    static constexpr int whiteOffsets[8] = { 0, 2, 4, 5, 7, 9, 11, 12 };
+    static constexpr int blackAfter[5] = { 0, 1, 3, 4, 5 };
+    static constexpr int blackOffsets[5] = { 1, 3, 6, 8, 10 };
+    for (int i = 0; i < 8; ++i)
+    {
+        const int note = base + whiteOffsets[i];
+        const bool down = (note == heldMiniNote);
+        const bool inSc = inScale (note, sc, sk);
+        const auto kr = juce::Rectangle<float> ((float) ma.getX() + (float) i * wKeyW + 0.5f, (float) ma.getY(),
+                                                wKeyW - 1.0f, (float) ma.getHeight());
+        g.setColour (down ? colours::accent : (inSc ? juce::Colour (0xffdbe6ef) : juce::Colour (0xff7c8b99)));
+        g.fillRoundedRectangle (kr, 2.5f);
+        g.setColour (juce::Colour (0xff0d1218));
+        g.drawRoundedRectangle (kr, 2.5f, 0.8f);
+        g.setFont (hudFont (8.5f, i == 0 || down));
+        g.setColour (down ? juce::Colour (0xff071018) : juce::Colour (0xff1a222b));
+        g.drawText (noteName (note), kr.withTop (kr.getBottom() - 11.0f), juce::Justification::centred);
+    }
+    const float bkW = wKeyW * 0.62f;
+    const float bkH = (float) ma.getHeight() * 0.62f;
+    for (int i = 0; i < 5; ++i)
+    {
+        const int note = base + blackOffsets[i];
+        const bool down = (note == heldMiniNote);
+        const bool inSc = inScale (note, sc, sk);
+        const float cx = (float) ma.getX() + (float) (blackAfter[i] + 1) * wKeyW;
+        const auto kr = juce::Rectangle<float> (cx - bkW * 0.5f, (float) ma.getY(), bkW, bkH);
+        g.setColour (down ? colours::accent : (inSc ? juce::Colour (0xff192632) : juce::Colour (0xff0b1016)));
+        g.fillRoundedRectangle (kr, 2.0f);
+        g.setColour (inSc ? colours::accent.withAlpha (0.45f) : juce::Colour (0xff27323d));
+        g.drawRoundedRectangle (kr, 2.0f, 0.8f);
+    }
 }
 
 bool DrawView::hitTestKeyLane (juce::Point<int> pt, int& laneRow, int& step) const
@@ -3480,6 +3576,24 @@ void DrawView::setCell (int row, int step, uint8_t vel)
 
 void DrawView::mouseDown (const juce::MouseEvent& e)
 {
+    const int miniNote = hitTestMiniKey (e.getPosition());
+    if (miniNote >= 0)
+    {
+        heldMiniNote = miniNote;
+        editor.proc.playKey (miniNote, 0.85f);
+        if (editor.proc.isPatternRecording())
+        {
+            auto pat = editor.proc.kit.getPattern();
+            const int st = juce::jlimit (0, pat.numSteps - 1, editor.proc.getPatternStep());
+            if (pat.numKeyEvents < maxPatternKeyEvents)
+            {
+                pat.keyEvents[(size_t) pat.numKeyEvents++] = { st, 2, miniNote, 104 };
+                editor.proc.kit.setPattern (pat);
+            }
+        }
+        repaint (miniKeyArea());
+        return;
+    }
     const auto ka = keyLaneArea();
     if (ka.contains (e.getPosition()) && e.x < ka.getX() + headerWidth())
     {
@@ -3490,6 +3604,17 @@ void DrawView::mouseDown (const juce::MouseEvent& e)
             const auto f = editor.proc.exportSingleTrackMidi (-1);
             if (f.existsAsFile())
                 juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this);
+        }
+        else
+        {
+            constexpr int laneRows = 5;
+            const int lr = juce::jlimit (0, laneRows - 1, (int) ((float) (e.y - ka.getY()) / ((float) ka.getHeight() / (float) laneRows)));
+            int sc = 0, sk = 0;
+            keysScaleFor (editor.proc.kit.getKeys(), editor.proc.kit.getSong().key, editor.proc.kit.getSong().minor, sc, sk);
+            const int note = scaleLaneNote (sc, sk, juce::jlimit (2, 6, editor.getKeyOctave()), 4 - lr);
+            heldMiniNote = note;
+            editor.proc.playKey (note, 0.85f);
+            repaint (miniKeyArea());
         }
         return;
     }
@@ -3559,6 +3684,12 @@ void DrawView::mouseDrag (const juce::MouseEvent& e)
 
 void DrawView::mouseUp (const juce::MouseEvent&)
 {
+    if (heldMiniNote >= 0)
+    {
+        editor.proc.playKey (heldMiniNote, 0.0f);
+        heldMiniNote = -1;
+        repaint (miniKeyArea());
+    }
     painting = false;
 }
 

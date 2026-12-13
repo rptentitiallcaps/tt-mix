@@ -32,6 +32,7 @@ namespace
         t.setProperty ("choke", p.choke, nullptr);
         t.setProperty ("mono", p.mono, nullptr);
         t.setProperty ("oneshot", p.oneShot, nullptr);
+        t.setProperty ("phaseinv", p.phaseInvert, nullptr);
         t.setProperty ("out", p.output, nullptr);
         t.setProperty ("loopbars", p.loopBars, nullptr);
         t.setProperty ("loopstart", p.loopStart, nullptr);
@@ -149,6 +150,7 @@ namespace
         p.choke = juce::jlimit (0, numChokeGroups, (int) t.getProperty ("choke", d.choke));
         p.mono = (bool) t.getProperty ("mono", d.mono);
         p.oneShot = (bool) t.getProperty ("oneshot", d.oneShot);
+        p.phaseInvert = (bool) t.getProperty ("phaseinv", d.phaseInvert);
         p.output = juce::jlimit (0, numOutputs - 1, (int) t.getProperty ("out", d.output));
         p.loopBars = juce::jlimit (0, numLoopLengths - 1, (int) t.getProperty ("loopbars", d.loopBars));
         p.loopStart = juce::jlimit (0, numLoopStarts - 1, (int) t.getProperty ("loopstart", d.loopStart));

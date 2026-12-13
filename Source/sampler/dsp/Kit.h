@@ -76,6 +76,7 @@ struct PadSettings
     int choke = 0;                      // 0 = none, 1..8
     bool mono = false;                  // a new hit on this pad cuts the previous one
     bool oneShot = true;                // plays to the end, ignores note-off
+    bool phaseInvert = false;           // auto/manual polarity invert (e.g. Kick/808 phase align)
     int output = 0;                     // 0 = main, 1..15 = extra outputs
     int loopBars = 0;                   // Lap o: 0 = off, else loopLengthBars index (loops while held)
     int loopStart = 0;                  // Lap o launch: 0 = at once, 1 = next beat, 2 = next bar

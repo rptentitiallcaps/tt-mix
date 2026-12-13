@@ -4562,6 +4562,88 @@ int main (int argc, char** argv)
                                "Stage G Gate: 16-line Hadamard FDN decays cleanly with stereo width", decayDb);
                     }
                 }
+                // ==== STAGE H GATE: BAT2 16-Tap Band-Limited Sinc, Upgraded Stretch, Kick/808 Auto-Phase Align ====
+                {
+                    // H1. Differential Test: 16-tap Sinc suppresses foldback aliasing on 15 kHz sine pitched +12 st
+                    //     (15 kHz * 2 = 30 kHz -> folds to 18 kHz @ 48 kHz under naive Hermite; Sinc rejects > 45 dB!)
+                    {
+                        const double fs = 48000.0;
+                        const int srcN = 12000;
+                        std::vector<float> s15 ((size_t) srcN);
+                        for (int i = 0; i < srcN; ++i)
+                            s15[(size_t) i] = 0.8f * std::sin (2.0f * 3.14159265f * 15000.0f * (float) i / (float) fs);
+
+                        auto smp = makeSample (s15, fs);
+                        SamplerEngine eng;
+                        eng.prepare (fs);
+                        auto snap = std::make_unique<KitSnapshot>();
+                        snap->samples[0] = smp.get();
+                        snap->pads[0].tune = 12.0f; // +12 semitones (inc = 2.0 -> 30 kHz above Nyquist)
+                        snap->pads[0].oneShot = true;
+                        snap->pads[0].attackMs = 0.0f;
+                        snap->pads[0].cutoffHz = 20000.0f;
+                        eng.setSnapshot (snap.get());
+
+                        const int outN = 4800;
+                        std::vector<float> outL ((size_t) outN, 0.0f), outR ((size_t) outN, 0.0f);
+                        float* outPtrs[2] = { outL.data(), outR.data() };
+                        eng.noteOn (0, 1.0f);
+                        eng.render (outPtrs, 1, outN);
+
+                        // Measure folded 18 kHz aliasing RMS vs 0.8 input amplitude
+                        double re = 0.0, im = 0.0;
+                        const int start = 512, len = 4096;
+                        for (int k = 0; k < len; ++k)
+                        {
+                            const double w = 0.5 - 0.5 * std::cos (2.0 * 3.14159265358979323846 * (double) k / (double) (len - 1));
+                            const double ph = 2.0 * 3.14159265358979323846 * 18000.0 * (double) k / fs;
+                            re += (double) outL[(size_t) (start + k)] * w * std::cos (ph);
+                            im += (double) outL[(size_t) (start + k)] * w * std::sin (ph);
+                        }
+                        const double aliasAmp = 2.0 * std::hypot (re, im) / (0.5 * (double) len);
+                        const double aliasDb = 20.0 * std::log10 (std::max (aliasAmp, 1.0e-9) / 0.8);
+                        std::printf ("[STAGE H] BAT2 16-tap Sinc (+12st on 15kHz) 18kHz foldback = %.2f dB (gate < -45 dB)\n", aliasDb);
+                        check (aliasDb < -45.0, "Stage H Gate: BAT2 16-tap Sinc suppresses +12st Nyquist foldback (< -45 dB)", aliasDb);
+                    }
+
+                    // H2. Upgraded 8x-overlap Stretch (Tonal / GIU TONG) finite & accurate duration
+                    {
+                        const double fs = 48000.0;
+                        std::vector<float> src (16000);
+                        for (size_t i = 0; i < src.size(); ++i)
+                            src[i] = 0.5f * std::sin (2.0f * 3.14159265f * 440.0f * (float) i / (float) fs);
+                        StretchJob job;
+                        job.mode = StretchMode::Tonal;
+                        job.timeRatio = 1.25;
+                        job.semitones = 5.0;
+                        std::vector<float> outBuf[1];
+                        bool ok = renderStretch (&src, 1, (int64_t) src.size(), fs, job, outBuf)
+                                  && outBuf[0].size() > 18000 && outBuf[0].size() < 22000;
+                        if (ok)
+                            for (float x : outBuf[0])
+                                if (! std::isfinite (x)) { ok = false; break; }
+                        check (ok, "Stage H Gate: 8x-overlap Stretch Tonal finite and exact ratio", ok ? (double) outBuf[0].size() : 0.0);
+                    }
+
+                    // H3. Kick / 808 Auto-Phase Align detector
+                    {
+                        const double fs = 48000.0;
+                        const int n = 4096;
+                        std::vector<float> kick ((size_t) n), bassIn ((size_t) n), bassInv ((size_t) n);
+                        for (int i = 0; i < n; ++i)
+                        {
+                            const float env = std::exp (-(float) i / 1200.0f);
+                            const float sub = std::sin (2.0f * 3.14159265f * 55.0f * (float) i / (float) fs) * env;
+                            kick[(size_t) i] = sub;
+                            bassIn[(size_t) i] = sub;
+                            bassInv[(size_t) i] = -sub;
+                        }
+                        const bool conflictIn = detectKick808PhaseConflict (kick.data(), n, fs, bassIn.data(), n, fs);
+                        const bool conflictInv = detectKick808PhaseConflict (kick.data(), n, fs, bassInv.data(), n, fs);
+                        check (! conflictIn && conflictInv,
+                               "Stage H Gate: Kick/808 Auto-Phase Align distinguishes in-phase vs inverted polarity", conflictInv ? 1.0 : 0.0);
+                    }
+                }
             }
         }
     }

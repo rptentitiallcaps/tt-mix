@@ -15,15 +15,38 @@ namespace
 
     double princarg (double p) { return p - twoPi * std::floor ((p + pi) / twoPi); }
 
-    // Hermite read, 0 outside the signal.
-    float readAt (const std::vector<float>& x, double pos)
+    // 16-tap Blackman-Harris band-limited sinc when pitching upward (inc > 1.05), else Hermite.
+    float readAt (const std::vector<float>& x, double pos, double inc = 1.0)
     {
         const auto n = (int64_t) x.size();
         const auto i = (int64_t) std::floor (pos);
-        if (i < -2 || i > n)
+        if (i < -8 || i > n + 8)
             return 0.0f;
         auto s = [&x, n] (int64_t k) { return k >= 0 && k < n ? x[(size_t) k] : 0.0f; };
-        const float t = (float) (pos - (double) i);
+        const double frac = pos - (double) i;
+        if (inc > 1.05)
+        {
+            constexpr int half = 16;
+            const double fc = std::min (0.84, 0.80 / inc);
+            double sum = 0.0, wSum = 0.0;
+            for (int k = -half + 1; k <= half; ++k)
+            {
+                const double dx = (double) k - frac;
+                const double u = (dx + (double) half) / (double) (2 * half);
+                if (u <= 0.0 || u >= 1.0)
+                    continue;
+                const double win = 0.35875 - 0.48829 * std::cos (twoPi * u)
+                                 + 0.14128 * std::cos (2.0 * twoPi * u)
+                                 - 0.01168 * std::cos (3.0 * twoPi * u);
+                const double arg = pi * fc * dx;
+                const double sc = std::abs (arg) < 1.0e-7 ? fc : (std::sin (arg) / (pi * dx));
+                const double w = sc * win;
+                sum += (double) s (i + k) * w;
+                wSum += w;
+            }
+            return wSum > 1.0e-9 ? (float) (sum / wSum) : s (i);
+        }
+        const float t = (float) frac;
         const float xm1 = s (i - 1), x0 = s (i), x1 = s (i + 1), x2 = s (i + 2);
         const float c1 = 0.5f * (x1 - xm1);
         const float c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2;
@@ -48,11 +71,11 @@ namespace
                 out[c][i] /= std::max (floor, wsum[i]);
     }
 
-    // ---- Giu tong: phase vocoder, identity phase locking, phase reset on transients ----------
+    // ---- Giu tong: 8x-overlap phase vocoder, identity phase locking, phase reset on transients
     void renderTonal (const std::vector<float>* in, int numChannels, int64_t length, double timeRatio, double pitch,
                       std::vector<float>* out)
     {
-        constexpr int order = 11, n = 1 << order, bins = n / 2 + 1, hs = n / 4;
+        constexpr int order = 11, n = 1 << order, bins = n / 2 + 1, hs = n / 8;
         const double stretch = timeRatio * pitch; // the vocoder stretches; resampling then moves the pitch
         const double ha = hs / stretch;
         const auto pvLength = (int64_t) std::ceil ((double) length * stretch);
@@ -193,7 +216,7 @@ namespace
         {
             out[c].assign ((size_t) outLength, 0.0f);
             for (int64_t i = 0; i < outLength; ++i)
-                out[c][(size_t) i] = readAt (acc[c], (double) i * pitch);
+                out[c][(size_t) i] = readAt (acc[c], (double) i * pitch, pitch);
         }
     }
 
