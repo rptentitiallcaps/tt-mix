@@ -451,8 +451,10 @@ void TTMixProcessor::processBlock(juce::AudioBuffer<float> &buffer,
   int64_t hostSamplePos = -1;
   if (auto *head = getPlayHead()) {
     if (auto pos = head->getPosition()) {
-      if (auto bpm = pos->getBpm())
+      if (auto bpm = pos->getBpm()) {
         ctx.bpm = *bpm;
+        lastHostBpm.store(*bpm, std::memory_order_relaxed);
+      }
       if (auto ppq = pos->getPpqPosition()) {
         ctx.ppqAtStart = *ppq;
         ctx.hasPosition = true;
@@ -462,6 +464,9 @@ void TTMixProcessor::processBlock(juce::AudioBuffer<float> &buffer,
       ctx.playing = pos->getIsPlaying();
     }
   }
+  if (manualTempoMode.load(std::memory_order_relaxed))
+    ctx.bpm = manualBpm.load(std::memory_order_relaxed);
+  pushOnsetEnergy(channels, numChannels, numSamples);
 
   if (getBusCount(true) > 1 && getBus(true, 1)->isEnabled()) {
     auto sc = getBusBuffer(buffer, true, 1);
@@ -1426,8 +1431,147 @@ bool TTMixProcessor::exportStandaloneMixWav(const juce::File &destFile) {
 void TTMixProcessor::autoMixChain() {
   const auto chain = getChain();
   for (int modIdx : chain)
-    autoTuneModule(modIdx);
+    if (!isModuleLocked(modIdx))
+      autoTuneModule(modIdx);
   setLevelMatch(true);
+}
+
+void TTMixProcessor::pushOnsetEnergy(const float *const *ch, int nch,
+                                     int n) noexcept {
+  const int hopSamples = std::max(64, (int)std::lround(currentSampleRate * 0.01));
+  for (int i = 0; i < n; ++i) {
+    float s = ch[0][i];
+    if (nch > 1)
+      s = 0.5f * (s + ch[1][i]);
+    onsetAccSq += s * s;
+    if (++onsetAccCount >= hopSamples) {
+      const float rms = std::sqrt(onsetAccSq / (float)onsetAccCount);
+      const float flux = std::max(0.0f, rms - onsetPrevRms);
+      onsetPrevRms = 0.65f * onsetPrevRms + 0.35f * rms;
+      const int wp = onsetWritePos.load(std::memory_order_relaxed);
+      onsetRing[(size_t)(wp % bpmRingSize)].store(flux, std::memory_order_relaxed);
+      onsetWritePos.store(wp + 1, std::memory_order_relaxed);
+      onsetAccSq = 0.0f;
+      onsetAccCount = 0;
+    }
+  }
+}
+
+double TTMixProcessor::detectAudioBpm() const {
+  const int total = std::min(bpmRingSize, onsetWritePos.load(std::memory_order_relaxed));
+  if (total < 160)
+    return 0.0;
+  std::array<float, bpmRingSize> seq{};
+  const int start = onsetWritePos.load(std::memory_order_relaxed) - total;
+  double energy = 0.0;
+  for (int i = 0; i < total; ++i) {
+    const float v = onsetRing[(size_t)(((start + i) % bpmRingSize + bpmRingSize) % bpmRingSize)]
+                        .load(std::memory_order_relaxed);
+    seq[(size_t)i] = v;
+    energy += (double)v * (double)v;
+  }
+  if (energy < 1.0e-6)
+    return 0.0;
+
+  double bestScore = -1.0;
+  double bestBpm = 120.0;
+  for (int bpm = 65; bpm <= 185; ++bpm) {
+    const int lag = (int)std::lround(6000.0 / (double)bpm);
+    if (lag < 10 || lag >= total / 2)
+      continue;
+    double corr = 0.0;
+    int cnt = 0;
+    for (int i = 0; i + lag < total; ++i) {
+      corr += (double)seq[(size_t)i] * (double)seq[(size_t)(i + lag)];
+      ++cnt;
+    }
+    if (cnt > 0)
+      corr /= (double)cnt;
+    const int lag2 = lag * 2;
+    if (lag2 < total) {
+      double corr2 = 0.0;
+      int cnt2 = 0;
+      for (int i = 0; i + lag2 < total; ++i) {
+        corr2 += (double)seq[(size_t)i] * (double)seq[(size_t)(i + lag2)];
+        ++cnt2;
+      }
+      if (cnt2 > 0)
+        corr += 0.5 * (corr2 / (double)cnt2);
+    }
+    const double prior = 1.0 - 0.12 * std::abs((double)bpm - 118.0) / 70.0;
+    const double score = corr * prior;
+    if (score > bestScore) {
+      bestScore = score;
+      bestBpm = (double)bpm;
+    }
+  }
+  return bestScore > 1.0e-7 ? bestBpm : 0.0;
+}
+
+void TTMixProcessor::applyEasyMacros(float clarity01, float warmth01,
+                                     float fullness01) {
+  auto setP = [this](const char *id, float val) {
+    if (auto *p = apvts.getParameter(id))
+      p->setValueNotifyingHost(p->convertTo0to1(val));
+  };
+  const float c = std::clamp(clarity01, 0.0f, 1.0f);
+  const float w = std::clamp(warmth01, 0.0f, 1.0f);
+  const float f = std::clamp(fullness01, 0.0f, 1.0f);
+  undoManager.beginNewTransaction();
+  setP(ids::eqBand(2, "gain").toRawUTF8(), -0.5f - c * 4.0f);
+  setP(ids::eqBand(4, "gain").toRawUTF8(), c * 3.8f);
+  setP("air_gain", c * 4.5f);
+  setP("sat_drive", w * 14.0f);
+  setP(ids::eqBand(1, "gain").toRawUTF8(), (w - 0.35f) * 3.5f);
+  setP("comp_threshold", -12.0f - f * 14.0f);
+  setP("comp_makeup", f * 5.0f);
+  setP("lim_input", f * 5.0f);
+}
+
+juce::String TTMixProcessor::getSmartAlertSummary() const {
+  const float tp = loudness.getTruePeakDb();
+  if (tp > -0.2f)
+    return juce::String::fromUTF8("Peak cao (> -0.2 dBTP)");
+  if (hubSlot != nullptr) {
+    const float mud = hubSlot->bands[1].load() - hubSlot->bands[2].load();
+    if (hubSlot->bands[1].load() > -50.0f && mud > 4.5f)
+      return juce::String::fromUTF8("D\xc6\xb0 \xc4\x91\xe1\xbb\xa5" "c 250 Hz");
+    const float harsh = hubSlot->bands[4].load() - hubSlot->bands[2].load();
+    if (hubSlot->bands[4].load() > -50.0f && harsh > 4.0f)
+      return juce::String::fromUTF8("Ch\xc3\xb3i 3.5 kHz");
+  }
+  return juce::String::fromUTF8("\xe1\xbb\x94n \xc4\x91\xe1\xbb\x8bnh");
+}
+
+void TTMixProcessor::applySmartAlertFix() {
+  auto setP = [this](const char *id, float val) {
+    if (auto *p = apvts.getParameter(id))
+      p->setValueNotifyingHost(p->convertTo0to1(val));
+  };
+  undoManager.beginNewTransaction();
+  const float tp = loudness.getTruePeakDb();
+  if (tp > -0.2f) {
+    setP("lim_on", 1.0f);
+    setP("lim_ceiling", -1.0f);
+    return;
+  }
+  if (hubSlot != nullptr) {
+    const float mud = hubSlot->bands[1].load() - hubSlot->bands[2].load();
+    if (hubSlot->bands[1].load() > -50.0f && mud > 4.5f) {
+      setP("eq_on", 1.0f);
+      setP(ids::eqBand(2, "freq").toRawUTF8(), 260.0f);
+      setP(ids::eqBand(2, "gain").toRawUTF8(), -3.5f);
+      return;
+    }
+    const float harsh = hubSlot->bands[4].load() - hubSlot->bands[2].load();
+    if (hubSlot->bands[4].load() > -50.0f && harsh > 4.0f) {
+      setP("eq_on", 1.0f);
+      setP(ids::eqBand(4, "freq").toRawUTF8(), 3400.0f);
+      setP(ids::eqBand(4, "gain").toRawUTF8(), -2.8f);
+      return;
+    }
+  }
+  autoMixChain();
 }
 
 void TTMixProcessor::autoTuneModule(int moduleIndex) {

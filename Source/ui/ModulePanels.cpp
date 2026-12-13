@@ -144,6 +144,16 @@ EqPanel::EqPanel (TTMixProcessor& p) : processor (p), curve (p)
     autoBtn.onClick = [this] { processor.autoTuneModule (dsp::moduleIndexForKey ("eq")); };
     addAndMakeVisible (autoBtn);
 
+    const int eqIdx = dsp::moduleIndexForKey ("eq");
+    lockBtn.setButtonText (utf8 ("KHO\xc3\x81"));
+    lockBtn.setClickingTogglesState (true);
+    lockBtn.setToggleState (processor.isModuleLocked (eqIdx), juce::dontSendNotification);
+    lockBtn.setColour (juce::TextButton::buttonOnColourId, colours::warn);
+    lockBtn.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff0b0d11));
+    lockBtn.setWantsKeyboardFocus (false);
+    lockBtn.onClick = [this, eqIdx] { processor.setModuleLocked (eqIdx, lockBtn.getToggleState()); };
+    addAndMakeVisible (lockBtn);
+
     for (int b = 0; b < dsp::EqModule::numBands; ++b)
     {
         auto& col = bands[(size_t) b];
@@ -198,6 +208,7 @@ void EqPanel::resized()
     if (hpfSlope != nullptr)
         hpfSlope->setBounds (topBar.removeFromLeft (112).reduced (2));
     autoBtn.setBounds (topBar.removeFromRight (58).reduced (2, 7));
+    lockBtn.setBounds (topBar.removeFromRight (54).reduced (2, 7));
     if (dyn1 != nullptr)
         dyn1->setBounds (topBar.removeFromRight (74).reduced (1));
     if (dyn2 != nullptr)
@@ -294,6 +305,14 @@ GenericPanel::GenericPanel (TTMixProcessor& p, int index) : processor (p), modul
     style = styleOf (familyOf (info.key));
     deviceName = utf8 (info.name);
     setTooltip (utf8 (info.description));
+    lockBtn.setButtonText (utf8 ("KHO\xc3\x81"));
+    lockBtn.setClickingTogglesState (true);
+    lockBtn.setToggleState (processor.isModuleLocked (index), juce::dontSendNotification);
+    lockBtn.setColour (juce::TextButton::buttonOnColourId, colours::warn);
+    lockBtn.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff0b0d11));
+    lockBtn.setWantsKeyboardFocus (false);
+    lockBtn.onClick = [this, index] { processor.setModuleLocked (index, lockBtn.getToggleState()); };
+    addAndMakeVisible (lockBtn);
     if (DeviceScreen::hasScreen (info.key))
     {
         screen = std::make_unique<DeviceScreen> (p, index);
@@ -354,6 +373,7 @@ void GenericPanel::resized()
     auto area = getLocalBounds().reduced (18, 12);
     auto headerRow = area.removeFromTop (28);
     autoBtn.setBounds (headerRow.removeFromRight (58).reduced (2, 3));
+    lockBtn.setBounds (headerRow.removeFromRight (54).reduced (2, 3));
     description.setVisible (false);
     if (screen != nullptr)
     {
@@ -795,6 +815,22 @@ void ModuleStrip::showAddMenu()
 {
     const auto chain = processor.getChain();
     juce::PopupMenu menu;
+
+    // Dedicated FX VOCAL submenu inside + MODULE (Harmony, Formant, Telephone, Throw, Doubler, Chorus, Vocoder).
+    static const char* vocalFxKeys[] = { "harmony", "formant", "tele", "throw", "doubler", "chorus", "vocoder" };
+    juce::PopupMenu vocalFxMenu;
+    for (const char* k : vocalFxKeys)
+    {
+        const int idx = dsp::moduleIndexForKey (k);
+        if (idx >= 0)
+        {
+            const bool used = std::find (chain.begin(), chain.end(), idx) != chain.end();
+            vocalFxMenu.addItem (idx + 1, utf8 (modules()[(size_t) idx].name), ! used, used);
+        }
+    }
+    menu.addSubMenu ("FX Vocal", vocalFxMenu);
+    menu.addSeparator();
+
     std::map<int, juce::PopupMenu> byCategory;
     for (int i = 0; i < numModules(); ++i)
     {
