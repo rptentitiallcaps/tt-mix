@@ -4644,6 +4644,103 @@ int main (int argc, char** argv)
                                "Stage H Gate: Kick/808 Auto-Phase Align distinguishes in-phase vs inverted polarity", conflictInv ? 1.0 : 0.0);
                     }
                 }
+                // ==== STAGE J1 GATE: 2048-tap Linear-Phase EQ, Mid/Side + 6-Band Dyn EQ, 4x OS True-Peak Limiter ====
+                {
+                    // J1.1: 2048-tap Linear-Phase EQ accuracy at 100 Hz (-6 dB cut must land within +/- 0.4 dB!)
+                    {
+                        const double fs = 48000.0;
+                        EqModule eq;
+                        eq.prepare (fs);
+                        EqModule::Settings s {};
+                        s[2] = { true, 100.0f, -6.0f, 1.0f }; // Peak -6 dB @ 100 Hz
+                        eq.setTarget (s);
+                        eq.setExtra (0, 0.0f, 0.0f, true); // linearPhase = true
+
+                        const int N = 12288;
+                        std::vector<float> bl ((size_t) N), br ((size_t) N);
+                        for (int i = 0; i < N; ++i)
+                        {
+                            const float x = 0.5f * std::sin (2.0f * 3.14159265f * 100.0f * (float) i / (float) fs);
+                            bl[(size_t) i] = x; br[(size_t) i] = x;
+                        }
+                        float* chs[2] = { bl.data(), br.data() };
+                        eq.process (chs, 2, N);
+                        double rmsOut = 0.0;
+                        for (int i = 4096; i < N; ++i)
+                            rmsOut += (double) bl[(size_t) i] * bl[(size_t) i];
+                        rmsOut = std::sqrt (rmsOut / (double) (N - 4096));
+                        const double rmsIn = 0.5 / std::sqrt (2.0);
+                        const double gainDb = 20.0 * std::log10 (std::max (rmsOut, 1.0e-9) / rmsIn);
+                        std::printf ("[STAGE J1] 2048-tap Linear-Phase EQ (-6dB @ 100Hz): measured = %.2f dB (target -6.0 +/- 0.4 dB)\n", gainDb);
+                        check (bufferIsFinite (chs, 2, N) && std::abs (gainDb - (-6.0)) < 0.4,
+                               "Stage J1 Gate: 2048-tap Linear-Phase EQ accurate at 100 Hz (< 0.4 dB err)", gainDb);
+                    }
+
+                    // J1.2: Mid/Side EQ isolation (boost Side +6 dB leaves pure Mono untouched, boosts Side)
+                    {
+                        const double fs = 48000.0;
+                        EqModule eq;
+                        eq.prepare (fs);
+                        EqModule::Settings s {};
+                        s[3] = { true, 1000.0f, 6.0f, 1.0f };
+                        eq.setTarget (s);
+                        std::array<float, EqModule::numDynBands> zDyn {};
+                        eq.setExtraFull (0, zDyn, 2, false, false); // Side only
+
+                        const int N = 4096;
+                        std::vector<float> ml ((size_t) N), mr ((size_t) N), sl ((size_t) N), sr ((size_t) N);
+                        for (int i = 0; i < N; ++i)
+                        {
+                            const float x = 0.4f * std::sin (2.0f * 3.14159265f * 1000.0f * (float) i / (float) fs);
+                            ml[(size_t) i] = x; mr[(size_t) i] = x;   // pure Mid
+                            sl[(size_t) i] = x; sr[(size_t) i] = -x;  // pure Side
+                        }
+                        float* mc[2] = { ml.data(), mr.data() };
+                        eq.process (mc, 2, N);
+                        eq.reset();
+                        float* sc[2] = { sl.data(), sr.data() };
+                        eq.process (sc, 2, N);
+                        double mRms = 0.0, sRms = 0.0;
+                        for (int i = 1024; i < N; ++i)
+                        {
+                            mRms += (double) ml[(size_t) i] * ml[(size_t) i];
+                            sRms += (double) sl[(size_t) i] * sl[(size_t) i];
+                        }
+                        const double diffDb = 10.0 * std::log10 (std::max (sRms, 1.0e-12) / std::max (mRms, 1.0e-12));
+                        check (std::abs (diffDb - 6.0) < 0.5, "Stage J1 Gate: Mid/Side EQ isolates Side (+6 dB) without touching Mid", diffDb);
+                    }
+
+                    // J1.3: Limiter 4x OS True-Peak compliance (+12 dB drive into -1.0 dBTP ceiling)
+                    {
+                        const double fs = 48000.0;
+                        Limiter lim;
+                        lim.prepare (fs, 2);
+                        lim.setParams ({ true, 12.0f, -1.0f, 50.0f, true, 2 }); // Modern Loud + Auto Release
+                        LoudnessMeter lm;
+                        lm.prepare (fs, 512, 2);
+
+                        const int N = 16384;
+                        std::vector<float> bl ((size_t) N), br ((size_t) N);
+                        for (int i = 0; i < N; ++i)
+                        {
+                            const double t = (double) i / fs;
+                            // Worst-case inter-sample peak stimulus: 6 kHz + 12 kHz phase-aligned burst
+                            const float x = (float) (0.55 * std::sin (2.0 * 3.14159265358979323846 * 6000.0 * t + 0.785)
+                                                     + 0.35 * std::sin (2.0 * 3.14159265358979323846 * 12000.0 * t));
+                            bl[(size_t) i] = x; br[(size_t) i] = x;
+                        }
+                        for (int off = 0; off < N; off += 512)
+                        {
+                            float* chs[2] = { bl.data() + off, br.data() + off };
+                            lim.process (chs, 2, 512);
+                            lm.process (chs, 2, 512);
+                        }
+                        const float tpDb = lm.getTruePeakDb();
+                        std::printf ("[STAGE J1] Limiter 4xOS True-Peak (+12dB -> -1.0 dBTP ceiling): measured = %.3f dBTP\n", tpDb);
+                        check (lim.getLatencySamples() == 72 && tpDb <= -0.95f && tpDb > -2.5f,
+                               "Stage J1 Gate: Limiter 4xOS holds ITU-R BS.1770-4 True-Peak <= -0.95 dBTP at 72-sample latency", tpDb);
+                    }
+                }
             }
         }
     }

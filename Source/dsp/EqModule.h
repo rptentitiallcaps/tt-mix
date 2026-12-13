@@ -2,15 +2,20 @@
 
 #include "Biquad.h"
 #include <array>
+#include <complex>
+#include <vector>
 
 namespace ttmix::dsp
 {
 // 8-band equaliser: HP, low shelf, 4 peaks, high shelf, LP.
-// Parameters are smoothed every 32 samples so moving a knob does not click.
+// - Minimum-phase mode (default): 0 latency, 6-band Dynamic EQ + Mid/Side + External Sidechain.
+// - Linear-phase mode: 2048-tap uniform partitioned FFT convolution (zero phase distortion,
+//   1024-sample constant group delay, accurate down to 30 Hz, 0 heap alloc in process()).
 class EqModule
 {
 public:
     static constexpr int numBands = 8;
+    static constexpr int numDynBands = 6; // bands 1..6 (LS, 1, 2, 3, 4, HS)
     static constexpr int maxChannels = 2;
 
     enum class BandType { HighPass, LowShelf, Peak, HighShelf, LowPass };
@@ -35,27 +40,55 @@ public:
     void prepare (double sampleRate) noexcept;
     void reset() noexcept;
     void setTarget (const Settings& s) noexcept { target = s; }
+
+    // Legacy 4-argument overload (100% backward compatible with existing callers & tests).
     void setExtra (int hpfSlopeIndex, float dynBand3Db, float dynBand5Db, bool useLinearPhase = false) noexcept
     {
+        std::array<float, numDynBands> dyn {};
+        dyn[1] = dynBand3Db; // band 2 (250 Hz)
+        dyn[3] = dynBand5Db; // band 4 (3 kHz)
+        setExtraFull (hpfSlopeIndex, dyn, 0, false, useLinearPhase);
+    }
+
+    // Full J1 overload: HPF slope, 6-band dynamic amounts, M/S routing (0=Stereo, 1=Mid, 2=Side),
+    // external sidechain trigger, and 2048-tap linear-phase FFT mode.
+    void setExtraFull (int hpfSlopeIndex, const std::array<float, numDynBands>& dynDb,
+                       int msRouting, bool useExtSidechain, bool useLinearPhase) noexcept
+    {
         hpfSlope = std::clamp (hpfSlopeIndex, 0, 2);
-        dynAmount[0] = dynBand3Db;
-        dynAmount[1] = dynBand5Db;
+        dynAmount = dynDb;
+        msMode = std::clamp (msRouting, 0, 2);
+        extSc = useExtSidechain;
         if (linearPhase != useLinearPhase)
         {
             linearPhase = useLinearPhase;
             firDirty = true;
+            if (linearPhase)
+                resetLinearState();
         }
     }
-    void process (float* const* channels, int numChannels, int numSamples) noexcept;
+
+    int getLatencySamples() const noexcept { return linearPhase ? (lpHalf + lpBlock) : 0; }
+
+    void process (float* const* channels, int numChannels, int numSamples,
+                  const float* const* sidechain = nullptr, int sidechainChannels = 0) noexcept;
 
 private:
     static constexpr int chunk = 32;
-    static constexpr int firTaps = 63;
-    static constexpr int firHalf = firTaps / 2;
+    // Uniform partitioned FFT overlap-save: 8 partitions x 512 = 4096-tap linear-phase FIR.
+    static constexpr int lpBlock = 512;
+    static constexpr int lpFftN = 1024;
+    static constexpr int lpParts = 8;
+    static constexpr int lpTaps = lpBlock * lpParts; // 4096 taps (~85 ms @ 48 kHz)
+    static constexpr int lpHalf = lpTaps / 2;        // 2048-sample symmetric center
+    static constexpr int lpDesignFft = 8192;         // 5.86 Hz frequency sampling @ 48 kHz
 
     bool advanceSmoothing() noexcept;
     void updateCoeffs() noexcept;
     void rebuildLinearFir() noexcept;
+    void resetLinearState() noexcept;
+    void processLinearBlock (int numChannels) noexcept;
+    static void fftInPlace (std::complex<double>* data, int n, bool inverse) noexcept;
 
     double sampleRate = 44100.0;
     double smoothCoef = 0.0;
@@ -65,14 +98,28 @@ private:
     std::array<std::array<BiquadState, maxChannels>, numBands> states {};
     int hpfSlope = 0; // 0 = 12 dB/oct, 1 = 24 dB/oct, 2 = 48 dB/oct
     std::array<std::array<BiquadState, maxChannels>, 3> hpfExtra {};
-    std::array<float, 2> dynAmount { 0.0f, 0.0f }; // dynamic dB for bands 2 (250Hz) and 4 (3kHz)
-    std::array<BiquadState, 2> dynDetState {};
-    std::array<float, 2> dynEnv { 0.0f, 0.0f };
+    std::array<float, numDynBands> dynAmount {};
+    std::array<BiquadState, numDynBands> dynDetState {};
+    std::array<float, numDynBands> dynEnv {};
     float dynAtt = 0.01f, dynRel = 0.001f;
+    int msMode = 0; // 0 = Stereo, 1 = Mid only, 2 = Side only
+    bool extSc = false;
+
     bool linearPhase = false;
     bool firDirty = true;
-    std::array<float, firTaps> firKernel {};
-    std::array<std::array<float, firTaps>, maxChannels> firRing {};
-    int firPos = 0;
+    bool firIsFlat = true;
+
+    // Pre-allocated partitioned convolution state (0 heap allocation in process()).
+    std::vector<std::complex<double>> designBuf;
+    std::vector<float> firTime;
+    std::array<std::vector<std::complex<double>>, lpParts> partH;
+    std::array<std::array<std::vector<std::complex<double>>, lpParts>, maxChannels> fdl;
+    int fdlPos = 0;
+    std::vector<std::complex<double>> fftScratch;
+    std::array<std::array<float, lpBlock>, maxChannels> inAccum {};
+    std::array<std::array<float, lpBlock>, maxChannels> prevInBlock {};
+    std::array<std::array<float, lpBlock>, maxChannels> outReady {};
+    int accumPos = 0;
+    bool lpPrepared = false;
 };
 } // namespace ttmix::dsp

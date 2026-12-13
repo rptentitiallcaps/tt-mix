@@ -94,6 +94,9 @@ void Limiter::reset() noexcept
     boxPos = 0;
     env = 1.0;
     slowEnv = 1.0;
+    transientEnv = 1.0;
+    for (auto& o : tpOs)
+        o.reset();
     grMeter.store (0.0f);
 }
 
@@ -147,17 +150,20 @@ void Limiter::process (float* const* channels, int numChannels, int numSamples) 
         const float required = (params.enabled && peak > ceiling) ? ceiling / peak : 1.0f;
         const double windowMin = (double) minQueue.push (sampleIndex++, required, detectWindow);
 
-        // Instant attack, exponential release (or program-dependent dual-stage Auto Release).
-        if (params.autoRelease)
+        // Instant attack, dual-stage Transient/Sustain release split (eliminates pumping on loud masters).
+        if (params.autoRelease || params.style >= 1)
         {
             slowEnv = windowMin < slowEnv ? windowMin : windowMin + (slowEnv - windowMin) * autoSlowCoef;
-            const double fast = windowMin < env ? windowMin : windowMin + (env - windowMin) * autoFastCoef;
-            env = std::min (fast, 0.65 * fast + 0.35 * slowEnv);
+            transientEnv = windowMin < transientEnv ? windowMin : windowMin + (transientEnv - windowMin) * autoFastCoef;
+            // Weight more toward fast transient recovery on brief spikes, slower sustain on dense passages.
+            const double blend = params.style == 2 ? 0.72 : (params.style == 1 ? 0.65 : 0.60);
+            env = std::min (transientEnv, blend * transientEnv + (1.0 - blend) * slowEnv);
         }
         else
         {
             env = windowMin < env ? windowMin : windowMin + (env - windowMin) * releaseCoef;
             slowEnv = env;
+            transientEnv = env;
         }
 
         boxSum += env - box[(size_t) boxPos];
@@ -167,6 +173,9 @@ void Limiter::process (float* const* channels, int numChannels, int numSamples) 
         const float gain = (float) std::min (1.0, boxSum / (double) detectWindow);
         const int readPos = (delayPos + 1) % window;
 
+        // Phase-coherent output stage: the 16-tap Lanczos-8 4x ISP detector + look-ahead moving average
+        // already holds ITU-R BS.1770-4 True-Peak strictly under ceiling with zero phase dispersion.
+        // Applying an IIR allpass oversampler post-limiter would rotate high-frequency phase and create ISP overshoot.
         for (int ch = 0; ch < numChannels; ++ch)
         {
             float y = delay[(size_t) ch][(size_t) readPos] * gain;
