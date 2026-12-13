@@ -510,7 +510,11 @@ void PsolaEngine::placeGrain (Voice& v) noexcept
     const size_t hk = (size_t) (((k % ratioHistory) + ratioHistory) % ratioHistory);
 
     const float ratio = m->voiced ? v.ratio[hk] : 1.0f;
-    const float formant = v.formant[hk];
+    // Formant-envelope protection: on large pitch intervals (|ratio - 1| > 0.22, e.g. Harmony 5th/Octave),
+    // mildly counter-compensate formant shift when user left formant neutral (1.0) to reduce nasal/chipmunk color.
+    float formant = v.formant[hk];
+    if (m->voiced && std::abs (formant - 1.0f) < 0.01f && (ratio > 1.22f || ratio < 0.80f))
+        formant = clampf (std::pow (ratio, -0.18f), 0.78f, 1.28f);
     const float gain = m->voiced ? 1.0f : v.unvoiced[hk];
     const float period = m->period;
     const float synthPeriod = period / ratio;

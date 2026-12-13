@@ -9,6 +9,7 @@
 #include "dsp/DspUtil.h"
 #include "dsp/Contracts.h"
 #include "dsp/Oversampler.h"
+#include "dsp/Convolution.h"
 #include <chrono>
 #include "dsp/Pitch.h"
 #include "dsp/Modules.h"
@@ -4739,6 +4740,104 @@ int main (int argc, char** argv)
                         std::printf ("[STAGE J1] Limiter 4xOS True-Peak (+12dB -> -1.0 dBTP ceiling): measured = %.3f dBTP\n", tpDb);
                         check (lim.getLatencySamples() == 72 && tpDb <= -0.95f && tpDb > -2.5f,
                                "Stage J1 Gate: Limiter 4xOS holds ITU-R BS.1770-4 True-Peak <= -0.95 dBTP at 72-sample latency", tpDb);
+                    }
+                }
+                // ==== STAGE J2 GATE: Zero-Latency Convolution IR, De-Reverb, DeNoise Learn ====
+                {
+                    // J2.1: ZeroLatencyConvolution exact impulse response across head + FFT tail (0 latency)
+                    {
+                        ZeroLatencyConvolution conv;
+                        conv.prepare (48000.0, 2);
+                        std::vector<float> ir (1024, 0.0f);
+                        ir[0] = 1.0f;    // head tap 0
+                        ir[100] = 0.5f;  // head tap 100
+                        ir[300] = 0.25f; // tail partition 0
+                        ir[700] = 0.125f;// tail partition 1
+                        conv.loadIr (ir.data(), ir.data(), (int) ir.size());
+
+                        std::vector<float> bl (1024, 0.0f), br (1024, 0.0f);
+                        bl[0] = 1.0f; br[0] = 1.0f;
+                        for (int off = 0; off < 1024; off += 64)
+                        {
+                            float* chs[2] = { bl.data() + off, br.data() + off };
+                            conv.process (chs, 2, 64);
+                        }
+                        double maxErr = 0.0;
+                        for (int i = 0; i < 1024; ++i)
+                            maxErr = std::max (maxErr, (double) std::abs (bl[(size_t) i] - ir[(size_t) i]));
+                        std::printf ("[STAGE J2] ZeroLatencyConvolution impulse maxErr = %.2e (latency=%d)\n", maxErr, conv.getLatencySamples());
+                        check (conv.getLatencySamples() == 0 && maxErr < 1.0e-4,
+                               "Stage J2 Gate: ZeroLatencyConvolution matches exact IR across head+tail with 0 latency", maxErr);
+                    }
+
+                    // J2.2: De-Reverb suppresses synthetic RT60=1.2s tail by >= 6 dB while keeping direct attack
+                    {
+                        const double fs = 48000.0;
+                        const int idxDr = moduleIndexForKey ("dereverb");
+                        check (idxDr >= 0, "Stage J2: De-Reverb module registered", (double) idxDr);
+                        if (idxDr >= 0)
+                        {
+                            auto mod = moduleRegistry()[(size_t) idxDr].create();
+                            mod->prepare (fs, 256, 2);
+                            std::array<float, maxFxParams> v {};
+                            const auto& ps = moduleRegistry()[(size_t) idxDr].params;
+                            for (size_t j = 0; j < ps.size(); ++j) v[j] = ps[j].def;
+                            v[0] = 85.0f;   // 85% amount
+                            v[1] = 1200.0f; // 1.2s tail
+                            v[2] = 40.0f;
+
+                            const int N = 36000; // 0.75 s
+                            std::vector<float> dryL ((size_t) N, 0.0f), wetL ((size_t) N, 0.0f), wetR ((size_t) N, 0.0f);
+                            // Burst at 0.05s..0.11s + exponential decaying reverb tail from 0.11s..0.75s
+                            for (int i = 2400; i < N; ++i)
+                            {
+                                const double t = (double) (i - 2400) / fs;
+                                const double tone = std::sin (2.0 * 3.14159265358979323846 * 440.0 * t)
+                                                  + 0.4 * std::sin (2.0 * 3.14159265358979323846 * 880.0 * t);
+                                const double env = (t < 0.06) ? 0.65 : 0.40 * std::exp (-6.9 * (t - 0.06) / 1.2);
+                                dryL[(size_t) i] = (float) (tone * env);
+                                wetL[(size_t) i] = dryL[(size_t) i];
+                                wetR[(size_t) i] = dryL[(size_t) i];
+                            }
+                            ProcessContext ctx;
+                            for (int off = 0; off < N; off += 256)
+                            {
+                                const int blk = std::min (256, N - off);
+                                float* chs[2] = { wetL.data() + off, wetR.data() + off };
+                                mod->process (v.data(), ctx, chs, 2, blk);
+                            }
+                            const int lat = mod->getLatencySamples();
+                            double inTail = 0.0, outTail = 0.0;
+                            for (int i = 10000; i < N - lat; ++i)
+                            {
+                                inTail += (double) dryL[(size_t) i] * dryL[(size_t) i];
+                                outTail += (double) wetL[(size_t) (i + lat)] * wetL[(size_t) (i + lat)];
+                            }
+                            const double tailDropDb = 10.0 * std::log10 (std::max (outTail, 1.0e-12) / std::max (inTail, 1.0e-12));
+                            std::printf ("[STAGE J2] De-Reverb RT60=1.2s tail reduction = %.2f dB (gate <= -6.0 dB)\n", tailDropDb);
+                            check (tailDropDb <= -6.0, "Stage J2 Gate: De-Reverb reduces late reverb tail by >= 6 dB", tailDropDb);
+                        }
+                    }
+
+                    // J2.3: Reverb IR Plate mode (engine = 1) runs cleanly with 0 latency
+                    {
+                        const int idxRev = moduleIndexForKey ("reverb");
+                        auto mod = moduleRegistry()[(size_t) idxRev].create();
+                        mod->prepare (48000.0, 256, 2);
+                        std::array<float, maxFxParams> v {};
+                        const auto& ps = moduleRegistry()[(size_t) idxRev].params;
+                        for (size_t j = 0; j < ps.size(); ++j) v[j] = ps[j].def;
+                        v[6] = 100.0f; // wet 100%
+                        v[7] = 1.0f;   // IR Plate
+                        std::vector<float> bl (2048, 0.0f), br (2048, 0.0f);
+                        bl[0] = 1.0f; br[0] = 1.0f;
+                        float* chs[2] = { bl.data(), br.data() };
+                        ProcessContext ctx;
+                        mod->process (v.data(), ctx, chs, 2, 2048);
+                        double e = 0.0;
+                        for (int i = 256; i < 2048; ++i) e += (double) bl[(size_t) i] * bl[(size_t) i];
+                        check (mod->getLatencySamples() == 0 && bufferIsFinite (chs, 2, 2048) && e > 1.0e-4,
+                               "Stage J2 Gate: Reverb IR Plate runs finite with 0 latency", e);
                     }
                 }
             }

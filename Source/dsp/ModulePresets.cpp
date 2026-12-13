@@ -233,6 +233,11 @@ const std::vector<ModulePresetSpec>& modulePresets()
         { "clipper", "Master s\xe1\xba\xa1" "ch", { { "clip_drive", 2.5f }, { "clip_ceiling", -0.5f }, { "clip_soft", 40 } } },
         { "clipper", "Trap to", { { "clip_drive", 6.0f }, { "clip_ceiling", -0.3f }, { "clip_soft", 20 } } },
         { "clipper", "Tr\xe1\xbb\x91ng \xc4\x91\xe1\xba\xadp", { { "clip_drive", 4.5f }, { "clip_ceiling", -1.0f }, { "clip_soft", 55 } } },
+
+        // ---- De-Reverb ----
+        { "dereverb", "Ph\xc3\xb2ng nh\xe1\xbb\x8f nh\xe1\xba\xb9", { { "dereverb_amount", 30 }, { "dereverb_tail", 500 }, { "dereverb_smooth", 60 } } },
+        { "dereverb", "Kh\xe1\xbb\xad vang vocal", { { "dereverb_amount", 55 }, { "dereverb_tail", 900 }, { "dereverb_smooth", 50 } } },
+        { "dereverb", "C\xe1\xba\xaft \xc4\x91u\xc3\xb4i m\xe1\xba\xa1nh", { { "dereverb_amount", 80 }, { "dereverb_tail", 1400 }, { "dereverb_smooth", 40 } } },
     };
     return list;
 }
