@@ -22,6 +22,122 @@ float EqCurve::xForFreq (double f, float width)
     return (float) (std::log (f / minFreq) / std::log (maxFreq / minFreq)) * width;
 }
 
+double EqCurve::freqForX (float x, float width)
+{
+    const double norm = juce::jlimit (0.0, 1.0, (double) x / std::max (1.0, (double) width));
+    return minFreq * std::pow (maxFreq / minFreq, norm);
+}
+
+int EqCurve::hitBand (juce::Point<float> pt) const
+{
+    const float w = (float) getWidth(), h = (float) getHeight();
+    auto yForDb = [h] (double db) { return (float) juce::jmap (db, curveRangeDb, -curveRangeDb, 10.0, (double) h - 18.0); };
+    int best = -1;
+    float bestDist = 15.0f;
+    for (int b = 0; b < dsp::EqModule::numBands; ++b)
+    {
+        const auto& band = shown[(size_t) b];
+        const float x = xForFreq (band.freq, w);
+        const float y = dsp::EqModule::bandHasGain (b) ? yForDb (band.gainDb) : yForDb (0.0);
+        const float d = pt.getDistanceFrom ({ x, y });
+        if (d < bestDist)
+        {
+            bestDist = d;
+            best = b;
+        }
+    }
+    return best;
+}
+
+void EqCurve::mouseMove (const juce::MouseEvent& e)
+{
+    const int hb = hitBand (e.position);
+    if (hb != hoverBand)
+    {
+        hoverBand = hb;
+        setMouseCursor (hb >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        repaint();
+    }
+}
+
+void EqCurve::mouseDown (const juce::MouseEvent& e)
+{
+    dragBand = hitBand (e.position);
+    if (dragBand >= 0)
+    {
+        auto& apvts = processor.getApvts();
+        if (auto* pf = apvts.getParameter (ids::eqBand (dragBand, "freq"))) pf->beginChangeGesture();
+        if (dsp::EqModule::bandHasGain (dragBand))
+            if (auto* pg = apvts.getParameter (ids::eqBand (dragBand, "gain"))) pg->beginChangeGesture();
+    }
+}
+
+void EqCurve::mouseDrag (const juce::MouseEvent& e)
+{
+    if (dragBand < 0)
+        return;
+    auto& apvts = processor.getApvts();
+    const float w = (float) getWidth(), h = (float) getHeight();
+    const float hz = (float) juce::jlimit (minFreq, maxFreq, freqForX (e.position.x, w));
+    if (auto* pf = apvts.getParameter (ids::eqBand (dragBand, "freq")))
+        pf->setValueNotifyingHost (pf->convertTo0to1 (hz));
+    if (dsp::EqModule::bandHasGain (dragBand))
+    {
+        const float db = (float) juce::jlimit (-curveRangeDb, curveRangeDb,
+                                               juce::jmap ((double) e.position.y, 10.0, (double) h - 18.0, curveRangeDb, -curveRangeDb));
+        if (auto* pg = apvts.getParameter (ids::eqBand (dragBand, "gain")))
+            pg->setValueNotifyingHost (pg->convertTo0to1 (db));
+    }
+    if (auto* po = apvts.getParameter (ids::eqBand (dragBand, "on")))
+        if (po->getValue() < 0.5f)
+            po->setValueNotifyingHost (1.0f);
+    refresh();
+}
+
+void EqCurve::mouseUp (const juce::MouseEvent&)
+{
+    if (dragBand >= 0)
+    {
+        auto& apvts = processor.getApvts();
+        if (auto* pf = apvts.getParameter (ids::eqBand (dragBand, "freq"))) pf->endChangeGesture();
+        if (dsp::EqModule::bandHasGain (dragBand))
+            if (auto* pg = apvts.getParameter (ids::eqBand (dragBand, "gain"))) pg->endChangeGesture();
+        dragBand = -1;
+    }
+}
+
+void EqCurve::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    const int b = hitBand (e.position);
+    if (b < 0)
+        return;
+    auto& apvts = processor.getApvts();
+    if (auto* po = apvts.getParameter (ids::eqBand (b, "on")))
+    {
+        po->beginChangeGesture();
+        po->setValueNotifyingHost (po->getValue() > 0.5f ? 0.0f : 1.0f);
+        po->endChangeGesture();
+    }
+    refresh();
+}
+
+void EqCurve::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    const int b = hitBand (e.position);
+    if (b < 0)
+        return;
+    auto& apvts = processor.getApvts();
+    if (auto* pq = apvts.getParameter (ids::eqBand (b, "q")))
+    {
+        const float cur = pq->convertFrom0to1 (pq->getValue());
+        const float next = juce::jlimit (0.1f, 10.0f, cur * (wheel.deltaY > 0.0f ? 1.15f : 0.87f));
+        pq->beginChangeGesture();
+        pq->setValueNotifyingHost (pq->convertTo0to1 (next));
+        pq->endChangeGesture();
+        refresh();
+    }
+}
+
 dsp::EqModule::Settings readEqSettings (APVTS& state)
 {
     dsp::EqModule::Settings s {};
@@ -175,9 +291,13 @@ EqPanel::EqPanel (TTMixProcessor& p) : processor (p), curve (p)
     }
 
     hpfSlope = std::make_unique<ChoiceBox> (state, "eq_hpf_slope", "HPF Slope");
+    phaseBox = std::make_unique<ChoiceBox> (state, "eq_phase", "Phase");
+    msModeBox = std::make_unique<ChoiceBox> (state, "eq_ms_mode", utf8 ("K\xc3\xaanh"));
     dyn1 = std::make_unique<Knob> (state, "eq_dyn1", "Dyn 250Hz");
     dyn2 = std::make_unique<Knob> (state, "eq_dyn2", "Dyn 3kHz");
     addAndMakeVisible (*hpfSlope);
+    addAndMakeVisible (*phaseBox);
+    addAndMakeVisible (*msModeBox);
     addAndMakeVisible (*dyn1);
     addAndMakeVisible (*dyn2);
 
@@ -206,7 +326,11 @@ void EqPanel::resized()
     auto topBar = area.removeFromTop (38);
     topBar.removeFromLeft (64); // "EQ" title
     if (hpfSlope != nullptr)
-        hpfSlope->setBounds (topBar.removeFromLeft (112).reduced (2));
+        hpfSlope->setBounds (topBar.removeFromLeft (104).reduced (2));
+    if (phaseBox != nullptr)
+        phaseBox->setBounds (topBar.removeFromLeft (108).reduced (2));
+    if (msModeBox != nullptr)
+        msModeBox->setBounds (topBar.removeFromLeft (92).reduced (2));
     autoBtn.setBounds (topBar.removeFromRight (58).reduced (2, 7));
     lockBtn.setBounds (topBar.removeFromRight (54).reduced (2, 7));
     if (dyn1 != nullptr)

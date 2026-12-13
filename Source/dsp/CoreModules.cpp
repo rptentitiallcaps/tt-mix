@@ -25,14 +25,24 @@ class EqAdapter final : public ModuleDsp
 public:
     void prepare (double sr, int, int) override { eq.prepare (sr); }
     void reset() noexcept override { eq.reset(); }
-    void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
+    int getLatencySamples() const noexcept override { return eq.getLatencySamples(); }
+    void process (const float* v, const ProcessContext& ctx, float* const* ch, int nch, int n) noexcept override
     {
         EqModule::Settings s {};
         for (size_t b = 0; b < (size_t) EqModule::numBands; ++b)
             s[b] = { isOn (v[b * 4]), v[b * 4 + 1], v[b * 4 + 2], v[b * 4 + 3] };
         eq.setTarget (s);
-        eq.setExtra (choiceIndex (v[32], 3), v[33], v[34], choiceIndex (v[35], 2) == 1);
-        eq.process (ch, std::min (nch, EqModule::maxChannels), n);
+        std::array<float, EqModule::numDynBands> dyn {
+            v[37], // LS
+            v[33], // Band 1 (250 Hz, legacy eq_dyn1)
+            v[38], // Band 2 (1 kHz)
+            v[34], // Band 3 (3 kHz, legacy eq_dyn2)
+            0.0f,  // Band 4
+            0.0f,  // HS
+        };
+        eq.setExtraFull (choiceIndex (v[32], 3), dyn, choiceIndex (v[36], 3),
+                         isOn (v[39]), choiceIndex (v[35], 2) == 1);
+        eq.process (ch, std::min (nch, EqModule::maxChannels), n, ctx.sidechain, ctx.sidechainChannels);
     }
 
 private:
@@ -116,6 +126,10 @@ ModuleInfo makeEqInfo()
     params.push_back (P::db ("eq_dyn1", "EQ Dyn Band 1", "Dyn 250Hz", -12.0f, 12.0f, 0.0f).inGroup ("1"));
     params.push_back (P::db ("eq_dyn2", "EQ Dyn Band 3", "Dyn 3kHz", -12.0f, 12.0f, 0.0f).inGroup ("3"));
     params.push_back (P::choice ("eq_phase", "EQ Phase", "Phase", "T\xe1\xbb\x91i thi\xe1\xbb\x83u|Tuy\xe1\xba\xbfn t\xc3\xadnh", 0));
+    params.push_back (P::choice ("eq_ms_mode", "EQ M/S Mode", "K\xc3\xaanh", "Stereo|Mid|Side", 0));
+    params.push_back (P::db ("eq_dyn_ls", "EQ Dyn LS", "Dyn LS", -12.0f, 12.0f, 0.0f).inGroup ("LS"));
+    params.push_back (P::db ("eq_dyn_2", "EQ Dyn Band 2", "Dyn 1kHz", -12.0f, 12.0f, 0.0f).inGroup ("2"));
+    params.push_back (P::toggle ("eq_dyn_sc", "EQ External Sidechain", "Ext SC", false));
 
     return { "eq", "EQ", "EQ", "EQ 8 b\xc4\x83ng: c\xe1\xba\xaft tr\xe1\xba\xa7m, shelf, 4 peak, l\xe1\xbb\x8d" "c cao", Category::Core,
              "eq_on", true, std::move (params), [] { return std::make_unique<EqAdapter>(); }, MeterKind::None };

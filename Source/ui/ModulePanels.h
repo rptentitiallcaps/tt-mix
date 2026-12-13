@@ -16,21 +16,31 @@ public:
 
 dsp::EqModule::Settings readEqSettings (APVTS& state);
 
-// Frequency response of the EQ, redrawn when a band changes.
+// Frequency response of the EQ, interactive drag/wheel/double-click handles.
 class EqCurve : public juce::Component
 {
 public:
     explicit EqCurve (TTMixProcessor& p) : processor (p) {}
     void refresh();
     void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
 private:
     static float xForFreq (double f, float width);
+    static double freqForX (float x, float width);
+    int hitBand (juce::Point<float> pt) const;
 
     TTMixProcessor& processor;
     dsp::EqModule::Settings shown {};
     bool eqOn = true;
     bool firstPaint = true;
+    int dragBand = -1;
+    int hoverBand = -1;
 };
 
 class EqPanel : public ModulePanel
@@ -56,6 +66,7 @@ private:
     juce::TextButton lockBtn { "KHOA" };
     std::array<BandColumn, dsp::EqModule::numBands> bands;
     std::unique_ptr<ChoiceBox> hpfSlope;
+    std::unique_ptr<ChoiceBox> phaseBox, msModeBox;
     std::unique_ptr<Knob> dyn1, dyn2;
 };
 

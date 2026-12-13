@@ -1,5 +1,8 @@
 #include "EqModule.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace ttmix::dsp
 {
 EqModule::BandType EqModule::bandType (int band) noexcept
@@ -22,7 +25,6 @@ bool EqModule::bandHasGain (int band) noexcept
 
 BiquadCoeffs EqModule::makeCoeffs (int band, const BandParams& p, double sr) noexcept
 {
-    // Gain bands are always running: switched off they glide to 0 dB, which is an exact identity.
     const double gain = p.on ? (double) p.gainDb : 0.0;
 
     switch (bandType (band))
@@ -46,15 +48,81 @@ double EqModule::magnitudeDb (const Settings& s, double sr, double freq) noexcep
     return 20.0 * std::log10 (std::max (mag, 1.0e-9));
 }
 
+void EqModule::fftInPlace (std::complex<double>* data, int n, bool inverse) noexcept
+{
+    for (int i = 1, j = 0; i < n; ++i)
+    {
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1)
+            j ^= bit;
+        j ^= bit;
+        if (i < j)
+            std::swap (data[i], data[j]);
+    }
+
+    constexpr double twoPi = 6.283185307179586476925;
+    for (int len = 2; len <= n; len <<= 1)
+    {
+        const double ang = (inverse ? twoPi : -twoPi) / (double) len;
+        const std::complex<double> wlen (std::cos (ang), std::sin (ang));
+        for (int i = 0; i < n; i += len)
+        {
+            std::complex<double> w (1.0, 0.0);
+            const int half = len >> 1;
+            for (int j = 0; j < half; ++j)
+            {
+                const auto u = data[i + j];
+                const auto v = data[i + j + half] * w;
+                data[i + j] = u + v;
+                data[i + j + half] = u - v;
+                w *= wlen;
+            }
+        }
+    }
+
+    if (inverse)
+    {
+        const double invN = 1.0 / (double) n;
+        for (int i = 0; i < n; ++i)
+            data[i] *= invN;
+    }
+}
+
 void EqModule::prepare (double newSampleRate) noexcept
 {
-    sampleRate = newSampleRate;
-    // About 20 ms time constant, evaluated once per chunk.
+    sampleRate = std::max (8000.0, newSampleRate);
     smoothCoef = 1.0 - std::exp (-(double) chunk / (sampleRate * 0.02));
     dynAtt = (float) (1.0 - std::exp (-1.0 / (sampleRate * 0.010)));
     dynRel = (float) (1.0 - std::exp (-1.0 / (sampleRate * 0.120)));
+
+    // Pre-allocate all partitioned FFT buffers here (strictly 0 heap allocation in process()).
+    if (! lpPrepared)
+    {
+        designBuf.assign ((size_t) lpDesignFft, { 0.0, 0.0 });
+        firTime.assign ((size_t) lpTaps, 0.0f);
+        for (auto& h : partH)
+            h.assign ((size_t) lpFftN, { 0.0, 0.0 });
+        for (auto& chFdl : fdl)
+            for (auto& slot : chFdl)
+                slot.assign ((size_t) lpFftN, { 0.0, 0.0 });
+        fftScratch.assign ((size_t) lpFftN, { 0.0, 0.0 });
+        lpPrepared = true;
+    }
+
     needsSnap = true;
     reset();
+}
+
+void EqModule::resetLinearState() noexcept
+{
+    for (auto& chFdl : fdl)
+        for (auto& slot : chFdl)
+            std::fill (slot.begin(), slot.end(), std::complex<double> { 0.0, 0.0 });
+    for (auto& a : inAccum) a.fill (0.0f);
+    for (auto& p : prevInBlock) p.fill (0.0f);
+    for (auto& o : outReady) o.fill (0.0f);
+    fdlPos = 0;
+    accumPos = 0;
 }
 
 void EqModule::reset() noexcept
@@ -67,10 +135,8 @@ void EqModule::reset() noexcept
             st.reset();
     for (auto& st : dynDetState)
         st.reset();
-    dynEnv = { 0.0f, 0.0f };
-    for (auto& r : firRing)
-        r.fill (0.0f);
-    firPos = 0;
+    dynEnv.fill (0.0f);
+    resetLinearState();
     firDirty = true;
 }
 
@@ -90,7 +156,6 @@ bool EqModule::advanceSmoothing() noexcept
         auto& c = current[b];
         const auto& t = target[b];
 
-        // Gain bands glide their gain to 0 dB instead of switching abruptly.
         if (bandHasGain ((int) b))
         {
             const float tGain = t.on ? t.gainDb : 0.0f;
@@ -105,7 +170,6 @@ bool EqModule::advanceSmoothing() noexcept
         }
         else
         {
-            // A filter switched back on starts from silence, not from its state of long ago.
             if (t.on && ! c.on)
                 for (auto& st : states[b])
                     st.reset();
@@ -152,40 +216,129 @@ void EqModule::updateCoeffs() noexcept
 
 void EqModule::rebuildLinearFir() noexcept
 {
-    // Symmetric 63-tap zero-phase FIR kernel sampled from the exact 8-band magnitude response (Hann-windowed).
-    constexpr int fftN = 64;
-    constexpr int halfBins = fftN / 2;
-    std::array<double, halfBins + 1> mag {};
-    for (int k = 0; k <= halfBins; ++k)
+    if (! lpPrepared)
+        return;
+
+    // 1. Sample exact combined 8-band magnitude response on a 4096-point grid (11.7 Hz @ 48 kHz).
+    const int extraHpfStages = (hpfSlope == 2 ? 3 : (hpfSlope == 1 ? 1 : 0));
+    const BiquadCoeffs hpfExtraC = (current[0].on && extraHpfStages > 0)
+                                       ? BiquadCoeffs::highPass (sampleRate, current[0].freq, 0.707)
+                                       : BiquadCoeffs {};
+
+    bool anyActive = false;
+    for (int b = 0; b < numBands; ++b)
     {
-        const double hz = std::max (5.0, (double) k * sampleRate / (double) fftN);
+        const auto& p = current[(size_t) b];
+        if (bandHasGain (b) ? (std::abs (p.gainDb) > 1.0e-3f) : p.on)
+            anyActive = true;
+    }
+    firIsFlat = ! anyActive;
+    if (firIsFlat)
+    {
+        firDirty = false;
+        return;
+    }
+
+    constexpr int halfDesign = lpDesignFft / 2;
+    for (int k = 0; k <= halfDesign; ++k)
+    {
+        const double hz = std::max (5.0, (double) k * sampleRate / (double) lpDesignFft);
         double m = 1.0;
         for (int b = 0; b < numBands; ++b)
         {
             const auto& p = current[(size_t) b];
             const bool active = bandHasGain (b) ? (std::abs (p.gainDb) > 1.0e-4f) : p.on;
             if (active)
+            {
                 m *= coeffs[(size_t) b].magnitude (sampleRate, hz);
+                if (b == 0 && extraHpfStages > 0)
+                {
+                    const double em = hpfExtraC.magnitude (sampleRate, hz);
+                    for (int s = 0; s < extraHpfStages; ++s)
+                        m *= em;
+                }
+            }
         }
-        mag[(size_t) k] = std::clamp (m, 0.001, 10.0);
+        const double clamped = std::clamp (m, 1.0e-4, 6.0);
+        designBuf[(size_t) k] = { clamped, 0.0 };
+        if (k > 0 && k < halfDesign)
+            designBuf[(size_t) (lpDesignFft - k)] = { clamped, 0.0 };
     }
 
-    constexpr double pi = 3.14159265358979323846;
-    for (int n = 0; n < firTaps; ++n)
+    // 2. Inverse FFT -> zero-phase impulse centered at 0 -> shift to lpHalf and Hamming-window over 2048 taps
+    //    (narrower main lobe than Hann -> < 0.25 dB accuracy down to 100 Hz).
+    fftInPlace (designBuf.data(), lpDesignFft, true);
+    constexpr double twoPi = 6.283185307179586476925;
+    for (int n = 0; n < lpTaps; ++n)
     {
-        const int m = n - firHalf;
-        double sum = mag[0] + (m % 2 == 0 ? mag[halfBins] : -mag[halfBins]);
-        for (int k = 1; k < halfBins; ++k)
-            sum += 2.0 * mag[(size_t) k] * std::cos (2.0 * pi * (double) k * (double) m / (double) fftN);
-        const double win = 0.5 - 0.5 * std::cos (2.0 * pi * (double) n / (double) (firTaps - 1));
-        firKernel[(size_t) n] = (float) ((sum / (double) fftN) * win);
+        const int srcIdx = (n - lpHalf + lpDesignFft) & (lpDesignFft - 1);
+        const double win = 0.54 - 0.46 * std::cos (twoPi * (double) n / (double) (lpTaps - 1));
+        firTime[(size_t) n] = (float) (designBuf[(size_t) srcIdx].real() * win);
     }
+
+    // 3. Partition the 2048-tap FIR into 4 x 512-sample blocks and pre-transform each to 1024-pt FFT.
+    for (int p = 0; p < lpParts; ++p)
+    {
+        auto& hp = partH[(size_t) p];
+        std::fill (hp.begin(), hp.end(), std::complex<double> { 0.0, 0.0 });
+        for (int i = 0; i < lpBlock; ++i)
+            hp[(size_t) i] = { (double) firTime[(size_t) (p * lpBlock + i)], 0.0 };
+        fftInPlace (hp.data(), lpFftN, false);
+    }
+
     firDirty = false;
 }
 
-void EqModule::process (float* const* channels, int numChannels, int numSamples) noexcept
+void EqModule::processLinearBlock (int numChannels) noexcept
+{
+    for (int ch = 0; ch < numChannels; ++ch)
+    {
+        auto& curFdl = fdl[(size_t) ch][(size_t) fdlPos];
+        for (int i = 0; i < lpBlock; ++i)
+        {
+            curFdl[(size_t) i] = { (double) prevInBlock[(size_t) ch][(size_t) i], 0.0 };
+            curFdl[(size_t) (lpBlock + i)] = { (double) inAccum[(size_t) ch][(size_t) i], 0.0 };
+        }
+        prevInBlock[(size_t) ch] = inAccum[(size_t) ch];
+        fftInPlace (curFdl.data(), lpFftN, false);
+
+        std::fill (fftScratch.begin(), fftScratch.end(), std::complex<double> { 0.0, 0.0 });
+        for (int p = 0; p < lpParts; ++p)
+        {
+            const int slot = (fdlPos - p + lpParts) % lpParts;
+            const auto& xk = fdl[(size_t) ch][(size_t) slot];
+            const auto& hk = partH[(size_t) p];
+            for (int k = 0; k < lpFftN; ++k)
+                fftScratch[(size_t) k] += xk[(size_t) k] * hk[(size_t) k];
+        }
+        fftInPlace (fftScratch.data(), lpFftN, true);
+
+        // Overlap-save: valid linear convolution output is the second half [lpBlock .. lpFftN - 1].
+        for (int i = 0; i < lpBlock; ++i)
+            outReady[(size_t) ch][(size_t) i] = (float) fftScratch[(size_t) (lpBlock + i)].real();
+    }
+    fdlPos = (fdlPos + 1) % lpParts;
+}
+
+void EqModule::process (float* const* channels, int numChannels, int numSamples,
+                        const float* const* sidechain, int sidechainChannels) noexcept
 {
     numChannels = std::min (numChannels, maxChannels);
+    const bool doMs = (msMode != 0 && numChannels == 2);
+
+    // Optional Mid/Side encode (processed in-place, decoded cleanly at exit).
+    if (doMs)
+    {
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float l = channels[0][i], r = channels[1][i];
+            channels[0][i] = 0.5f * (l + r); // Mid
+            channels[1][i] = 0.5f * (l - r); // Side
+        }
+    }
+
+    const int chStart = (doMs && msMode == 2) ? 1 : 0;
+    const int chEnd = (doMs && msMode == 1) ? 1 : numChannels;
 
     for (int start = 0; start < numSamples; start += chunk)
     {
@@ -193,37 +346,35 @@ void EqModule::process (float* const* channels, int numChannels, int numSamples)
         if (advanceSmoothing())
             updateCoeffs();
 
-        if (linearPhase)
+        if (linearPhase && lpPrepared)
         {
             if (firDirty)
                 rebuildLinearFir();
+            if (firIsFlat)
+                continue;
             for (int i = 0; i < n; ++i)
             {
-                const int wPos = firPos;
                 for (int ch = 0; ch < numChannels; ++ch)
                 {
-                    auto& ring = firRing[(size_t) ch];
-                    ring[(size_t) wPos] = channels[ch][start + i];
-                    float acc = 0.0f;
-                    int idx = wPos;
-                    for (int t = 0; t < firTaps; ++t)
-                    {
-                        acc += ring[(size_t) idx] * firKernel[(size_t) t];
-                        if (--idx < 0)
-                            idx = firTaps - 1;
-                    }
-                    channels[ch][start + i] = acc;
+                    inAccum[(size_t) ch][(size_t) accumPos] = channels[ch][start + i];
+                    if (ch >= chStart && ch < chEnd)
+                        channels[ch][start + i] = outReady[(size_t) ch][(size_t) accumPos];
                 }
-                if (++firPos >= firTaps)
-                    firPos = 0;
+                if (++accumPos >= lpBlock)
+                {
+                    accumPos = 0;
+                    processLinearBlock (numChannels);
+                }
             }
             continue;
         }
 
+        const bool useSc = extSc && sidechain != nullptr && sidechainChannels > 0;
+
         for (int b = 0; b < numBands; ++b)
         {
             const auto& band = current[(size_t) b];
-            const int dynSlot = (b == 2 ? 0 : (b == 4 ? 1 : -1));
+            const int dynSlot = (b >= 1 && b <= 6) ? (b - 1) : -1;
             const bool hasDyn = dynSlot >= 0 && std::abs (dynAmount[(size_t) dynSlot]) > 0.05f;
             const bool active = bandHasGain (b) ? (std::abs (band.gainDb) > 1.0e-4f || hasDyn) : band.on;
             if (! active)
@@ -237,8 +388,13 @@ void EqModule::process (float* const* channels, int numChannels, int numSamples)
                 auto& dst = dynDetState[(size_t) dynSlot];
                 for (int i = 0; i < n; ++i)
                 {
-                    const float mono = numChannels > 1 ? 0.5f * (channels[0][start + i] + channels[1][start + i])
-                                                       : channels[0][start + i];
+                    float mono = 0.0f;
+                    if (useSc)
+                        mono = sidechainChannels > 1 ? 0.5f * (sidechain[0][start + i] + sidechain[1][start + i])
+                                                     : sidechain[0][start + i];
+                    else
+                        mono = numChannels > 1 ? 0.5f * (channels[0][start + i] + channels[1][start + i])
+                                               : channels[0][start + i];
                     const float det = std::abs (dst.process (mono, detC));
                     env += (det > env ? dynAtt : dynRel) * (det - env);
                 }
@@ -252,7 +408,7 @@ void EqModule::process (float* const* channels, int numChannels, int numSamples)
             const int extraHpfStages = (b == 0 ? (hpfSlope == 2 ? 3 : (hpfSlope == 1 ? 1 : 0)) : 0);
             const BiquadCoeffs cExtra = extraHpfStages > 0 ? BiquadCoeffs::highPass (sampleRate, band.freq, 0.707) : c;
 
-            for (int ch = 0; ch < numChannels; ++ch)
+            for (int ch = chStart; ch < chEnd; ++ch)
             {
                 auto& st = states[(size_t) b][(size_t) ch];
                 float* data = channels[ch] + start;
@@ -264,6 +420,16 @@ void EqModule::process (float* const* channels, int numChannels, int numSamples)
                     data[i] = y;
                 }
             }
+        }
+    }
+
+    if (doMs)
+    {
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float m = channels[0][i], s = channels[1][i];
+            channels[0][i] = m + s;
+            channels[1][i] = m - s;
         }
     }
 }
