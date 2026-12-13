@@ -46,7 +46,18 @@ public:
     void reset() noexcept override { comp.reset(); }
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
-        comp.setParams ({ v[0], v[1], v[2], v[3], v[4], v[5], v[6] / 100.0f, choiceIndex (v[7], 2) == 1 });
+        const int modeIdx = choiceIndex (v[7], 4);
+        Compressor::Params p;
+        p.thresholdDb = v[0];
+        p.ratio = v[1];
+        p.attackMs = v[2];
+        p.releaseMs = v[3];
+        p.kneeDb = v[4];
+        p.makeupDb = v[5];
+        p.mix = v[6] / 100.0f;
+        p.fetMode = (modeIdx == 1);
+        p.circuit = (Compressor::Circuit) modeIdx;
+        comp.setParams (p);
         comp.process (ch, nch, n);
         pushMeterMax (comp.popGainReductionDb());
     }
@@ -122,7 +133,7 @@ ModuleInfo makeCompressorInfo()
                  P::db ("comp_knee", "Comp Knee", "Knee", 0.0f, 24.0f, 6.0f),
                  P::db ("comp_makeup", "Comp Makeup", "Makeup", -12.0f, 24.0f, 0.0f),
                  P::pct ("comp_mix", "Comp Mix", "Mix", 0.0f, 100.0f, 100.0f),
-                 P::choice ("comp_mode", "Comp Mode", "Mode", "Classic|FET", 0),
+                 P::choice ("comp_mode", "Comp Mode", "Mode", "Classic|FET|Opto|Vari-Mu", 0),
              },
              [] { return std::make_unique<CompAdapter>(); }, MeterKind::GainReduction };
 }

@@ -14,7 +14,7 @@ class PitchDetector
 public:
     static constexpr float minHz = 70.0f, maxHz = 1000.0f;
 
-    void prepare (double sampleRate);
+    void prepare (double sampleRate, bool lowLatency = false);
     void reset() noexcept;
 
     // Returns true when a new estimate is ready.
@@ -43,6 +43,8 @@ private:
     float prevIn = 0.0f;
     int zcrCount = 0;
     float lastGoodTau = 0.0f;
+    float lastGoodMidi = -1.0f;
+    int unvoicedRun = 0;
 
     bool voiced = false;
     float hz = 0.0f, period = 0.0f, confidence = 0.0f;
@@ -61,7 +63,8 @@ public:
     static constexpr int ratioHistory = 64;
 
     // sourceChannels: 1 (mono analysis + mono grains) or 2 (grains per channel).
-    void prepare (double sampleRate, int sourceChannels, int numVoices);
+    // lowLatency: true for ~13.5 ms live vocal monitoring (<= 15 ms), false for 42.7 ms studio mode.
+    void prepare (double sampleRate, int sourceChannels, int numVoices, bool lowLatency = false);
     void reset() noexcept;
 
     int getLatencySamples() const noexcept { return latency; }

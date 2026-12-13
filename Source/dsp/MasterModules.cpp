@@ -2,6 +2,7 @@
 
 #include "DspUtil.h"
 #include "Modules.h"
+#include "Oversampler.h"
 
 namespace ttmix::dsp
 {
@@ -629,7 +630,7 @@ ModuleInfo makeRefMatchInfo()
              [] { return std::make_unique<ReferenceMatch>(); }, MeterKind::None };
 }
 
-// ---- Master Clipper (soft/hard clip before limiter, 2x oversampled, fixed 1-sample latency) ----
+// ---- Master Clipper (soft/hard clip before limiter, 4x polyphase IIR oversampled, zero latency) ----
 
 namespace
 {
@@ -647,25 +648,100 @@ public:
     }
     void reset() noexcept override
     {
-        prevIn = { 0.0f, 0.0f };
-        prevOut = { 0.0f, 0.0f };
+        for (auto& o : os)
+            o.reset();
+        for (auto& a : adaa)
+            a.reset();
         driveS.snap (-1.0f);
     }
-    int getLatencySamples() const noexcept override { return 1; }
+    int getLatencySamples() const noexcept override { return 0; }
 
-    static float shape (float x, float c, float soft) noexcept
+    static double clipF (double x, double soft) noexcept
     {
-        const float ax = std::abs (x);
-        if (ax <= c * (1.0f - 0.5f * soft))
+        // Unit-ceiling normalized soft/hard clipper (ceiling c = 1.0); scaled by osCeil outside.
+        const double ax = std::abs (x);
+        const double k = 1.0 - 0.5 * soft;
+        if (ax <= k)
             return x;
-        const float sign = x >= 0.0f ? 1.0f : -1.0f;
-        if (soft < 0.01f)
-            return sign * std::min (ax, c);
-        const float kneeStart = c * (1.0f - 0.5f * soft);
-        const float span = std::max (1.0e-5f, c - kneeStart);
-        const float over = (ax - kneeStart) / span;
-        return sign * (kneeStart + span * std::tanh (over));
+        const double sign = x >= 0.0 ? 1.0 : -1.0;
+        if (soft < 0.01)
+            return sign * std::min (ax, 1.0);
+        const double s = std::max (1.0e-5, 1.0 - k);
+        return sign * (k + s * std::tanh ((ax - k) / s));
     }
+
+    static double clipAF1 (double x, double soft) noexcept
+    {
+        const double ax = std::abs (x);
+        const double k = 1.0 - 0.5 * soft;
+        if (ax <= k)
+            return 0.5 * x * x;
+        const double d = ax - k;
+        if (soft < 0.01)
+            return 0.5 * k * k + d;
+        const double s = std::max (1.0e-5, 1.0 - k);
+        return 0.5 * k * k + k * d + s * s * adaa_math::logCosh (d / s);
+    }
+
+    static double clipAF2 (double x, double soft) noexcept
+    {
+        const double ax = std::abs (x);
+        const double k = 1.0 - 0.5 * soft;
+        if (ax <= k)
+            return (1.0 / 6.0) * x * x * x;
+        const double sign = x >= 0.0 ? 1.0 : -1.0;
+        const double d = ax - k;
+        if (soft < 0.01)
+            return sign * ((1.0 / 6.0) * k * k * k + 0.5 * k * k * d + 0.5 * d * d);
+        const double s = std::max (1.0e-5, 1.0 - k);
+        return sign * ((1.0 / 6.0) * k * k * k + 0.5 * k * k * d + 0.5 * k * d * d
+                       + s * s * s * adaa_math::tanhF2 (d / s));
+    }
+
+    struct ClipAdaa2
+    {
+        double x1 = 0.0, x2 = 0.0, f2_1 = 0.0, d1Prev = 0.0;
+        double lastSoft = -1.0;
+
+        void reset() noexcept { x1 = x2 = f2_1 = d1Prev = 0.0; lastSoft = -1.0; }
+
+        double process (double x, double soft) noexcept
+        {
+            if (std::abs (soft - lastSoft) > 1.0e-4)
+            {
+                lastSoft = soft;
+                f2_1 = clipAF2 (x1, soft);
+                const double dxp = x1 - x2;
+                d1Prev = std::abs (dxp) > 1.0e-5 ? (f2_1 - clipAF2 (x2, soft)) / dxp
+                                                 : clipAF1 (0.5 * (x1 + x2), soft);
+            }
+            static constexpr double kEps = 1.0e-5;
+            const double f2 = clipAF2 (x, soft);
+            const double dx1 = x - x1;
+            const double d1 = std::abs (dx1) > kEps ? (f2 - f2_1) / dx1
+                                                    : clipAF1 (0.5 * (x + x1), soft);
+            const double dx2 = x - x2;
+            double y = 0.0;
+            if (std::abs (dx2) > kEps)
+            {
+                y = 2.0 * (d1 - d1Prev) / dx2;
+            }
+            else
+            {
+                const double xBar = 0.5 * (x + x2);
+                const double dxb = xBar - x1;
+                if (std::abs (dxb) > kEps)
+                    y = 2.0 * (clipAF1 (xBar, soft) - (clipAF2 (xBar, soft) - f2_1) / dxb) / dxb;
+                else
+                    y = clipF (0.5 * (xBar + x1), soft);
+            }
+            x2 = x1;
+            x1 = x;
+            f2_1 = f2;
+            d1Prev = d1;
+            return y;
+        }
+    };
 
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
@@ -679,7 +755,7 @@ public:
         ceilS.set (dbToGain (v[ceiling]));
         mixS.set (v[mix] / 100.0f);
 
-        const float soft = clampf (v[softness] / 100.0f, 0.0f, 1.0f);
+        const double soft = (double) clampf (v[softness] / 100.0f, 0.0f, 1.0f);
         const int nc = std::min (nch, 2);
         float maxClipDb = 0.0f;
 
@@ -688,24 +764,19 @@ public:
             const float drv = driveS.next();
             const float ceil = ceilS.next();
             const float m = mixS.next();
+            // Slight Gibbs-ringing ceiling margin for sharp hard-clip downsampling (zero post-aliasing).
+            const double osCeil = std::max (1.0e-5, (double) ceil * (1.0 - 0.07 * (1.0 - soft)));
+            const double normDrive = (double) drv / osCeil;
 
             for (int c = 0; c < nc; ++c)
             {
                 const float x = ch[c][i];
-                const float xPrev = prevIn[(size_t) c];
-                prevIn[(size_t) c] = x;
+                const float wet = (float) (os[(size_t) c].processSample ((double) x, [&] (double s) noexcept {
+                    return adaa[(size_t) c].process (s * normDrive, soft);
+                }) * osCeil);
+                ch[c][i] = x + (wet - x) * m;
 
-                // 2x linear oversampling + half-band averaging (1-sample fixed latency).
-                const float mid = 0.5f * (xPrev + x);
-                const float y0 = shape (xPrev * drv, ceil, soft);
-                const float y1 = shape (mid * drv, ceil, soft);
-                const float wet = 0.5f * (prevOut[(size_t) c] + 0.5f * (y0 + y1));
-                prevOut[(size_t) c] = 0.5f * (y0 + y1);
-
-                const float dry = xPrev;
-                ch[c][i] = dry + (wet - dry) * m;
-
-                const float peak = std::abs (xPrev * drv);
+                const float peak = std::abs (x * drv);
                 if (peak > ceil)
                     maxClipDb = std::max (maxClipDb, gainToDb (peak / std::max (ceil, 1.0e-5f)));
             }
@@ -714,14 +785,15 @@ public:
     }
 
 private:
-    std::array<float, 2> prevIn { 0.0f, 0.0f }, prevOut { 0.0f, 0.0f };
+    std::array<Oversampler4x, 2> os;
+    std::array<ClipAdaa2, 2> adaa;
     Smooth driveS, ceilS, mixS;
 };
 } // namespace
 
 ModuleInfo makeClipperInfo()
 {
-    return { "clipper", "Clipper", "Clipper", "C\xe1\xba\xaft \xc4\x91\xe1\xbb\x89nh m\xe1\xbb\x81m/c\xe1\xbb\xa9ng tr\xc6\xb0\xe1\xbb\x9b" "c Limiter \xc4\x91\xe1\xbb\x83 \xc4\x91\xe1\xba\xa9y \xc4\x91\xe1\xbb\x99 to s\xe1\xba\xa1" "ch h\xc6\xa1n (2x OS)",
+    return { "clipper", "Clipper", "Clipper", "C\xe1\xba\xaft \xc4\x91\xe1\xbb\x89nh m\xe1\xbb\x81m/c\xe1\xbb\xa9ng tr\xc6\xb0\xe1\xbb\x9b" "c Limiter \xc4\x91\xe1\xbb\x83 \xc4\x91\xe1\xba\xa9y \xc4\x91\xe1\xbb\x99 to s\xe1\xba\xa1" "ch h\xc6\xa1n (4x OS)",
              Category::Master, "clipper_on", true,
              {
                  P::db ("clip_drive", "Clipper Drive", "Drive", 0.0f, 18.0f, 0.0f),

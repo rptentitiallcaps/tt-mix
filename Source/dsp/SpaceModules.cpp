@@ -326,23 +326,46 @@ private:
     float open = 0.0f, openAtt = 0.0f, openRel = 0.0f;
 };
 
-// ---- Reverb (8-line feedback delay network) -----------------------------------------
+// ---- Reverb (16-line orthogonal Hadamard feedback delay network) --------------------
 
 class Reverb final : public ModuleDsp
 {
 public:
     enum { predelay, size, decay, damping, lowCut, width, wet };
 
-    static constexpr int numLines = 8;
-    static constexpr float baseMs[numLines] = { 29.7f, 37.1f, 41.1f, 43.7f, 53.3f, 59.9f, 67.3f, 73.1f };
+    static constexpr int numLines = 16;
+    static constexpr float baseMs[numLines] = {
+        23.1f, 26.3f, 29.7f, 33.1f, 37.1f, 41.1f, 43.7f, 47.9f,
+        53.3f, 59.9f, 64.1f, 67.3f, 73.1f, 79.7f, 83.9f, 89.7f
+    };
     static constexpr float diffMs[4] = { 4.7f, 3.6f, 12.7f, 9.3f };
+
+    // Orthogonal 16x16 Walsh-Hadamard transform (H^T H = I_16, exact energy conservation).
+    static void fwht16 (std::array<float, numLines>& x) noexcept
+    {
+        for (int step = 1; step < numLines; step <<= 1)
+        {
+            for (int i = 0; i < numLines; i += step * 2)
+            {
+                for (int j = 0; j < step; ++j)
+                {
+                    const float a = x[(size_t) (i + j)];
+                    const float b = x[(size_t) (i + j + step)];
+                    x[(size_t) (i + j)] = a + b;
+                    x[(size_t) (i + j + step)] = a - b;
+                }
+            }
+        }
+        for (float& v : x)
+            v *= 0.25f; // 1 / sqrt(16)
+    }
 
     void prepare (double sr, int, int) override
     {
         sampleRate = sr;
         pre.prepare ((int) (sr * 0.25) + 8);
         for (auto& l : lines)
-            l.prepare ((int) (sr * 0.16) + 8);
+            l.prepare ((int) (sr * 0.20) + 16);
         for (int k = 0; k < 4; ++k)
             diff[(size_t) k].prepare ((int) (sr * diffMs[k] * 0.001) + 8);
         sizeS.setTime (sr, 250.0);
@@ -363,6 +386,7 @@ public:
         sizeS.snap (-1.0f);
         lastLow = -1.0f;
         lfo = 0.0;
+        lfo2 = 0.23;
         duckEnv = 0.0f;
     }
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
@@ -413,33 +437,47 @@ public:
                 x = y;
             }
 
-            // Valhalla-style quadrature LFO modulation across 4 FDN lines + vocal auto-ducking.
+            // Dual-rate quadrature LFO modulation across 8 of 16 FDN lines for smooth lush decay.
             std::array<float, numLines> out {};
-            float sum = 0.0f;
-            lfo += 0.65 / sampleRate;
-            if (lfo >= 1.0)
-                lfo -= 1.0;
-            const float modSin = 7.5f * (float) std::sin (kTwoPi * lfo);
-            const float modCos = 6.5f * (float) std::cos (kTwoPi * lfo);
+            lfo += 0.63 / sampleRate;
+            lfo2 += 0.89 / sampleRate;
+            if (lfo >= 1.0) lfo -= 1.0;
+            if (lfo2 >= 1.0) lfo2 -= 1.0;
+            const float s1 = 7.0f * (float) std::sin (kTwoPi * lfo);
+            const float c1 = 6.2f * (float) std::cos (kTwoPi * lfo);
+            const float s2 = 5.5f * (float) std::sin (kTwoPi * lfo2);
+            const float c2 = 5.0f * (float) std::cos (kTwoPi * lfo2);
+
             for (int k = 0; k < numLines; ++k)
             {
-                const float mOff = (k == 1) ? modSin : (k == 3) ? modCos : (k == 5) ? -modCos : (k == 6) ? -modSin : 0.0f;
-                const float len = baseMs[k] * sf * msToSamples + mOff;
+                float mOff = 0.0f;
+                switch (k)
+                {
+                    case 1:  mOff =  s1; break;
+                    case 3:  mOff =  c1; break;
+                    case 5:  mOff = -s1; break;
+                    case 7:  mOff = -c1; break;
+                    case 9:  mOff =  s2; break;
+                    case 11: mOff =  c2; break;
+                    case 13: mOff = -s2; break;
+                    case 15: mOff = -c2; break;
+                    default: break;
+                }
+                const float len = std::max (4.0f, baseMs[k] * sf * msToSamples + mOff);
                 const float g = gains[(size_t) k];
                 float y = lines[(size_t) k].read (len - 1.0f);
                 damp[(size_t) k] += dampCoef * (y - damp[(size_t) k]);
                 if (std::abs (damp[(size_t) k]) < 1.0e-18f)
                     damp[(size_t) k] = 0.0f;
-                y = damp[(size_t) k] * g;
-                out[(size_t) k] = y;
-                sum += y;
+                out[(size_t) k] = damp[(size_t) k] * g;
             }
 
-            // Householder feedback matrix keeps energy and mixes every line into every other.
-            const float h = sum * (2.0f / numLines);
+            // Orthogonal 16x16 Hadamard feedback mixing (energy-preserving).
+            std::array<float, numLines> mixed = out;
+            fwht16 (mixed);
             for (int k = 0; k < numLines; ++k)
             {
-                const float vIn = out[(size_t) k] - h + x * ((k & 1) ? -0.5f : 0.5f);
+                const float vIn = mixed[(size_t) k] + x * ((k & 1) ? -0.35355339f : 0.35355339f);
                 lines[(size_t) k].push (std::abs (vIn) < 1.0e-18f ? 0.0f : vIn);
             }
 
@@ -451,8 +489,8 @@ public:
                 duckEnv = 0.0f;
             const float duckGain = 1.0f / (1.0f + duckEnv * 1.35f);
 
-            const float l = (out[0] - out[2] + out[4] - out[6]) * 0.5f;
-            const float r = (out[1] - out[3] + out[5] - out[7]) * 0.5f;
+            const float l = (out[0] - out[2] + out[4] - out[6] + out[8] - out[10] + out[12] - out[14]) * 0.35355339f;
+            const float r = (out[1] - out[3] + out[5] - out[7] + out[9] - out[11] + out[13] - out[15]) * 0.35355339f;
             const float w = widthS.next();
             const float mid = 0.5f * (l + r), side = 0.5f * (l - r) * w;
             const float effWet = wetS.cur * duckGain;
@@ -474,7 +512,7 @@ private:
     Biquad lowCutF;
     Smooth sizeS, preS, wetS, widthS;
     float lastLow = -1.0f;
-    double lfo = 0.0;
+    double lfo = 0.0, lfo2 = 0.23;
     float duckEnv = 0.0f;
 };
 } // namespace
@@ -527,7 +565,7 @@ ModuleInfo makeThrowInfo()
 
 ModuleInfo makeReverbInfo()
 {
-    return { "reverb", "Reverb", "Reverb", "Reverb FDN 8 \xc4\x91\xc6\xb0\xe1\xbb\x9dng: ph\xc3\xb2ng nh\xe1\xbb\x8f \xc4\x91\xe1\xba\xbfn hall l\xe1\xbb\x9bn, pre-delay, c\xe1\xba\xaft tr\xe1\xba\xa7m", Category::Space, "reverb_on", true,
+    return { "reverb", "Reverb", "Reverb", "Reverb FDN 16 \xc4\x91\xc6\xb0\xe1\xbb\x9dng Hadamard: ph\xc3\xb2ng nh\xe1\xbb\x8f \xc4\x91\xe1\xba\xbfn hall l\xe1\xbb\x9bn, pre-delay, c\xe1\xba\xaft tr\xe1\xba\xa7m", Category::Space, "reverb_on", true,
              {
                  P::ms ("reverb_predelay", "Reverb Pre-delay", "Pre-delay", 0.0f, 200.0f, 20.0f, 40.0f),
                  P::pct ("reverb_size", "Reverb Size", "Size", 0.0f, 100.0f, 50.0f),

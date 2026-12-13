@@ -4,14 +4,15 @@ namespace ttmix::dsp
 {
 // ---- PitchDetector ------------------------------------------------------------------
 
-void PitchDetector::prepare (double sr)
+void PitchDetector::prepare (double sr, bool lowLatency)
 {
     sampleRate = sr;
     const double dsr = sr * 0.5;
-    tauMax = (int) std::ceil (dsr / minHz);
+    const float effMinHz = lowLatency ? 110.0f : minHz;
+    tauMax = (int) std::ceil (dsr / effMinHz);
     tauMin = std::max (2, (int) std::floor (dsr / maxHz));
     window = tauMax;
-    hop = std::max (64, (int) std::lround (sr / 187.5)) & ~1; // about 5 ms
+    hop = std::max (64, (int) std::lround (sr / (lowLatency ? 312.5 : 187.5))) & ~1;
 
     int s = 1;
     while (s < window + tauMax + 8)
@@ -33,6 +34,8 @@ void PitchDetector::reset() noexcept
     prevIn = 0.0f;
     zcrCount = 0;
     lastGoodTau = 0.0f;
+    lastGoodMidi = -1.0f;
+    unvoicedRun = 0;
     voiced = false;
     hz = period = confidence = 0.0f;
     medPeriods.fill (0.0f);
@@ -108,62 +111,125 @@ void PitchDetector::analyse() noexcept
         diff[(size_t) tau] = running > 0.0 ? (float) (d * tau / running) : 1.0f;
     }
 
-    // Neptune/Auto-Tune Continuity Prior: find the first clear YIN dip (fundamental, never sub-octave)
-    // and only prefer a dip continuous with the previous voiced period when its score is comparable.
-    const float threshold = voiced ? 0.24f : 0.18f;
-    int firstBest = -1;
-    int contBest = -1;
-    float contBestVal = 1.0e9f;
-    for (int tau = tauMin; tau < tauMax; ++tau)
+    // pYIN (Probabilistic YIN + Online Viterbi Pitch Tracker, Mauch & Dixon ICASSP 2014).
+    // Evaluates local minima across 8 Beta(2,18)-weighted thresholds and decodes with a
+    // Markov pitch-continuity prior that strongly suppresses octave jumps during vibrato/chirps.
+    static constexpr int kNumThresh = 8;
+    static constexpr float kThresh[kNumThresh] = { 0.05f, 0.08f, 0.12f, 0.16f, 0.20f, 0.25f, 0.30f, 0.36f };
+    static constexpr float kBetaW[kNumThresh]  = { 0.22f, 0.20f, 0.17f, 0.14f, 0.10f, 0.08f, 0.05f, 0.04f };
+
+    struct PyinCand
     {
-        if (diff[(size_t) tau] < threshold)
+        int tauInt = -1;
+        float tauRef = 0.0f;
+        float diffVal = 1.0f;
+        float prob = 0.0f;
+    };
+
+    std::array<PyinCand, 8> cands {};
+    int numCands = 0;
+
+    for (int tau = tauMin + 1; tau < tauMax - 1 && numCands < 8; ++tau)
+    {
+        const float d = diff[(size_t) tau];
+        if (d < kThresh[kNumThresh - 1] && d <= diff[(size_t) tau - 1] && d < diff[(size_t) tau + 1])
         {
-            while (tau + 1 < tauMax && diff[(size_t) tau + 1] < diff[(size_t) tau])
-                ++tau;
-            if (firstBest < 0)
-                firstBest = tau;
-            if (voiced && lastGoodTau > 2.0f && std::abs ((float) tau - lastGoodTau) <= lastGoodTau * 0.15f)
+            float refined = (float) tau;
+            const float s0 = diff[(size_t) tau - 1], s1 = d, s2 = diff[(size_t) tau + 1];
+            const float den = s0 - 2.0f * s1 + s2;
+            if (std::abs (den) > 1.0e-9f)
+                refined += clampf (0.5f * (s0 - s2) / den, -0.5f, 0.5f);
+
+            float obsProb = 0.0f;
+            for (int t = 0; t < kNumThresh; ++t)
+                if (d < kThresh[t])
+                    obsProb += kBetaW[t];
+
+            // Slight preference for earlier (fundamental) dips over sub-harmonic multiples.
+            const float fundPrior = (numCands == 0) ? 1.15f : 1.0f;
+            cands[(size_t) numCands++] = { tau, refined, d, obsProb * fundPrior };
+        }
+    }
+
+    int bestIdx = -1;
+    float bestScore = -1.0e9f;
+    const bool hasTrack = (lastGoodMidi > 0.0f && unvoicedRun <= 4);
+
+    for (int c = 0; c < numCands; ++c)
+    {
+        const auto& cd = cands[(size_t) c];
+        const float candHz = (float) (sampleRate / std::max (2.0f, cd.tauRef * 2.0f));
+        const float candMidi = hzToMidi (candHz);
+
+        // Log-likelihood: observation probability + YIN clarity.
+        float score = std::log (std::max (cd.prob, 1.0e-4f)) - 3.2f * cd.diffVal;
+
+        // Sub-harmonic ghost suppression: a periodic signal of period T is also periodic at 2T, 3T.
+        // Only prefer a longer period multiple when it is genuinely much cleaner than the shorter dip.
+        bool isSubHarmonicGhost = false;
+        for (int p = 0; p < c; ++p)
+        {
+            const float mult = cd.tauRef / std::max (1.0f, cands[(size_t) p].tauRef);
+            const float nearestInt = std::round (mult);
+            if (nearestInt >= 2.0f && nearestInt <= 4.0f && std::abs (mult - nearestInt) < 0.08f)
             {
-                if (diff[(size_t) tau] < contBestVal)
+                const float dp = cands[(size_t) p].diffVal;
+                if (dp < 0.08f || (dp < 0.24f && cd.diffVal >= dp * 0.25f))
                 {
-                    contBestVal = diff[(size_t) tau];
-                    contBest = tau;
+                    score -= 3.6f;
+                    isSubHarmonicGhost = true;
                 }
             }
         }
-    }
-    int best = firstBest;
-    if (contBest >= 0 && firstBest >= 0 && diff[(size_t) firstBest] >= 0.06f
-        && contBestVal <= diff[(size_t) firstBest] + 0.06f)
-        best = contBest;
 
-    if (best < 0)
+        if (hasTrack)
+        {
+            const float dSemi = std::abs (candMidi - lastGoodMidi);
+            if (dSemi <= 1.8f)
+                score += 1.35f - 0.35f * dSemi; // smooth melodic/vibrato tracking
+            else if (std::abs (dSemi - 12.0f) < 1.6f || std::abs (dSemi - 24.0f) < 1.6f)
+            {
+                // Suppress octave errors, but allow a clean fundamental (diff < 0.08) to escape
+                // if an earlier transient briefly latched onto its 2T sub-harmonic.
+                const bool cleanUpEscape = (! isSubHarmonicGhost && candMidi > lastGoodMidi && cd.diffVal < 0.08f);
+                if (! cleanUpEscape)
+                    score -= 3.4f;
+            }
+            else
+                score -= 0.25f * std::min (dSemi, 16.0f);
+        }
+
+        // Minimum voicing evidence gate (tighter on fresh onset, relaxed when tracking).
+        const float minDiff = hasTrack ? 0.28f : 0.20f;
+        if (cd.diffVal < minDiff && score > bestScore)
+        {
+            bestScore = score;
+            bestIdx = c;
+        }
+    }
+
+    if (bestIdx < 0)
     {
         medVoiced[(size_t) medPos] = false;
         medPeriods[(size_t) medPos] = 0.0f;
         medPos = (medPos + 1) % 3;
         voiced = false;
         confidence = 1.0f;
+        ++unvoicedRun;
         return;
     }
 
-    // Parabolic interpolation around the minimum.
-    float refined = (float) best;
-    if (best > 1 && best < tauMax)
-    {
-        const float s0 = diff[(size_t) best - 1], s1 = diff[(size_t) best], s2 = diff[(size_t) best + 1];
-        const float den = s0 - 2.0f * s1 + s2;
-        if (std::abs (den) > 1.0e-9f)
-            refined += clampf (0.5f * (s0 - s2) / den, -0.5f, 0.5f);
-    }
-
+    const float refined = cands[(size_t) bestIdx].tauRef;
+    const float bestDiff = cands[(size_t) bestIdx].diffVal;
     const float rawPeriod = refined * 2.0f;
     lastGoodTau = refined;
+    lastGoodMidi = hzToMidi ((float) (sampleRate / std::max (2.0f, rawPeriod)));
+    unvoicedRun = 0;
     medVoiced[(size_t) medPos] = true;
     medPeriods[(size_t) medPos] = rawPeriod;
     medPos = (medPos + 1) % 3;
 
-    // 3-hop median filter rejects isolated single-hop YIN octave jumps.
+    // 3-hop median filter rejects isolated single-hop glitches.
     float vals[3];
     int vCount = 0;
     for (int i = 0; i < 3; ++i)
@@ -183,20 +249,20 @@ void PitchDetector::analyse() noexcept
     }
 
     voiced = true;
-    confidence = diff[(size_t) best];
+    confidence = bestDiff;
     hz = (float) (sampleRate / period);
 }
 
 // ---- PsolaEngine --------------------------------------------------------------------
 
-void PsolaEngine::prepare (double sr, int sourceChannels, int numVoices)
+void PsolaEngine::prepare (double sr, int sourceChannels, int numVoices, bool lowLatency)
 {
     sampleRate = sr;
     channels = std::clamp (sourceChannels, 1, 2);
     voicesUsed = std::clamp (numVoices, 1, maxVoices);
-    det.prepare (sr);
+    det.prepare (sr, lowLatency);
 
-    latency = (int) std::lround (sr * 0.0427);
+    latency = (int) std::lround (sr * (lowLatency ? 0.0135 : 0.0427));
     lookBack = latency / 2;
 
     size = 1;

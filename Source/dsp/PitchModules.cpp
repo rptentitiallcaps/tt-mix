@@ -3,6 +3,8 @@
 #include "Modules.h"
 #include "Pitch.h"
 
+#include <atomic>
+
 namespace ttmix::dsp
 {
 namespace
@@ -12,30 +14,50 @@ namespace
 class PitchCorrection final : public ModuleDsp
 {
 public:
-    enum { key, scale, mode, speed, humanize, midi, mix };
+    enum { key, scale, mode, speed, humanize, midi, mix, live };
 
     void prepare (double sr, int, int numChannels) override
     {
         sampleRate = sr;
         channels = std::clamp (numChannels, 1, 2);
-        engine.prepare (sr, channels, 1);
+        engine.prepare (sr, channels, 1, false);
+        liveEngine.prepare (sr, channels, 1, true); // <= 15 ms live vocal monitoring (13.5 ms)
         mixS.setTime (sr, 20.0);
         reset();
     }
     void reset() noexcept override
     {
         engine.reset();
+        liveEngine.reset();
         correction = 0.0f;
         average = -1.0f;
         notePitch = -1.0f;
         previous = -1.0f;
         lockedTarget = -1;
+        lastLive = false;
+        liveActive.store (false, std::memory_order_relaxed);
         mixS.snap (-1.0f);
     }
-    int getLatencySamples() const noexcept override { return engine.getLatencySamples(); }
+    int getLatencySamples() const noexcept override
+    {
+        return liveActive.load (std::memory_order_relaxed) ? liveEngine.getLatencySamples()
+                                                           : engine.getLatencySamples();
+    }
 
     void process (const float* v, const ProcessContext& ctx, float* const* ch, int nch, int n) noexcept override
     {
+        const bool useLive = isOn (v[live]);
+        if (useLive != lastLive)
+        {
+            lastLive = useLive;
+            liveActive.store (useLive, std::memory_order_relaxed);
+            (useLive ? liveEngine : engine).reset();
+            correction = 0.0f;
+            average = notePitch = previous = -1.0f;
+            lockedTarget = -1;
+        }
+        auto& eng = useLive ? liveEngine : engine;
+
         if (mixS.cur < 0.0f)
             mixS.snap (v[mix] / 100.0f);
         mixS.set (v[mix] / 100.0f);
@@ -45,15 +67,15 @@ public:
         for (int i = 0; i < n; ++i)
         {
             float frame[2] = { ch[0][i], nc > 1 ? ch[1][i] : ch[0][i] };
-            if (engine.push (frame))
+            if (eng.push (frame))
             {
-                updateCorrection (v, ctx);
-                engine.setVoice (0, std::pow (2.0f, correction / 12.0f), 1.0f);
+                updateCorrection (v, ctx, eng);
+                eng.setVoice (0, std::pow (2.0f, correction / 12.0f), 1.0f);
                 maxCents = std::max (maxCents, std::abs (correction) * 100.0f);
             }
             const float m = mixS.next();
             for (int c = 0; c < nc; ++c)
-                ch[c][i] = engine.readDry (c) + (engine.read (0, c) - engine.readDry (c)) * m;
+                ch[c][i] = eng.readDry (c) + (eng.read (0, c) - eng.readDry (c)) * m;
             if (nch > nc)
                 ch[1][i] = ch[0][i];
         }
@@ -61,9 +83,9 @@ public:
     }
 
 private:
-    void updateCorrection (const float* v, const ProcessContext& ctx) noexcept
+    void updateCorrection (const float* v, const ProcessContext& ctx, const PsolaEngine& eng) noexcept
     {
-        const auto& det = engine.detector();
+        const auto& det = eng.detector();
         const float hopSeconds = (float) det.getHop() / (float) sampleRate;
 
         if (! det.isVoiced())
@@ -157,7 +179,9 @@ private:
 
     double sampleRate = 44100.0;
     int channels = 2;
-    PsolaEngine engine;
+    PsolaEngine engine, liveEngine;
+    bool lastLive = false;
+    std::atomic<bool> liveActive { false };
     Smooth mixS;
     float correction = 0.0f, average = -1.0f, notePitch = -1.0f, previous = -1.0f;
     int lockedTarget = -1;
@@ -474,6 +498,7 @@ ModuleInfo makeTuneInfo()
                  P::pct ("tune_humanize", "Tune Humanize", "Humanize", 0.0f, 100.0f, 20.0f),
                  P::toggle ("tune_midi", "Tune MIDI", "MIDI", false),
                  P::pct ("tune_mix", "Tune Mix", "Mix", 0.0f, 100.0f, 100.0f),
+                 P::toggle ("tune_live", "Tune Live Low-Latency", "Thu live", false),
              },
              [] { return std::make_unique<PitchCorrection>(); }, MeterKind::Cents };
 }
