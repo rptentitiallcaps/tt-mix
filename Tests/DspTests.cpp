@@ -4446,6 +4446,122 @@ int main (int argc, char** argv)
                         check (allOk, "Stage F Property: 4 Compressor circuits finite, monotonic, active across 3 SRs x 3 block sizes", 4.0);
                     }
                 }
+                // ==== STAGE G GATE: pYIN Vibrato/Octave-Free, Live Tune <= 15 ms, 16-Line Hadamard FDN ====
+                {
+                    // G1. pYIN vibrato harmonic tracking (220 Hz +/- 65 cents @ 5.5 Hz with strong 2nd/3rd harmonics)
+                    {
+                        const double fs = 48000.0;
+                        PitchDetector det;
+                        det.prepare (fs, false);
+                        double phase = 0.0;
+                        int voicedHops = 0, octaveErrors = 0;
+                        double maxSemiErr = 0.0;
+                        for (int i = 0; i < 24000; ++i)
+                        {
+                            const double t = (double) i / fs;
+                            const double instSemi = 57.0 + 0.65 * std::sin (2.0 * 3.14159265358979323846 * 5.5 * t);
+                            const double instHz = 440.0 * std::pow (2.0, (instSemi - 69.0) / 12.0);
+                            phase += 2.0 * 3.14159265358979323846 * instHz / fs;
+                            const float sig = (float) (0.45 * std::sin (phase) + 0.35 * std::sin (2.0 * phase)
+                                                       + 0.22 * std::sin (3.0 * phase) + 0.12 * std::sin (4.0 * phase));
+                            if (det.push (sig) && i > 4000)
+                            {
+                                if (det.isVoiced())
+                                {
+                                    ++voicedHops;
+                                    const double estSemi = (double) hzToMidi (det.getHz());
+                                    const double err = std::abs (estSemi - instSemi);
+                                    maxSemiErr = std::max (maxSemiErr, err);
+                                    if (err > 5.0)
+                                        ++octaveErrors;
+                                }
+                            }
+                        }
+                        std::printf ("[STAGE G] pYIN vibrato tracking: voicedHops=%d, octaveErrors=%d, maxSemiErr=%.3f st\n",
+                                     voicedHops, octaveErrors, maxSemiErr);
+                        check (voicedHops >= 60 && octaveErrors == 0 && maxSemiErr < 1.0,
+                               "Stage G Gate: pYIN vibrato tracking has 0 octave errors (< 1.0 st max err)", maxSemiErr);
+                    }
+
+                    // G2. PitchCorrection Live Low-Latency Mode (<= 15 ms @ 48 kHz)
+                    {
+                        const double fs = 48000.0;
+                        const int idxTune = moduleIndexForKey ("tune");
+                        auto mod = moduleRegistry()[(size_t) idxTune].create();
+                        mod->prepare (fs, 256, 2);
+                        std::array<float, maxFxParams> v {};
+                        const auto& ps = moduleRegistry()[(size_t) idxTune].params;
+                        for (size_t j = 0; j < ps.size(); ++j) v[j] = ps[j].def;
+                        v[0] = 0.0f;   // C
+                        v[1] = 0.0f;   // Major
+                        v[2] = 1.0f;   // Hard
+                        v[6] = 100.0f; // Mix 100%
+                        v[7] = 1.0f;   // tune_live = ON (Thu live)
+                        std::vector<float> bl (256), br (256);
+                        float* chs[2] = { bl.data(), br.data() };
+                        ProcessContext ctx;
+                        bool finiteOk = true;
+                        for (int blk = 0; blk < 20; ++blk)
+                        {
+                            for (int i = 0; i < 256; ++i)
+                            {
+                                const double ph = 2.0 * 3.14159265358979323846 * 228.0 * (double) (blk * 256 + i) / fs;
+                                const float s = (float) (0.5 * std::sin (ph) + 0.25 * std::sin (2.0 * ph));
+                                bl[(size_t) i] = s; br[(size_t) i] = s;
+                            }
+                            mod->process (v.data(), ctx, chs, 2, 256);
+                            if (! bufferIsFinite (chs, 2, 256))
+                                finiteOk = false;
+                        }
+                        const int liveLat = mod->getLatencySamples();
+                        const double liveMs = 1000.0 * (double) liveLat / fs;
+                        std::printf ("[STAGE G] PitchCorrection Live mode latency = %d samples (%.2f ms, gate <= 15 ms)\n",
+                                     liveLat, liveMs);
+                        check (finiteOk && liveLat > 0 && liveMs <= 15.0,
+                               "Stage G Gate: PitchCorrection Live mode latency <= 15 ms", liveMs);
+                    }
+
+                    // G3. 16-Line Hadamard FDN Reverb stability, decay, and stereo decorrelation
+                    {
+                        const double fs = 48000.0;
+                        const int idxRev = moduleIndexForKey ("reverb");
+                        auto mod = moduleRegistry()[(size_t) idxRev].create();
+                        mod->prepare (fs, 512, 2);
+                        std::array<float, maxFxParams> v {};
+                        const auto& ps = moduleRegistry()[(size_t) idxRev].params;
+                        for (size_t j = 0; j < ps.size(); ++j) v[j] = ps[j].def;
+                        v[0] = 5.0f;   // predelay
+                        v[1] = 65.0f;  // size
+                        v[2] = 2.4f;   // decay 2.4 s
+                        v[5] = 100.0f; // width
+                        v[6] = 100.0f; // wet
+                        std::vector<float> bl (512, 0.0f), br (512, 0.0f);
+                        float* chs[2] = { bl.data(), br.data() };
+                        ProcessContext ctx;
+                        bl[0] = 1.0f; br[0] = 1.0f; // Dirac impulse
+                        double earlyE = 0.0, lateE = 0.0, diffE = 0.0;
+                        bool finiteOk = true;
+                        for (int blk = 0; blk < 200; ++blk) // ~2.13 seconds
+                        {
+                            if (blk > 0) { std::fill (bl.begin(), bl.end(), 0.0f); std::fill (br.begin(), br.end(), 0.0f); }
+                            mod->process (v.data(), ctx, chs, 2, 512);
+                            if (! bufferIsFinite (chs, 2, 512)) finiteOk = false;
+                            double e = 0.0;
+                            for (int i = 0; i < 512; ++i)
+                            {
+                                e += (double) bl[(size_t) i] * bl[(size_t) i] + (double) br[(size_t) i] * br[(size_t) i];
+                                diffE += std::abs ((double) bl[(size_t) i] - (double) br[(size_t) i]);
+                            }
+                            if (blk >= 4 && blk < 20) earlyE += e;
+                            if (blk >= 180) lateE += e;
+                        }
+                        const double decayDb = 10.0 * std::log10 (std::max (lateE, 1.0e-18) / std::max (earlyE, 1.0e-18));
+                        std::printf ("[STAGE G] 16-line Hadamard FDN Reverb: 2.1s energy drop = %.1f dB, stereo diff = %.2f\n",
+                                     decayDb, diffE);
+                        check (finiteOk && earlyE > 1.0e-4 && decayDb < -20.0 && diffE > 1.0,
+                               "Stage G Gate: 16-line Hadamard FDN decays cleanly with stereo width", decayDb);
+                    }
+                }
             }
         }
     }
