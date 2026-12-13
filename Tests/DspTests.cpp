@@ -51,6 +51,103 @@
 #include <cmath>
 #include <cstdio>
 #include <vector>
+#include <cstdlib>
+#include <new>
+
+namespace
+{
+thread_local bool gAudioAllocGuard = false;
+thread_local size_t gAudioAllocCount = 0;
+
+struct ScopedAudioAllocGuard
+{
+    ScopedAudioAllocGuard() noexcept { gAudioAllocCount = 0; gAudioAllocGuard = true; }
+    ~ScopedAudioAllocGuard() noexcept { gAudioAllocGuard = false; }
+};
+} // namespace
+
+#ifdef _MSC_VER
+#include <malloc.h>
+#endif
+
+static void* ttAllocAligned (std::size_t sz, std::size_t align) noexcept
+{
+    if (gAudioAllocGuard)
+        ++gAudioAllocCount;
+    if (sz == 0) sz = 1;
+#ifdef _MSC_VER
+    return _aligned_malloc (sz, align);
+#else
+    void* p = nullptr;
+    if (align < sizeof (void*)) align = sizeof (void*);
+    if (posix_memalign (&p, align, sz) != 0) return nullptr;
+    return p;
+#endif
+}
+
+static void ttFreeAligned (void* p) noexcept
+{
+#ifdef _MSC_VER
+    _aligned_free (p);
+#else
+    std::free (p);
+#endif
+}
+
+void* operator new (std::size_t sz)
+{
+    if (gAudioAllocGuard)
+        ++gAudioAllocCount;
+    if (sz == 0) sz = 1;
+    void* p = std::malloc (sz);
+    if (! p) throw std::bad_alloc();
+    return p;
+}
+
+void* operator new[] (std::size_t sz) { return ::operator new (sz); }
+
+void* operator new (std::size_t sz, const std::nothrow_t&) noexcept
+{
+    if (gAudioAllocGuard)
+        ++gAudioAllocCount;
+    if (sz == 0) sz = 1;
+    return std::malloc (sz);
+}
+
+void* operator new[] (std::size_t sz, const std::nothrow_t& nt) noexcept { return ::operator new (sz, nt); }
+
+void operator delete (void* p) noexcept { std::free (p); }
+void operator delete[] (void* p) noexcept { std::free (p); }
+void operator delete (void* p, std::size_t) noexcept { std::free (p); }
+void operator delete[] (void* p, std::size_t) noexcept { std::free (p); }
+void operator delete (void* p, const std::nothrow_t&) noexcept { std::free (p); }
+void operator delete[] (void* p, const std::nothrow_t&) noexcept { std::free (p); }
+
+void* operator new (std::size_t sz, std::align_val_t al)
+{
+    void* p = ttAllocAligned (sz, (std::size_t) al);
+    if (! p) throw std::bad_alloc();
+    return p;
+}
+
+void* operator new[] (std::size_t sz, std::align_val_t al) { return ::operator new (sz, al); }
+
+void* operator new (std::size_t sz, std::align_val_t al, const std::nothrow_t&) noexcept
+{
+    return ttAllocAligned (sz, (std::size_t) al);
+}
+
+void* operator new[] (std::size_t sz, std::align_val_t al, const std::nothrow_t& nt) noexcept
+{
+    return ::operator new (sz, al, nt);
+}
+
+void operator delete (void* p, std::align_val_t) noexcept { ttFreeAligned (p); }
+void operator delete[] (void* p, std::align_val_t) noexcept { ttFreeAligned (p); }
+void operator delete (void* p, std::size_t, std::align_val_t) noexcept { ttFreeAligned (p); }
+void operator delete[] (void* p, std::size_t, std::align_val_t) noexcept { ttFreeAligned (p); }
+void operator delete (void* p, std::align_val_t, const std::nothrow_t&) noexcept { ttFreeAligned (p); }
+void operator delete[] (void* p, std::align_val_t, const std::nothrow_t&) noexcept { ttFreeAligned (p); }
 
 using namespace ttmix::dsp;
 
@@ -3117,6 +3214,149 @@ void testVocalPitchEditor()
     check (maxDiff < 1.0e-6f, "vocal pitch unvoiced sibilance untouched", (double) maxDiff);
 }
 
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+static void runStageJ4SanitizerTests()
+{
+    // ==== STAGE J4 GATE: Audio-Thread Zero-Allocation Sanitizer (All 35 BAT1 Modules + J1-J3 DSP + BAT2 Engine) ====
+    // J4.1: Every registered BAT1 module must perform 0 heap allocations in process()
+    {
+        const double fs = 48000.0;
+        const int blk = 256;
+        std::vector<float> bl ((size_t) blk), br ((size_t) blk);
+        float* chs[2] = { bl.data(), br.data() };
+        ProcessContext ctx;
+        size_t totalAllocs = 0;
+        int offendingModules = 0;
+        const auto& reg = moduleRegistry();
+        for (size_t m = 0; m < reg.size(); ++m)
+        {
+            auto mod = reg[m].create();
+            mod->prepare (fs, blk, 2);
+            std::array<float, maxFxParams> v {};
+            for (size_t j = 0; j < reg[m].params.size() && j < maxFxParams; ++j)
+                v[j] = reg[m].params[j].def;
+
+            // Warmup 2 blocks
+            for (int w = 0; w < 2; ++w)
+            {
+                for (int i = 0; i < blk; ++i)
+                {
+                    const float s = 0.25f * std::sin (2.0f * 3.14159265f * 220.0f * (float) (w * blk + i) / (float) fs);
+                    bl[(size_t) i] = s; br[(size_t) i] = s;
+                }
+                mod->process (v.data(), ctx, chs, 2, blk);
+            }
+
+            size_t modAllocs = 0;
+            {
+                ScopedAudioAllocGuard guard;
+                for (int b = 0; b < 8; ++b)
+                {
+                    for (int i = 0; i < blk; ++i)
+                    {
+                        const float s = 0.35f * std::sin (2.0f * 3.14159265f * 440.0f * (float) (b * blk + i) / (float) fs);
+                        bl[(size_t) i] = s; br[(size_t) i] = s;
+                    }
+                    mod->process (v.data(), ctx, chs, 2, blk);
+                }
+                modAllocs = gAudioAllocCount;
+            }
+            if (modAllocs > 0)
+            {
+                ++offendingModules;
+                totalAllocs += modAllocs;
+                std::printf ("[STAGE J4 SANITIZER] ALLOC VIOLATION in module '%s': %zu alloc(s)\n",
+                             reg[m].key, modAllocs);
+            }
+        }
+        std::printf ("[STAGE J4] Audio-Thread Malloc Sanitizer (all %zu BAT1 modules): totalAllocs=%zu, offending=%d\n",
+                     reg.size(), totalAllocs, offendingModules);
+        check (totalAllocs == 0, "Stage J4 Gate: All 35 BAT1 modules perform 0 heap allocations on audio thread", (double) totalAllocs);
+    }
+
+    // J4.2: Stage J1-J3 DSP engines (4096-tap Linear-Phase EQ, ZeroLatencyConvolution, RealtimeStretch, TempoDetector) = 0 allocs
+    {
+        const double fs = 48000.0;
+        const int blk = 256;
+        std::vector<float> bl ((size_t) blk), br ((size_t) blk), outL ((size_t) blk), outR ((size_t) blk);
+        std::vector<float> loop ((size_t) 8192, 0.25f);
+        float* chs[2] = { bl.data(), br.data() };
+        const float* cchs[2] = { bl.data(), br.data() };
+
+        auto eq = std::make_unique<EqModule>();
+        eq->prepare (fs);
+        EqModule::Settings eqs {};
+        eqs[2] = { true, 120.0f, -4.0f, 1.2f };
+        eq->setTarget (eqs);
+        std::array<float, EqModule::numDynBands> dyn { 0.0f, -3.0f, 0.0f, 0.0f };
+        eq->setExtraFull (1, dyn, 2, true, false); // Linear-Phase + Dynamic EQ + Side
+
+        auto conv = std::make_unique<ZeroLatencyConvolution>();
+        conv->prepare (fs, 2);
+        conv->loadBuiltin (ZeroLatencyConvolution::BuiltinIr::Plate);
+
+        auto rts = std::make_unique<RealtimeStretch>();
+        rts->prepare (fs);
+
+        auto td = std::make_unique<TempoDetector>();
+        td->prepare (fs);
+
+        size_t jAllocs = 0;
+        {
+            ScopedAudioAllocGuard guard;
+            for (int b = 0; b < 8; ++b)
+            {
+                for (int i = 0; i < blk; ++i)
+                {
+                    const float s = 0.3f * std::sin (2.0f * 3.14159265f * 330.0f * (float) (b * blk + i) / (float) fs);
+                    bl[(size_t) i] = s; br[(size_t) i] = s;
+                }
+                eq->process (chs, 2, blk);
+                if (b == 4) conv->loadBuiltin (ZeroLatencyConvolution::BuiltinIr::Hall);
+                conv->process (chs, 2, blk);
+                rts->render (loop.data(), loop.data(), (int64_t) loop.size(), 1.15, 2.0, outL.data(), outR.data(), blk);
+                td->push (cchs, 2, blk);
+            }
+            jAllocs = gAudioAllocCount;
+        }
+        std::printf ("[STAGE J4] Audio-Thread Malloc Sanitizer (J1-J3 DSP engines): totalAllocs=%zu\n", jAllocs);
+        check (jAllocs == 0, "Stage J4 Gate: Linear-Phase EQ, ZeroLatencyConvolution, RealtimeStretch, TempoDetector perform 0 allocs", (double) jAllocs);
+    }
+
+    // J4.3: BAT2 SamplerEngine::render() active voice playback = 0 allocs
+    {
+        const double fs = 48000.0;
+        std::vector<float> wave (4096);
+        for (size_t i = 0; i < wave.size(); ++i)
+            wave[i] = 0.4f * std::sin (2.0f * 3.14159265f * 440.0f * (float) i / (float) fs);
+        auto smp = makeSample (wave, fs);
+        auto eng = std::make_unique<SamplerEngine>();
+        eng->prepare (fs);
+        auto snap = std::make_unique<KitSnapshot>();
+        snap->samples[0] = smp.get();
+        snap->pads[0].oneShot = true;
+        snap->pads[0].tune = 3.0f;
+        eng->setSnapshot (snap.get());
+
+        std::vector<float> outL (256, 0.0f), outR (256, 0.0f);
+        float* outPtrs[2] = { outL.data(), outR.data() };
+        size_t bat2Allocs = 0;
+        {
+            ScopedAudioAllocGuard guard;
+            eng->noteOn (0, 0.9f);
+            for (int b = 0; b < 8; ++b)
+                eng->render (outPtrs, 1, 256);
+            bat2Allocs = gAudioAllocCount;
+        }
+        std::printf ("[STAGE J4] Audio-Thread Malloc Sanitizer (BAT2 SamplerEngine::render): totalAllocs=%zu\n", bat2Allocs);
+        check (bat2Allocs == 0, "Stage J4 Gate: BAT2 SamplerEngine::render performs 0 heap allocations on audio thread", (double) bat2Allocs);
+    }
+}
+
 int main (int argc, char** argv)
 {
     if (argc > 1 && std::strcmp (argv[1], "--dump") == 0)
@@ -4915,6 +5155,11 @@ int main (int argc, char** argv)
                             std::printf ("[STAGE J3] TempoDetector (target=%.0f BPM): detected=%.1f BPM (err=%.1f)\n", tbpm, est, err);
                         }
                         check (allBpmOk, "Stage J3/I Gate: TempoDetector accurate within <= 2 BPM at 90/120/140 BPM", worstErr);
+                    }
+                }
+                {
+                    {
+                        runStageJ4SanitizerTests();
                     }
                 }
             }

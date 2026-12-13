@@ -18,6 +18,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 option(TTMIX_BUILD_TESTS "Build the DSP test runner" ON)
+option(TTMIX_BUILD_CLAP "Build CLAP plugin format via clap-juce-extensions" OFF)
 set(TTMIX_JUCE_PATH "" CACHE PATH "Optional local JUCE checkout; downloaded when empty")
 
 if(TTMIX_JUCE_PATH)
@@ -242,6 +243,23 @@ target_link_libraries(BepAnhTrung2
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
+
+if(TTMIX_BUILD_CLAP)
+    include(FetchContent)
+    FetchContent_Declare(clap_juce_extensions
+        GIT_REPOSITORY https://github.com/free-audio/clap-juce-extensions.git
+        GIT_TAG main
+        GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(clap_juce_extensions)
+
+    clap_juce_extensions_plugin(TARGET TTMix
+        CLAP_ID "com.taithungstudio.bepanhtrung"
+        CLAP_FEATURES audio-effect mixing mastering equalizer)
+
+    clap_juce_extensions_plugin(TARGET BepAnhTrung2
+        CLAP_ID "com.taithungstudio.bepanhtrung2"
+        CLAP_FEATURES instrument sampler drum)
+endif()
 
 if(TTMIX_BUILD_TESTS)
     juce_add_console_app(TTMixTests PRODUCT_NAME "TTMixTests")

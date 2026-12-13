@@ -19,8 +19,15 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel
 
-      - name: DSP tests
+      - name: DSP tests (including Audio-Thread Malloc Sanitizer)
         run: build\TTMixTests_artefacts\Release\TTMixTests.exe
+
+      - name: Formal invariants (Z3 SMT) & Mutation targets check
+        shell: pwsh
+        run: |
+          python -m pip install --quiet z3-solver
+          python scripts/verify_invariants.py
+          python scripts/run_mutation_tests.py
 
       - name: Validate plug-ins (pluginval)
         shell: pwsh
@@ -92,10 +99,13 @@ jobs:
       - name: Build
         run: cmake --build build
 
-      - name: Formal invariants check (PSOLA + State Machine)
-        run: python3 scripts/verify_invariants.py
+      - name: Formal invariants (Z3 SMT) & Mutation targets check
+        run: |
+          python3 -m pip install --break-system-packages --quiet z3-solver
+          python3 scripts/verify_invariants.py
+          python3 scripts/run_mutation_tests.py
 
-      - name: DSP tests
+      - name: DSP tests (including Audio-Thread Malloc Sanitizer)
         run: ./build/TTMixTests_artefacts/Release/TTMixTests
 
   macos:
@@ -119,10 +129,13 @@ jobs:
           lipo -info "build/TTMix_artefacts/Release/VST3/Bep Anh Trung.vst3/Contents/MacOS/Bep Anh Trung"
           lipo -info "build/BepAnhTrung2_artefacts/Release/VST3/Bep Anh Trung 2.vst3/Contents/MacOS/Bep Anh Trung 2"
 
-      - name: Formal invariants check (PSOLA + State Machine)
-        run: python3 scripts/verify_invariants.py
+      - name: Formal invariants (Z3 SMT) & Mutation targets check
+        run: |
+          python3 -m pip install --break-system-packages --quiet z3-solver
+          python3 scripts/verify_invariants.py
+          python3 scripts/run_mutation_tests.py
 
-      - name: DSP tests
+      - name: DSP tests (including Audio-Thread Malloc Sanitizer)
         run: ./build/TTMixTests_artefacts/Release/TTMixTests
 
       - name: Ad-hoc sign bundles
