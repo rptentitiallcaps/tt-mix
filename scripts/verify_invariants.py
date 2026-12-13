@@ -229,9 +229,56 @@ def verify_adaa_singularity_and_bat2_tla() -> bool:
         pending = (req_s if req_s != active_s else -1) if playing else -1
         if (not playing) and pending != -1:
             tla_ok = False
+
+    # 3. ADAA2 second-order singularity guard check (dx1 -> 0, dx2 -> 0, x == x1 == x2)
+    def li2_neg(z: float) -> float:
+        if z >= 0.0:
+            return 0.0
+        omz = 1.0 - z
+        w = -z / omz
+        s = 0.0
+        p = w
+        for k in range(1, 28):
+            s += p / (k * k)
+            p *= w
+        return -s - 0.5 * (math.log(omz) ** 2)
+
+    def tanh_f1(x: float) -> float:
+        a = abs(x)
+        return a + math.log1p(math.exp(-2.0 * a)) - math.log(2.0)
+
+    def tanh_f2(x: float) -> float:
+        a = abs(x)
+        if a < 0.05:
+            x2 = x * x
+            return x * x2 * (1.0 / 6.0 - x2 / 60.0 + x2 * x2 / 315.0)
+        sgn = 1.0 if x >= 0.0 else -1.0
+        return sgn * (0.5 * a * a - a * math.log(2.0) + 0.5 * li2_neg(-math.exp(-2.0 * a)) + (math.pi ** 2) / 24.0)
+
+    adaa2_ok = True
+    for x0 in [-5.0, -0.5, 0.0, 0.5, 5.0]:
+        for dx1 in [-1e-4, -1e-6, 0.0, 1e-6, 1e-4]:
+            for dx2 in [-1e-4, -1e-6, 0.0, 1e-6, 1e-4]:
+                x1 = x0 - dx1
+                x2 = x0 - dx2
+                d1a = (tanh_f2(x0) - tanh_f2(x1)) / (x0 - x1) if abs(x0 - x1) > 1e-5 else tanh_f1(0.5 * (x0 + x1))
+                d1b = (tanh_f2(x1) - tanh_f2(x2)) / (x1 - x2) if abs(x1 - x2) > 1e-5 else tanh_f1(0.5 * (x1 + x2))
+                if abs(x0 - x2) > 1e-5:
+                    y = 2.0 * (d1a - d1b) / (x0 - x2)
+                else:
+                    xbar = 0.5 * (x0 + x2)
+                    dxb = xbar - x1
+                    if abs(dxb) > 1e-5:
+                        y = 2.0 * (tanh_f1(xbar) - (tanh_f2(xbar) - tanh_f2(x1)) / dxb) / dxb
+                    else:
+                        y = math.tanh(0.5 * (xbar + x1))
+                if not math.isfinite(y) or abs(y) > 1.05:
+                    adaa2_ok = False
+
     print(f"  [ADAA GUARD] 0 NaN/Inf/overflow across singular limits: {'PASS' if adaa_ok else 'FAIL'}")
+    print(f"  [ADAA2 GUARD] 0 NaN/Inf/overflow across 125 double-singular points: {'PASS' if adaa2_ok else 'FAIL'}")
     print(f"  [TLA+ S4..S7] Checked {tla_states} BAT1/BAT2 states, violations = {0 if tla_ok else 1}")
-    return adaa_ok and tla_ok
+    return adaa_ok and adaa2_ok and tla_ok
 
 
 def main() -> int:

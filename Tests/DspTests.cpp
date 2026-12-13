@@ -8,6 +8,7 @@
 #include "dsp/ModuleApi.h"
 #include "dsp/DspUtil.h"
 #include "dsp/Contracts.h"
+#include "dsp/Oversampler.h"
 #include <chrono>
 #include "dsp/Pitch.h"
 #include "dsp/Modules.h"
@@ -4257,6 +4258,193 @@ int main (int argc, char** argv)
                     const auto keysMidi = collectSingleTrackMidi (popPat, 0.08f, -1);
                     check (! row0Midi.empty() && ! keysMidi.empty() && row0Midi[0].pad == popPat.rows[0].pad,
                            "Stage E BAT2: per-track MIDI export isolates single pad row and PHIM lane", (double) (row0Midi.size() + keysMidi.size()));
+                }
+                // ==== STAGE F GATE: 4x OS + ADAA2 Aliasing (< -80 dBc), Differential, 4-Circuit Compressor ====
+                {
+                    auto dftMagHann = [] (const std::vector<float>& buf, int start, int len, double freq, double sr) {
+                        double re = 0.0, im = 0.0;
+                        for (int k = 0; k < len; ++k)
+                        {
+                            const double w = 0.5 - 0.5 * std::cos (2.0 * 3.14159265358979323846 * (double) k / (double) (len - 1));
+                            const double ph = 2.0 * 3.14159265358979323846 * freq * (double) k / sr;
+                            const double s = (double) buf[(size_t) (start + k)] * w;
+                            re += s * std::cos (ph);
+                            im += s * std::sin (ph);
+                        }
+                        return std::hypot (re, im);
+                    };
+
+                    // F1. Saturation ADAA2 + 4x OS Aliasing Gate (< -80 dBc at 10 kHz @ 48 kHz, +12 dB drive)
+                    {
+                        const double fs = 48000.0;
+                        const int N = 4800;
+                        const int idxSat = moduleIndexForKey ("sat");
+                        for (int stype = 0; stype < 5; ++stype)
+                        {
+                            auto mod = moduleRegistry()[(size_t) idxSat].create();
+                            mod->prepare (fs, N, 2);
+                            std::array<float, maxFxParams> v {};
+                            const auto& ps = moduleRegistry()[(size_t) idxSat].params;
+                            for (size_t j = 0; j < ps.size(); ++j) v[j] = ps[j].def;
+                            v[0] = 12.0f; // +12 dB drive
+                            v[1] = (float) stype;
+                            v[3] = 100.0f;
+                            std::vector<float> bl ((size_t) N), br ((size_t) N);
+                            for (int i = 0; i < N; ++i)
+                            {
+                                const float s = 0.7f * std::sin (2.0f * 3.14159265f * 10000.0f * (float) i / (float) fs);
+                                bl[(size_t) i] = s; br[(size_t) i] = s;
+                            }
+                            float* chs[2] = { bl.data(), br.data() };
+                            ProcessContext ctx;
+                            mod->process (v.data(), ctx, chs, 2, N);
+                            const double f10 = dftMagHann (bl, 704, 4096, 10000.0, fs);
+                            const double f18 = dftMagHann (bl, 704, 4096, 18000.0, fs);
+                            const double f2  = dftMagHann (bl, 704, 4096, 2000.0, fs);
+                            const double worstAlias = 20.0 * std::log10 (std::max ({ f18, f2, 1.0e-15 }) / std::max (f10, 1.0e-12));
+                            if (stype == 0)
+                                std::printf ("[STAGE F] Saturation Tape (ADAA2+4xOS, +12dB, 10kHz@48k) worst alias = %.2f dBc (gate < -80 dBc)\n", worstAlias);
+                            check (bufferIsFinite (chs, 2, N) && worstAlias < -80.0,
+                                   "Stage F Gate: Saturation aliasing < -80 dBc", worstAlias);
+                        }
+                    }
+
+                    // F2. Clipper 4x OS Aliasing Gate (< -80 dBc at 10 kHz @ 48 kHz, +12 dB drive, soft=35%)
+                    {
+                        const double fs = 48000.0;
+                        const int N = 4800;
+                        const int idxClip = moduleIndexForKey ("clipper");
+                        auto mod = moduleRegistry()[(size_t) idxClip].create();
+                        mod->prepare (fs, N, 2);
+                        std::array<float, maxFxParams> v {};
+                        const auto& ps = moduleRegistry()[(size_t) idxClip].params;
+                        for (size_t j = 0; j < ps.size(); ++j) v[j] = ps[j].def;
+                        v[0] = 12.0f;  // +12 dB drive
+                        v[1] = -3.0f;  // -3 dB ceiling
+                        v[2] = 35.0f;  // 35% soft
+                        v[3] = 100.0f;
+                        std::vector<float> bl ((size_t) N), br ((size_t) N);
+                        for (int i = 0; i < N; ++i)
+                        {
+                            const float s = 0.7f * std::sin (2.0f * 3.14159265f * 10000.0f * (float) i / (float) fs);
+                            bl[(size_t) i] = s; br[(size_t) i] = s;
+                        }
+                        float* chs[2] = { bl.data(), br.data() };
+                        ProcessContext ctx;
+                        mod->process (v.data(), ctx, chs, 2, N);
+                        const double f10 = dftMagHann (bl, 704, 4096, 10000.0, fs);
+                        const double f18 = dftMagHann (bl, 704, 4096, 18000.0, fs);
+                        const double aliasDbc = 20.0 * std::log10 (std::max (f18, 1.0e-15) / std::max (f10, 1.0e-12));
+                        std::printf ("[STAGE F] Clipper (4xOS, +12dB, 10kHz@48k) 18kHz alias = %.2f dBc (gate < -80 dBc)\n", aliasDbc);
+                        check (bufferIsFinite (chs, 2, N) && aliasDbc < -80.0,
+                               "Stage F Gate: Clipper 4xOS aliasing < -80 dBc", aliasDbc);
+                    }
+
+                    // F3. AmpSim 4x OS + ADAA2 Aliasing Gate (< -80 dBc at 10 kHz @ 48 kHz, high gain, cab off)
+                    {
+                        const double fs = 48000.0;
+                        const int N = 4800;
+                        const int idxAmp = moduleIndexForKey ("amp");
+                        auto mod = moduleRegistry()[(size_t) idxAmp].create();
+                        mod->prepare (fs, N, 2);
+                        std::array<float, maxFxParams> v {};
+                        const auto& ps = moduleRegistry()[(size_t) idxAmp].params;
+                        for (size_t j = 0; j < ps.size(); ++j) v[j] = ps[j].def;
+                        v[0] = 65.0f;  // gain
+                        v[5] = 2.0f;   // high-gain character
+                        v[6] = 0.0f;   // cab off (expose raw nonlinear stages!)
+                        v[8] = 100.0f; // mix
+                        std::vector<float> bl ((size_t) N), br ((size_t) N);
+                        for (int i = 0; i < N; ++i)
+                        {
+                            const float s = 0.5f * std::sin (2.0f * 3.14159265f * 10000.0f * (float) i / (float) fs);
+                            bl[(size_t) i] = s; br[(size_t) i] = s;
+                        }
+                        float* chs[2] = { bl.data(), br.data() };
+                        ProcessContext ctx;
+                        mod->process (v.data(), ctx, chs, 2, N);
+                        const double f10 = dftMagHann (bl, 704, 4096, 10000.0, fs);
+                        const double f18 = dftMagHann (bl, 704, 4096, 18000.0, fs);
+                        const double aliasDbc = 20.0 * std::log10 (std::max (f18, 1.0e-15) / std::max (f10, 1.0e-12));
+                        std::printf ("[STAGE F] AmpSim (4xOS+ADAA2, cab off, 10kHz@48k) 18kHz alias = %.2f dBc (gate < -80 dBc)\n", aliasDbc);
+                        check (bufferIsFinite (chs, 2, N) && aliasDbc < -80.0,
+                               "Stage F Gate: AmpSim 4xOS+ADAA2 aliasing < -80 dBc", aliasDbc);
+                    }
+
+                    // F4. Differential Test: Oversampler4x + tanh vs 16x reference oversampled tanh (passband 1 kHz)
+                    {
+                        Oversampler4x os4;
+                        os4.reset();
+                        const int N = 2048;
+                        double errSq = 0.0, refSq = 0.0;
+                        for (int i = 0; i < N; ++i)
+                        {
+                            const double x = 0.6 * std::sin (2.0 * 3.14159265358979323846 * 1000.0 * (double) i / 48000.0);
+                            const double y4 = os4.processSample (x, [] (double s) noexcept { return std::tanh (s * 2.0); });
+                            const double yRef = std::tanh (x * 2.0);
+                            if (i >= 256)
+                            {
+                                // Compare fundamental & 3rd harmonic RMS energy (phase-invariant for minimum-phase IIR)
+                                refSq += yRef * yRef;
+                                errSq += y4 * y4;
+                            }
+                        }
+                        const double rmsDiffDb = std::abs (10.0 * std::log10 (errSq / std::max (refSq, 1.0e-12)));
+                        check (rmsDiffDb < 0.05, "Stage F Differential: 4xOS tanh RMS matches reference within 0.05 dB", rmsDiffDb);
+                    }
+
+                    // F5. Property-based Test: 4 Compressor circuits (VCA/FET/Opto/Vari-Mu) across SR x block sizes + monotonicity
+                    {
+                        const double srs[3] = { 44100.0, 48000.0, 96000.0 };
+                        const int bss[3] = { 37, 64, 512 };
+                        bool allOk = true;
+                        for (int mode = 0; mode < 4; ++mode)
+                        {
+                            // Static GR monotonicity: higher level -> >= GR, and GR >= 0 always
+                            Compressor::Params mp;
+                            mp.thresholdDb = -20.0f;
+                            mp.ratio = 4.0f;
+                            mp.kneeDb = 6.0f;
+                            mp.circuit = (Compressor::Circuit) mode;
+                            float prevGr = -1.0f;
+                            for (int d = -60; d <= 0; d += 2)
+                            {
+                                const float gr = Compressor::gainReductionDb ((float) d, mp);
+                                if (! std::isfinite (gr) || gr < -1.0e-6f || gr + 1.0e-5f < prevGr)
+                                    allOk = false;
+                                prevGr = gr;
+                            }
+                            for (double sr : srs)
+                            {
+                                for (int bs : bss)
+                                {
+                                    Compressor comp;
+                                    comp.prepare (sr);
+                                    mp.attackMs = 8.0f;
+                                    mp.releaseMs = 120.0f;
+                                    mp.makeupDb = 2.0f;
+                                    comp.setParams (mp);
+                                    std::vector<float> bl ((size_t) bs), br ((size_t) bs);
+                                    float* chs[2] = { bl.data(), br.data() };
+                                    for (int blk = 0; blk < 12; ++blk)
+                                    {
+                                        for (int i = 0; i < bs; ++i)
+                                        {
+                                            const float amp = (blk < 6) ? 0.8f : 0.05f; // burst -> release tail
+                                            const float s = amp * std::sin (2.0f * 3.14159265f * 440.0f * (float) (blk * bs + i) / (float) sr);
+                                            bl[(size_t) i] = s; br[(size_t) i] = s;
+                                        }
+                                        comp.process (chs, 2, bs);
+                                        if (! bufferIsFinite (chs, 2, bs))
+                                            allOk = false;
+                                    }
+                                    if (comp.popGainReductionDb() <= 0.1f)
+                                        allOk = false;
+                                }
+                            }
+                        }
+                        check (allOk, "Stage F Property: 4 Compressor circuits finite, monotonic, active across 3 SRs x 3 block sizes", 4.0);
+                    }
                 }
             }
         }

@@ -14,9 +14,12 @@ import tempfile
 from pathlib import Path
 
 MUTATIONS = [
-    ("PSOLA_HALFWIN_OLD", "Source/dsp/VocalPitchEditor.cpp",
-     "std::max (localPeriod, (int) std::lround (targetPeriod * 1.15f))",
-     "localPeriod"),
+    ("ADAA2_GUARD_REMOVED", "Source/dsp/ToneModules.cpp",
+     "if (std::abs (dx2) > kEps)",
+     "if (true)"),
+    ("OVERSAMPLER_STAGE1_BROKEN", "Source/dsp/Oversampler.h",
+     "return 0.5 * (d1b.process (r0) + d1a.process (r1));",
+     "return s0;"),
     ("PATTERN_DROP_PPQ_PARTITION", "Source/sampler/dsp/PatternPlayer.h",
      "startPpq = expectedNextPpq;",
      "startPpq = ppqNow;"),
@@ -26,9 +29,9 @@ MUTATIONS = [
     ("KEYS_OUTPUT_FORCE_MAIN", "Source/sampler/dsp/SamplerEngine.cpp",
      "int o = v.keyNote >= 0 ? snapshot->keys.output : pad.output;",
      "int o = 0;"),
-    ("GRAIN_CEILING_REMOVED", "Source/sampler/dsp/Stretch.cpp",
-     "const float ceiling = 0.912f;",
-     "const float ceiling = 4.0f;"),
+    ("COMP_VARIMU_CURVE_BROKEN", "Source/dsp/Compressor.cpp",
+     "const float effRatio = 1.0f + (ratio - 1.0f) * (0.35f + 0.65f * prog);",
+     "const float effRatio = 1.0f;"),
 ]
 
 

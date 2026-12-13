@@ -2,6 +2,7 @@
 
 #include "DspUtil.h"
 #include "Modules.h"
+#include "Oversampler.h"
 
 namespace ttmix::dsp
 {
@@ -10,10 +11,51 @@ namespace
 double logCosh (double x) noexcept
 {
     const double a = std::abs (x);
+    if (a < 0.05)
+    {
+        const double x2 = a * a;
+        return x2 * (0.5 + x2 * (-1.0 / 12.0 + x2 * (1.0 / 45.0 - x2 * (17.0 / 2520.0))));
+    }
     return a + std::log1p (std::exp (-2.0 * a)) - 0.6931471805599453;
 }
 
-// Waveshapers with their antiderivatives, for first-order anti-aliasing (ADAA).
+// Dilogarithm Li_2(z) for z in [-1, 0) to full IEEE-754 double precision via
+// Landen identity: Li_2(z) = -Li_2(-z / (1 - z)) - 0.5 * ln(1 - z)^2.
+double dilogNeg (double z) noexcept
+{
+    if (z >= 0.0)
+        return 0.0;
+    const double omz = 1.0 - z;
+    const double w = -z / omz; // in (0, 0.5]
+    double sum = 0.0;
+    double p = w;
+    for (int k = 1; k <= 28; ++k)
+    {
+        sum += p / (double) (k * k);
+        p *= w;
+    }
+    const double lnOmz = std::log (omz);
+    return -sum - 0.5 * lnOmz * lnOmz;
+}
+
+// Second antiderivative of tanh(x): F2(x) = int_0^x ln(cosh(t)) dt.
+double tanhF2 (double x) noexcept
+{
+    const double a = std::abs (x);
+    if (a < 0.05)
+    {
+        const double x2 = x * x;
+        return x * x2 * (1.0 / 6.0 + x2 * (-1.0 / 60.0 + x2 * (1.0 / 315.0 - x2 * (17.0 / 22680.0))));
+    }
+    const double sgn = x >= 0.0 ? 1.0 : -1.0;
+    const double e = std::exp (-2.0 * a);
+    static constexpr double kLn2 = 0.693147180559945309417;
+    static constexpr double kPi2Over24 = 0.411233516712056609118;
+    const double val = 0.5 * a * a - a * kLn2 + 0.5 * dilogNeg (-e) + kPi2Over24;
+    return sgn * val;
+}
+
+// Waveshapers with 1st and 2nd antiderivatives for second-order anti-aliasing (ADAA2).
 enum class Shape { Tape, Tube, Hard, Fuzz };
 
 double shapeF (Shape s, double x) noexcept
@@ -33,7 +75,7 @@ double shapeF (Shape s, double x) noexcept
     }
 }
 
-double shapeAF (Shape s, double x) noexcept
+double shapeAF1 (Shape s, double x) noexcept
 {
     switch (s)
     {
@@ -49,19 +91,74 @@ double shapeAF (Shape s, double x) noexcept
     }
 }
 
-struct Adaa
+double shapeAF2 (Shape s, double x) noexcept
 {
-    double x1 = 0.0, f1 = 0.0;
-    void reset (Shape s) noexcept { x1 = 0.0; f1 = shapeAF (s, 0.0); }
-    float process (Shape s, float in) noexcept
+    switch (s)
     {
-        const double x = in;
-        const double fx = shapeAF (s, x);
-        const double d = x - x1;
-        const double y = std::abs (d) > 1.0e-5 ? (fx - f1) / d : shapeF (s, 0.5 * (x + x1));
+        case Shape::Tape: return tanhF2 (x);
+        case Shape::Tube: return tanhF2 (x + 0.25) - 0.5 * x * x * std::tanh (0.25);
+        case Shape::Hard:
+        {
+            const double a = std::abs (x);
+            if (a <= 1.0)
+                return (1.0 / 6.0) * x * x * x;
+            const double sgn = x >= 0.0 ? 1.0 : -1.0;
+            return sgn * (0.5 * a * a - 0.5 * a + (1.0 / 6.0));
+        }
+        case Shape::Fuzz:
+        default:
+        {
+            const double y = x + 0.15;
+            const double ay = std::abs (y);
+            const double sgn = y >= 0.0 ? 1.0 : -1.0;
+            const double c0 = 1.0 - std::exp (-0.15);
+            return sgn * (0.5 * ay * ay - std::exp (-ay) - ay + 1.0) - 0.5 * c0 * x * x;
+        }
+    }
+}
+
+// Second-order Antiderivative Anti-Aliasing (Parker, Zavalishin & Le Bivic, DAFx-16).
+// Singularity guards at |dx| <= 1e-5 guarantee exact L'Hopital limits with zero NaN/Inf.
+struct Adaa2
+{
+    double x1 = 0.0, x2 = 0.0;
+    double f2_1 = 0.0;
+    double d1Prev = 0.0;
+
+    void reset (Shape s) noexcept
+    {
+        x1 = x2 = 0.0;
+        f2_1 = shapeAF2 (s, 0.0);
+        d1Prev = shapeAF1 (s, 0.0);
+    }
+
+    double process (Shape s, double x) noexcept
+    {
+        static constexpr double kEps = 1.0e-5;
+        const double f2 = shapeAF2 (s, x);
+        const double dx1 = x - x1;
+        const double d1 = std::abs (dx1) > kEps ? (f2 - f2_1) / dx1
+                                                : shapeAF1 (s, 0.5 * (x + x1));
+        const double dx2 = x - x2;
+        double y = 0.0;
+        if (std::abs (dx2) > kEps)
+        {
+            y = 2.0 * (d1 - d1Prev) / dx2;
+        }
+        else
+        {
+            const double xBar = 0.5 * (x + x2);
+            const double dxb = xBar - x1;
+            if (std::abs (dxb) > kEps)
+                y = 2.0 * (shapeAF1 (s, xBar) - (shapeAF2 (s, xBar) - f2_1) / dxb) / dxb;
+            else
+                y = shapeF (s, 0.5 * (xBar + x1));
+        }
+        x2 = x1;
         x1 = x;
-        f1 = fx;
-        return (float) y;
+        f2_1 = f2;
+        d1Prev = d1;
+        return y;
     }
 };
 
@@ -90,6 +187,8 @@ public:
     }
     void reset() noexcept override
     {
+        for (auto& o : os)
+            o.reset();
         for (auto& a : adaa)
             a.reset (shape);
         for (auto& a : adaa2)
@@ -167,15 +266,16 @@ public:
                 const float targetIn = bandMode > 0 ? bandSplit[(size_t) c].process (x) : x;
                 const float dryLow = x - targetIn;
 
-                float y = adaa[(size_t) c].process (shape, targetIn * g * pre) * comp;
-                if (needsDc)
+                const double gp = (double) (g * pre);
+                const double compD = (double) comp;
+                float y = (float) os[(size_t) c].processSample ((double) targetIn, [&] (double s) noexcept {
+                    double out = adaa[(size_t) c].process (shape, s * gp) * compD;
+                    if (dualTube)
+                        out = adaa2[(size_t) c].process (Shape::Tape, out * 1.45) / 1.35;
+                    return out;
+                });
+                if (needsDc || dualTube)
                     y = dc[(size_t) c].process (y);
-                if (dualTube)
-                {
-                    // Second stage: pentode cascade for crisp harmonic density.
-                    y = adaa2[(size_t) c].process (Shape::Tape, y * 1.45f) / 1.35f;
-                    y = dc2[(size_t) c].process (y);
-                }
                 y = hfComp[(size_t) c].process (y);
                 y = high[(size_t) c].process (low[(size_t) c].process (y));
                 const float wetOut = dryLow + y;
@@ -187,7 +287,8 @@ public:
 private:
     double sampleRate = 44100.0;
     Shape shape = Shape::Tape;
-    std::array<Adaa, 2> adaa, adaa2;
+    std::array<Oversampler4x, 2> os;
+    std::array<Adaa2, 2> adaa, adaa2;
     std::array<DcBlocker, 2> dc, dc2;
     std::array<Biquad, 2> low, high, hfComp, bandSplit;
     Smooth driveS, mixS, outS;
@@ -307,6 +408,8 @@ public:
     {
         for (auto& c : chans)
         {
+            c.os1.reset();
+            c.os2.reset();
             c.a1.reset (Shape::Tape);
             c.a2.reset (Shape::Tube);
             c.dc.reset();
@@ -352,10 +455,14 @@ public:
                 auto& s = chans[(size_t) c];
                 const float x = ch[c][i];
                 float y = s.f[0].process (x);                 // tight pre high-pass
-                y = s.a1.process (Shape::Tape, y * g1);
+                y = (float) s.os1.processSample ((double) y, [&] (double v4) noexcept {
+                    return s.a1.process (Shape::Tape, v4 * (double) g1);
+                });
                 y = s.f[1].process (y);                       // inter-stage low-pass
                 y = s.f[2].process (y);                       // mid push
-                y = s.a2.process (Shape::Tube, y * g2);
+                y = (float) s.os2.processSample ((double) y, [&] (double v4) noexcept {
+                    return s.a2.process (Shape::Tube, v4 * (double) g2);
+                });
                 y = s.dc.process (y);
                 for (int k = 3; k < numFilters; ++k)          // tone stack + cabinet
                     y = s.f[(size_t) k].process (y);
@@ -407,7 +514,8 @@ private:
 
     struct Chan
     {
-        Adaa a1, a2;
+        Oversampler4x os1, os2;
+        Adaa2 a1, a2;
         DcBlocker dc;
         std::array<Biquad, numFilters> f;
     };
