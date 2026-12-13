@@ -36,6 +36,8 @@ private:
     dsp::MeterKind meterKind;
     std::map<std::string, std::atomic<float>*> params;
     float meter = 0.0f;
+    std::array<float, 64> grHistory {};
+    int grHistPos = 0;
     std::vector<float> extra;
     juce::String lastSignature;
 };

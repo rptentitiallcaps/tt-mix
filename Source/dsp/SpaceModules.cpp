@@ -1,5 +1,6 @@
 // Doubler, Delay, Throw Delay, Reverb.
 
+#include "Convolution.h"
 #include "DspUtil.h"
 #include "Modules.h"
 
@@ -331,7 +332,7 @@ private:
 class Reverb final : public ModuleDsp
 {
 public:
-    enum { predelay, size, decay, damping, lowCut, width, wet };
+    enum { predelay, size, decay, damping, lowCut, width, wet, engine };
 
     static constexpr int numLines = 16;
     static constexpr float baseMs[numLines] = {
@@ -372,6 +373,8 @@ public:
         preS.setTime (sr, 100.0);
         wetS.setTime (sr, 20.0);
         widthS.setTime (sr, 20.0);
+        conv.prepare (sr, 2);
+        convLoadedKind = -1;
         reset();
     }
     void reset() noexcept override
@@ -388,9 +391,63 @@ public:
         lfo = 0.0;
         lfo2 = 0.23;
         duckEnv = 0.0f;
+        conv.reset();
     }
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
+        const int engMode = choiceIndex (v[engine], 4); // 0=FDN 16, 1=IR Plate, 2=IR Hall, 3=IR WoodRoom
+        if (engMode > 0)
+        {
+            const int irKind = engMode - 1;
+            if (irKind != convLoadedKind)
+            {
+                conv.loadBuiltin ((ZeroLatencyConvolution::BuiltinIr) irKind);
+                convLoadedKind = irKind;
+            }
+            if (wetS.cur < 0.0f)
+            {
+                wetS.snap (v[wet] / 100.0f);
+                widthS.snap (v[width] / 100.0f);
+                preS.snap (v[predelay] * 0.001f * (float) sampleRate);
+            }
+            wetS.set (v[wet] / 100.0f);
+            widthS.set (v[width] / 100.0f);
+            preS.set (v[predelay] * 0.001f * (float) sampleRate);
+            if (std::abs (lastLow - v[lowCut]) > 0.5f)
+            {
+                lastLow = v[lowCut];
+                lowCutF.set (BiquadCoeffs::highPass (sampleRate, lastLow, 0.707));
+            }
+            for (int off = 0; off < n; off += 256)
+            {
+                const int blk = std::min (256, n - off);
+                std::array<float, 256> irL {}, irR {};
+                for (int i = 0; i < blk; ++i)
+                {
+                    const float inL = ch[0][off + i];
+                    const float inR = nch > 1 ? ch[1][off + i] : inL;
+                    pre.push (lowCutF.process (0.5f * (inL + inR)));
+                    const float px = pre.read (preS.next());
+                    irL[(size_t) i] = px;
+                    irR[(size_t) i] = px;
+                }
+                float* irPtrs[2] = { irL.data(), irR.data() };
+                conv.process (irPtrs, 2, blk);
+                for (int i = 0; i < blk; ++i)
+                {
+                    const float inL = ch[0][off + i];
+                    const float inR = nch > 1 ? ch[1][off + i] : inL;
+                    const float w = widthS.next();
+                    const float mid = 0.5f * (irL[(size_t) i] + irR[(size_t) i]);
+                    const float side = 0.5f * (irL[(size_t) i] - irR[(size_t) i]) * w;
+                    const float m = wetS.next();
+                    ch[0][off + i] = inL + (mid + side) * m;
+                    if (nch > 1)
+                        ch[1][off + i] = inR + (mid - side) * m;
+                }
+            }
+            return;
+        }
         const float sizeFactor = 0.5f + v[size] / 100.0f * 1.5f;
         if (sizeS.cur < 0.0f)
         {
@@ -514,6 +571,8 @@ private:
     float lastLow = -1.0f;
     double lfo = 0.0, lfo2 = 0.23;
     float duckEnv = 0.0f;
+    ZeroLatencyConvolution conv;
+    int convLoadedKind = -1;
 };
 } // namespace
 
@@ -574,6 +633,7 @@ ModuleInfo makeReverbInfo()
                  P::hz ("reverb_lowcut", "Reverb Low Cut", "Low Cut", 20.0f, 1000.0f, 150.0f),
                  P::pct ("reverb_width", "Reverb Width", "Width", 0.0f, 100.0f, 100.0f),
                  P::pct ("reverb_wet", "Reverb Wet", "Wet", 0.0f, 100.0f, 20.0f),
+                 P::choice ("reverb_engine", "Reverb Engine", "Ngu\xe1\xbb\x93n", "FDN 16|IR Plate|IR Hall|IR Ph\xc3\xb2ng", 0),
              },
              [] { return std::make_unique<Reverb>(); }, MeterKind::None };
 }

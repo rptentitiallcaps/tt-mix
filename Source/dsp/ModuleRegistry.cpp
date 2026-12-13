@@ -44,6 +44,7 @@ const std::vector<ModuleInfo>& moduleRegistry()
         m.push_back (makeOptoInfo());
         m.push_back (makeAirInfo());
         m.push_back (makeClipperInfo());
+        m.push_back (makeDeReverbInfo());
         return m;
     }();
     return modules;
