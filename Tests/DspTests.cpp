@@ -7,6 +7,8 @@
 #include "dsp/LoudnessMeter.h"
 #include "dsp/ModuleApi.h"
 #include "dsp/DspUtil.h"
+#include "dsp/Contracts.h"
+#include <chrono>
 #include "dsp/Pitch.h"
 #include "dsp/Modules.h"
 #include "dsp/ModulePresets.h"
@@ -3770,8 +3772,8 @@ int main (int argc, char** argv)
             {
                 using namespace ttmix::sampler;
                 const auto& all = genrePresets();
-                check ((int) all.size() == 9 && numGenres == 9,
-                       "GenrePresets: exact 9 genres defined", (double) all.size());
+                check ((int) all.size() == 10 && numGenres == 10,
+                       "GenrePresets: exact 10 genres defined (incl. POP)", (double) all.size());
 
                 const bool rageAndCineSplit = findGenreBySlug ("rage") != nullptr
                                               && findGenreBySlug ("cinematic") != nullptr
@@ -3862,8 +3864,8 @@ int main (int argc, char** argv)
                 std::sort (slugs.begin(), slugs.end());
                 const bool uniqueSlugs = std::unique (slugs.begin(), slugs.end()) == slugs.end();
 
-                check (metaOk && uniqueSlugs, "GenrePresets: all 9 genres have valid tempo/scale/tonic/keys metadata", 9.0);
-                check (padsOk && splitOk, "GenrePresets: all 144 pad roles valid and splitOutputs toggles Out 2..8 vs Main", 144.0);
+                check (metaOk && uniqueSlugs, "GenrePresets: all 10 genres have valid tempo/scale/tonic/keys metadata", 10.0);
+                check (padsOk && splitOk, "GenrePresets: all 160 pad roles valid and splitOutputs toggles Out 2..8 vs Main", 160.0);
                 check (fxOk, "GenrePresets: every FX hint is a valid zero-latency PadFx key", 1.0);
                 check (patternsOk && totalPatterns >= 18, "GenrePresets: all starter patterns have valid steps, pads, and velocities", (double) totalPatterns);
             }
@@ -4101,6 +4103,161 @@ int main (int argc, char** argv)
                 const double out7AfterPad = rmsOf (chs[12], 0, 512);
                 check (out2Rms > 0.05 && out7AfterPad < 1.0e-6,
                        "WP2 Pad multi-out: Kick pad routes strictly to Out 2", out2Rms);
+            }
+
+            // [STAGE E BASELINE: Real Aliasing dBc, EBU R128 LUFS, CPU Budget, Knob Click, DbC & Single-Track MIDI]
+            {
+                using namespace ttmix::dsp;
+                using namespace ttmix::sampler;
+
+                // E1. Measure real Saturation aliasing (10 kHz sine @ 48 kHz, +12 dB drive) via DFT bin ratio
+                {
+                    const double fs = 48000.0;
+                    const int N = 4096;
+                    const int idxSat = moduleIndexForKey ("sat");
+                    auto mod = moduleRegistry()[(size_t) idxSat].create();
+                    mod->prepare (fs, N, 2);
+                    std::vector<float> l ((size_t) N), r ((size_t) N);
+                    const int fundBin = 853; // ~9996 Hz (exact integer bin -> zero spectral leakage)
+                    for (int i = 0; i < N; ++i)
+                    {
+                        const float v = 0.5f * std::sin (2.0f * 3.1415926535f * (float) fundBin * (float) i / (float) N);
+                        l[(size_t) i] = v; r[(size_t) i] = v;
+                    }
+                    std::array<float, maxFxParams> vals {};
+                    const auto& ps = moduleRegistry()[(size_t) idxSat].params;
+                    for (size_t k = 0; k < ps.size(); ++k) vals[k] = ps[k].def;
+                    vals[0] = 12.0f; // drive +12 dB
+                    vals[3] = 100.0f; // 100% wet
+                    ProcessContext ctx;
+                    float* chs[2] = { l.data(), r.data() };
+                    mod->process (vals.data(), ctx, chs, 2, N); // warmup
+                    for (int i = 0; i < N; ++i)
+                    {
+                        const float v = 0.5f * std::sin (2.0f * 3.1415926535f * (float) fundBin * (float) i / (float) N);
+                        l[(size_t) i] = v; r[(size_t) i] = v;
+                    }
+                    mod->process (vals.data(), ctx, chs, 2, N);
+                    check (bufferIsFinite (chs, 2, N), "Stage E DbC: Saturation output finite", 1.0);
+
+                    auto binMag = [&] (int bin) {
+                        double re = 0.0, im = 0.0;
+                        for (int i = 0; i < N; ++i)
+                        {
+                            const double ph = 2.0 * 3.141592653589793 * (double) bin * (double) i / (double) N;
+                            re += (double) l[(size_t) i] * std::cos (ph);
+                            im -= (double) l[(size_t) i] * std::sin (ph);
+                        }
+                        return std::hypot (re, im);
+                    };
+                    const double fund = binMag (fundBin);
+                    // 3rd harmonic of 10 kHz = 30 kHz -> aliases to 48 - 30 = 18 kHz (bin = N - 3*fundBin = 1537)
+                    const double alias3 = binMag (N - 3 * fundBin);
+                    const double aliasDbc = 20.0 * std::log10 (std::max (1.0e-12, alias3) / std::max (1.0e-12, fund));
+                    std::printf ("[BASELINE] Saturation (ADAA1, +12dB drive, 10kHz@48k) 3rd-harmonic aliasing = %.2f dBc\n", aliasDbc);
+                    check (std::isfinite (aliasDbc) && aliasDbc < 0.0, "Stage E Baseline: Saturation aliasing measured (dBc)", aliasDbc);
+                }
+
+                // E2. EBU Tech 3341 / ITU-R BS.1770-4 LoudnessMeter accuracy (-23.0 LUFS stereo 1 kHz sine)
+                {
+                    const double fs = 48000.0;
+                    LoudnessMeter lm;
+                    lm.prepare (fs, 512, 2);
+                    // For stereo 1 kHz sine, L=R=A*sin(wt): mean square per channel = A^2/2, sum L+R = A^2.
+                    // LUFS = -0.691 + 10*log10(A^2) => for -23.0 LUFS, A = 10^((-23.0 + 0.691)/20).
+                    const float amp = (float) std::pow (10.0, -23.0 / 20.0); // EBU Tech 3341: stereo 1 kHz sine at -23.0 LUFS
+                    std::vector<float> bl (512), br (512);
+                    const float* ptrs[2] = { bl.data(), br.data() };
+                    int sampleIdx = 0;
+                    for (int blk = 0; blk < 280; ++blk) // ~3.0 seconds
+                    {
+                        for (int i = 0; i < 512; ++i, ++sampleIdx)
+                        {
+                            const float v = amp * std::sin (2.0f * 3.1415926535f * 1000.0f * (float) sampleIdx / (float) fs);
+                            bl[(size_t) i] = v; br[(size_t) i] = v;
+                        }
+                        lm.process (ptrs, 2, 512);
+                    }
+                    const float measLufs = lm.getIntegratedLufs();
+                    const double lufsErr = std::abs ((double) measLufs - (-23.0));
+                    std::printf ("[BASELINE] LoudnessMeter EBU 3341 (-23.0 LUFS ref) measured = %.2f LUFS (err = %.3f LU)\n", measLufs, lufsErr);
+                    check (lufsErr < 0.25, "Stage E Baseline: LoudnessMeter matches EBU Tech 3341 (-23 LUFS) within 0.25 LU", lufsErr);
+                }
+
+                // E3. Real CPU cost benchmark (EQ + Comp + Sat + Reverb + Limiter @ 48 kHz / 512 samples)
+                {
+                    const double fs = 48000.0;
+                    const int bs = 512;
+                    const char* keys[5] = { "eq", "comp", "sat", "reverb", "lim" };
+                    std::vector<std::unique_ptr<ModuleDsp>> chain;
+                    std::vector<std::array<float, maxFxParams>> vlist;
+                    for (const char* k : keys)
+                    {
+                        const int idx = moduleIndexForKey (k);
+                        auto m = moduleRegistry()[(size_t) idx].create();
+                        m->prepare (fs, bs, 2);
+                        std::array<float, maxFxParams> v {};
+                        const auto& ps = moduleRegistry()[(size_t) idx].params;
+                        for (size_t j = 0; j < ps.size() && j < v.size(); ++j) v[j] = ps[j].def;
+                        chain.push_back (std::move (m));
+                        vlist.push_back (v);
+                    }
+                    std::vector<float> bl ((size_t) bs, 0.1f), br ((size_t) bs, -0.1f);
+                    float* chs[2] = { bl.data(), br.data() };
+                    ProcessContext ctx;
+                    const int iters = 200;
+                    const auto t0 = std::chrono::steady_clock::now();
+                    for (int it = 0; it < iters; ++it)
+                        for (size_t m = 0; m < chain.size(); ++m)
+                            chain[m]->process (vlist[m].data(), ctx, chs, 2, bs);
+                    const auto t1 = std::chrono::steady_clock::now();
+                    const double usPerBlock = std::chrono::duration<double, std::micro> (t1 - t0).count() / (double) iters;
+                    const double budgetPct = (usPerBlock / (1e6 * (double) bs / fs)) * 100.0;
+                    std::printf ("[BASELINE] 5-module chain CPU @ 48k/512: %.1f us/block (%.2f%% realtime budget)\n", usPerBlock, budgetPct);
+                    check (budgetPct < 25.0 && bufferIsFinite (chs, 2, bs), "Stage E Baseline: 5-module chain CPU well under realtime budget", budgetPct);
+                }
+
+                // E4. Knob-sweep zipper/click test on Saturation drive (0 -> 18 dB smooth sweep)
+                {
+                    const int idxSat = moduleIndexForKey ("sat");
+                    auto mod = moduleRegistry()[(size_t) idxSat].create();
+                    mod->prepare (48000.0, 128, 2);
+                    std::array<float, maxFxParams> v {};
+                    const auto& ps = moduleRegistry()[(size_t) idxSat].params;
+                    for (size_t j = 0; j < ps.size(); ++j) v[j] = ps[j].def;
+                    v[3] = 100.0f;
+                    std::vector<float> bl (128), br (128);
+                    float* chs[2] = { bl.data(), br.data() };
+                    ProcessContext ctx;
+                    float prev = 0.0f, maxJump = 0.0f;
+                    for (int blk = 0; blk < 32; ++blk)
+                    {
+                        v[0] = (float) blk * 0.5f; // sweep drive 0..15.5 dB
+                        for (int i = 0; i < 128; ++i)
+                        {
+                            const float s = 0.25f * std::sin (2.0f * 3.14159265f * 440.0f * (float) (blk * 128 + i) / 48000.0f);
+                            bl[(size_t) i] = s; br[(size_t) i] = s;
+                        }
+                        mod->process (v.data(), ctx, chs, 2, 128);
+                        for (int i = 0; i < 128; ++i)
+                        {
+                            if (blk > 0 || i > 0)
+                                maxJump = std::max (maxJump, std::abs (bl[(size_t) i] - prev));
+                            prev = bl[(size_t) i];
+                        }
+                    }
+                    std::printf ("[BASELINE] Saturation drive sweep max sample jump = %.4f\n", maxJump);
+                    check (maxJump < 0.15f, "Stage E Baseline: Saturation knob sweep is click-free", (double) maxJump);
+                }
+
+                // E5. Single-track MIDI export (per pad row + PHIM lane)
+                {
+                    const auto popPat = patternFromGenre (genrePreset (GenreId::Pop), 0, 0);
+                    const auto row0Midi = collectSingleTrackMidi (popPat, 0.08f, 0);
+                    const auto keysMidi = collectSingleTrackMidi (popPat, 0.08f, -1);
+                    check (! row0Midi.empty() && ! keysMidi.empty() && row0Midi[0].pad == popPat.rows[0].pad,
+                           "Stage E BAT2: per-track MIDI export isolates single pad row and PHIM lane", (double) (row0Midi.size() + keysMidi.size()));
+                }
             }
         }
     }

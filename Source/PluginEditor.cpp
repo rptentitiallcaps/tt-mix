@@ -69,15 +69,39 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
 
     fileMenuBtn.setButtonText (utf8 ("T\xe1\xbb\x86P \xe2\x96\xbe"));
     fileMenuBtn.onClick = [this] {
+        juce::PopupMenu zoomMenu;
+        zoomMenu.addItem (10, "85%");
+        zoomMenu.addItem (11, "100%");
+        zoomMenu.addItem (12, "125%");
+        zoomMenu.addItem (13, "150%");
+
+        juce::PopupMenu masterMenu;
+        masterMenu.addItem (20, "Spotify (-14 LUFS / -1.0 dBTP)");
+        masterMenu.addItem (21, "YouTube (-14 LUFS / -1.0 dBTP)");
+        masterMenu.addItem (22, "TikTok (-14 LUFS / -1.0 dBTP)");
+        masterMenu.addItem (23, "CD (-9 LUFS / -0.5 dBTP)");
+        masterMenu.addItem (24, "Club (-8 LUFS / -0.3 dBTP)");
+
         juce::PopupMenu m;
         m.addItem (1, utf8 ("L\xc6\xb0u Preset"));
         m.addItem (2, utf8 ("H\xe1\xbb\x93 s\xc6\xa1 Preset (.zip)"));
+        m.addSubMenu (utf8 ("Master \xc4\x91\xc3\xad" "ch"), masterMenu);
+        m.addSubMenu (utf8 ("Ph\xc3\xb3ng to UI"), zoomMenu);
         if (isStandalone)
             m.addItem (3, utf8 ("Xu\xe1\xba\xa5t WAV Mix"), processor.hasStandaloneAudio());
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&fileMenuBtn), [this] (int r) {
             if (r == 1) showSavePresetDialog();
             else if (r == 2) showProfileMenu();
             else if (r == 3) exportStandaloneMix();
+            else if (r == 10) setScaleFactor (0.85f);
+            else if (r == 11) setScaleFactor (1.0f);
+            else if (r == 12) setScaleFactor (1.25f);
+            else if (r == 13) setScaleFactor (1.5f);
+            else if (r == 20) applyMasterTarget (1);
+            else if (r == 21) applyMasterTarget (0);
+            else if (r == 22) applyMasterTarget (3);
+            else if (r == 23) applyMasterTarget (4);
+            else if (r == 24) applyMasterTarget (2);
         });
     };
 
@@ -1388,7 +1412,9 @@ void TTMixEditor::applyMasterTarget (int targetIdx)
     setVal ("lim_on", 1.0f);
     setVal ("lim_auto", 1.0f);
     if (targetIdx == 0)      { setVal ("lim_ceiling", -1.0f); setVal ("lim_input", 2.0f); }  // YouTube -14 LUFS
-    else if (targetIdx == 1) { setVal ("lim_ceiling", -1.0f); setVal ("lim_input", 5.0f); }  // Spotify/TikTok -10 LUFS
+    else if (targetIdx == 1) { setVal ("lim_ceiling", -1.0f); setVal ("lim_input", 2.5f); }  // Spotify -14 LUFS
+    else if (targetIdx == 3) { setVal ("lim_ceiling", -1.0f); setVal ("lim_input", 3.0f); }  // TikTok -14 LUFS
+    else if (targetIdx == 4) { setVal ("lim_ceiling", -0.5f); setVal ("lim_input", 5.5f); }  // CD -9 LUFS
     else                     { setVal ("lim_ceiling", -0.3f); setVal ("lim_input", 7.5f); }  // Club/Rap -8 LUFS
 }
 

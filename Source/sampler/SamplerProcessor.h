@@ -100,6 +100,7 @@ public:
     int getPendingPatternSlot() const noexcept { return pendingPatternSlot.load (std::memory_order_relaxed); }
     int importRecentToPattern();
     juce::File exportPatternMidi (int filterOutput = -1);
+    juce::File exportSingleTrackMidi (int rowIndex); // >= 0: pad row, -1: PHIM lane
     // The keys' own sound: the root note follows the sample once it is analysed. Message thread.
     void assignKeysSound (const juce::File&, Tag);
     // Several sounds on the keys (a folder dropped on them): each on the note in its name

@@ -1005,10 +1005,10 @@ juce::Rectangle<int> CookOverlay::panelArea() const
 juce::Rectangle<int> CookOverlay::cardArea (int i) const
 {
     const auto p = panelArea().reduced (28);
-    constexpr int cols = 3;
-    const int w = (p.getWidth() - (cols - 1) * 10) / cols;
+    constexpr int cols = 5;
+    const int w = (p.getWidth() - (cols - 1) * 8) / cols;
     const int row = i / cols, col = i % cols;
-    return { p.getX() + col * (w + 10), p.getY() + 56 + row * 56, w, 48 };
+    return { p.getX() + col * (w + 8), p.getY() + 56 + row * 78, w, 70 };
 }
 
 juce::Rectangle<int> CookOverlay::folderArea (int i) const
@@ -1146,7 +1146,7 @@ void CookOverlay::paint (juce::Graphics& g)
 
     g.setFont (hudFont (11.0f, true));
     g.setColour (colours::textDim);
-    g.drawText ("9 GU", inner.getX(), inner.getY() + 36, 200, 16, juce::Justification::centredLeft);
+    g.drawText ("10 GU", inner.getX(), inner.getY() + 36, 200, 16, juce::Justification::centredLeft);
     g.drawText (editor.proc.library.getCollections().empty() ? String ("FOLDER PACK") : juce::String::fromUTF8 ("FOLDER PACK  \xc2\xb7  B\xe1\xbb\x98 S\xc6\xafU T\xe1\xba\xacP"),
                 inner.getX(), inner.getY() + 230, 400, 16, juce::Justification::centredLeft);
     g.drawText (juce::String::fromUTF8 ("KIT  \xc2\xb7  BANK ") + String::charToString ((juce::juce_wchar) ('A' + editor.getBank())), inner.getX(),
@@ -1271,14 +1271,25 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
     cookButton.onClick = [this] { cookOverlay.open(); cookOverlay.setBounds (getLocalBounds()); };
     kitMenuButton.setButtonText (juce::String::fromUTF8 ("KIT \xe2\x96\xbe"));
     kitMenuButton.onClick = [this] {
+        juce::PopupMenu zoom;
+        zoom.addItem (10, "85%");
+        zoom.addItem (11, "100%");
+        zoom.addItem (12, "125%");
+        zoom.addItem (13, "150%");
+
         juce::PopupMenu m;
         m.addItem (1, juce::String::fromUTF8 ("L\xc6\xb0u Kit"));
         m.addItem (2, juce::String::fromUTF8 ("M\xe1\xbb\x9f Kit"));
         m.addItem (3, juce::String::fromUTF8 ("\xc4\x90\xc3\xb3ng g\xc3\xb3i Kit"));
+        m.addSubMenu (juce::String::fromUTF8 ("Ph\xc3\xb3ng to UI"), zoom);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&kitMenuButton), [this] (int r) {
             if (r == 1) saveKit();
             else if (r == 2) loadKit();
             else if (r == 3) packKit();
+            else if (r == 10) setScaleFactor (0.85f);
+            else if (r == 11) setScaleFactor (1.0f);
+            else if (r == 12) setScaleFactor (1.25f);
+            else if (r == 13) setScaleFactor (1.5f);
         });
     };
     stopAllButton.setButtonText (juce::String::fromUTF8 ("\xe2\x96\xa0 D\xe1\xbb\xaaNG"));

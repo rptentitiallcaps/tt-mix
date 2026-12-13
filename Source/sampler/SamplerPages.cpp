@@ -3078,8 +3078,8 @@ DrawView::DrawView (SamplerEditor& e) : editor (e)
         repaint();
     };
 
-    addRowBtn.setButtonText (juce::String::fromUTF8 ("+ D\xc3\x92NG"));
-    addRowBtn.setTooltip (juce::String::fromUTF8 ("Th\xc3\xaam d\xc3\xb2ng m\xe1\xbb\x9bi cho pad \xc4\x91" "ang ch\xe1\xbb\x8dn"));
+    addRowBtn.setButtonText ("+ TRACK");
+    addRowBtn.setTooltip (juce::String::fromUTF8 ("Th\xc3\xaam track m\xe1\xbb\x9bi cho pad \xc4\x91" "ang ch\xe1\xbb\x8dn"));
     addRowBtn.onClick = [this] {
         auto pat = editor.proc.kit.getPattern();
         if (pat.numRows >= maxPatternRows)
@@ -3307,14 +3307,20 @@ void DrawView::paint (juce::Graphics& g)
                                        : String::fromUTF8 (tagName (t)));
         g.setFont (hudFont (10.5f, row.pad == editor.getSelectedPad()));
         g.setColour (row.muted ? colours::textDim.withAlpha (0.45f) : colours::text);
-        g.drawText (padLabel, hdr.withTrimmedLeft (8.0f).withTrimmedRight (46.0f), juce::Justification::centredLeft, true);
+        g.drawText (padLabel, hdr.withTrimmedLeft (8.0f).withTrimmedRight (68.0f), juce::Justification::centredLeft, true);
 
+        const auto dBox = juce::Rectangle<float> (hdr.getRight() - 66.0f, hdr.getY() + 3.0f, 20.0f, hdr.getHeight() - 6.0f);
         const auto kBox = juce::Rectangle<float> (hdr.getRight() - 44.0f, hdr.getY() + 3.0f, 20.0f, hdr.getHeight() - 6.0f);
         const auto mBox = juce::Rectangle<float> (hdr.getRight() - 22.0f, hdr.getY() + 3.0f, 20.0f, hdr.getHeight() - 6.0f);
+        g.setColour (colours::accent.withAlpha (0.16f));
+        g.fillRoundedRectangle (dBox, 3.0f);
+        g.setColour (colours::accent);
+        g.setFont (hudFont (9.5f, true));
+        g.drawText (juce::String::fromUTF8 ("\xe2\xa4\x93"), dBox, juce::Justification::centred);
+
         g.setColour (row.locked ? colours::warn.withAlpha (0.28f) : juce::Colour (0xff19232c));
         g.fillRoundedRectangle (kBox, 3.0f);
         g.setColour (row.locked ? colours::warn : colours::textDim);
-        g.setFont (hudFont (9.5f, true));
         g.drawText ("K", kBox, juce::Justification::centred);
 
         g.setColour (row.muted ? colours::hot.withAlpha (0.28f) : juce::Colour (0xff19232c));
@@ -3363,7 +3369,15 @@ void DrawView::paint (juce::Graphics& g)
         g.fillRect (hdr.withWidth (3.0f));
         g.setFont (hudFont (9.5f, lr == laneRows - 1));
         g.setColour (colours::text);
-        g.drawText (juce::String::fromUTF8 ("PH\xc3\x8dM  ") + noteName (note), hdr.withTrimmedLeft (8.0f), juce::Justification::centredLeft);
+        g.drawText (juce::String::fromUTF8 ("PH\xc3\x8dM  ") + noteName (note), hdr.withTrimmedLeft (8.0f).withTrimmedRight (24.0f), juce::Justification::centredLeft);
+        if (lr == 0)
+        {
+            const auto kdBox = juce::Rectangle<float> (hdr.getRight() - 22.0f, hdr.getY() + 1.5f, 20.0f, hdr.getHeight() - 3.0f);
+            g.setColour (colours::accent.withAlpha (0.18f));
+            g.fillRoundedRectangle (kdBox, 3.0f);
+            g.setColour (colours::accent);
+            g.drawText (juce::String::fromUTF8 ("\xe2\xa4\x93"), kdBox, juce::Justification::centred);
+        }
 
         for (int s = 0; s < steps; ++s)
         {
@@ -3466,6 +3480,19 @@ void DrawView::setCell (int row, int step, uint8_t vel)
 
 void DrawView::mouseDown (const juce::MouseEvent& e)
 {
+    const auto ka = keyLaneArea();
+    if (ka.contains (e.getPosition()) && e.x < ka.getX() + headerWidth())
+    {
+        if (e.x >= ka.getX() + headerWidth() - 26)
+        {
+            editor.proc.setPatternPlaying (false);
+            playBtn.setToggleState (false, juce::dontSendNotification);
+            const auto f = editor.proc.exportSingleTrackMidi (-1);
+            if (f.existsAsFile())
+                juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this);
+        }
+        return;
+    }
     int lr = -1, ks = -1;
     if (hitTestKeyLane (e.getPosition(), lr, ks))
     {
@@ -3480,6 +3507,15 @@ void DrawView::mouseDown (const juce::MouseEvent& e)
     {
         const auto ga = gridArea();
         const int hdrRight = ga.getX() + headerWidth() - 4;
+        if (e.x >= hdrRight - 66 && e.x < hdrRight - 46)
+        {
+            editor.proc.setPatternPlaying (false);
+            playBtn.setToggleState (false, juce::dontSendNotification);
+            const auto f = editor.proc.exportSingleTrackMidi (r);
+            if (f.existsAsFile())
+                juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this);
+            return;
+        }
         if (e.x >= hdrRight - 44 && e.x < hdrRight - 24)
         {
             pat.rows[(size_t) r].locked = ! pat.rows[(size_t) r].locked;
