@@ -43,6 +43,9 @@ private:
     void showFrequencyMap (bool show);
     void showPitchView (bool show);
     void showSpaceView (bool show);
+    void setEasyMode (bool easy);
+    void updateFxToggleVisual();
+    void updateTempoReadout();
     void toggleAutoUnmask();
     void applyMasterTarget (int targetIdx);
     void showProfileMenu();
@@ -77,7 +80,23 @@ private:
     bool stSeeking = false;
     juce::TextButton abA { "A" }, abB { "B" };
     juce::TextButton undoButton, redoButton;
+    juce::TextButton fxPowerBtn { "FX ON" };
     ui::Switch bypass;
+
+    // Stage I: Sub-bar (GON|CHI TIET, Left Track Sidebar toggle, Free Tempo DAW/TAY + DO, Genre)
+    juce::TextButton easyModeBtn, detailModeBtn, trackColToggleBtn, addTrackBtn;
+    juce::TextButton tempoModeBtn, bpmDownBtn, bpmUpBtn, bpmHalfBtn, bpmDblBtn, bpmTapBtn, bpmDetectBtn;
+    juce::Label bpmLabel;
+    juce::ComboBox genreQuickBox;
+    bool easyMode = false;
+    bool showTrackSidebar = true;
+    double lastTapMs = 0.0;
+    juce::Rectangle<int> trackSidebarBounds, easyCardBounds;
+
+    // Stage I: Easy Mode 3-macro controls (RO / AM / DAY) + Smart Alert Fix
+    juce::Slider macroClarity, macroWarmth, macroFullness;
+    juce::Label macroClarityLbl, macroWarmthLbl, macroFullnessLbl, smartAlertLbl;
+    juce::TextButton smartFixBtn;
 
     // Chain and detail panels
     ui::ModuleStrip strip;

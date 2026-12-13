@@ -124,6 +124,41 @@ public:
   // Context-aware per-module & whole-chain AUTO engine (analyzes audio + Role + Instrument + Genre).
   void autoTuneModule(int moduleIndex);
   void autoMixChain();
+  bool isModuleLocked(int moduleIndex) const noexcept {
+    return moduleIndex >= 0 && moduleIndex < maxChain
+               ? moduleLocked[(size_t)moduleIndex].load(std::memory_order_relaxed)
+               : false;
+  }
+  void setModuleLocked(int moduleIndex, bool locked) noexcept {
+    if (moduleIndex >= 0 && moduleIndex < maxChain)
+      moduleLocked[(size_t)moduleIndex].store(locked, std::memory_order_relaxed);
+  }
+
+  // Free Tempo (DAW / TAY) + Live Audio BPM Detector ("DO")
+  void setManualTempoMode(bool manual) noexcept {
+    manualTempoMode.store(manual, std::memory_order_relaxed);
+  }
+  bool isManualTempoMode() const noexcept {
+    return manualTempoMode.load(std::memory_order_relaxed);
+  }
+  void setManualBpm(double bpm) noexcept {
+    manualBpm.store(std::clamp(bpm, 40.0, 240.0), std::memory_order_relaxed);
+  }
+  double getManualBpm() const noexcept {
+    return manualBpm.load(std::memory_order_relaxed);
+  }
+  double getEffectiveBpm() const noexcept {
+    return manualTempoMode.load(std::memory_order_relaxed)
+               ? manualBpm.load(std::memory_order_relaxed)
+               : lastHostBpm.load(std::memory_order_relaxed);
+  }
+  // Runs autocorrelation on the live onset-flux ring (or loaded standalone buffer); returns 0 if silent.
+  double detectAudioBpm() const;
+
+  // Quick 3-Macro Easy Mode ("RO / AM / DAY") + 1-click Smart Fix ("SUA")
+  void applyEasyMacros(float clarity01, float warmth01, float fullness01);
+  juce::String getSmartAlertSummary() const;
+  void applySmartAlertFix();
 
   // Standalone Studio Player & Offline Mix Bounce (only used in Standalone
   // mode).
@@ -341,6 +376,17 @@ private:
   std::vector<float> spectrumBuffer, spectrumSideBuffer;
   void pushSpectrum(const float *const *ch, int nch, int n) noexcept;
   static double meanSquare(const float *const *ch, int nch, int n) noexcept;
+
+  std::array<std::atomic<bool>, maxChain> moduleLocked{};
+  std::atomic<bool> manualTempoMode{false};
+  std::atomic<double> manualBpm{120.0}, lastHostBpm{120.0};
+  static constexpr int bpmRingSize = 800; // ~8 seconds at 10 ms hop
+  std::array<std::atomic<float>, bpmRingSize> onsetRing{};
+  std::atomic<int> onsetWritePos{0};
+  float onsetAccSq = 0.0f;
+  int onsetAccCount = 0;
+  float onsetPrevRms = 0.0f;
+  void pushOnsetEnergy(const float *const *ch, int nch, int n) noexcept;
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(TTMixProcessor)
 };

@@ -9,6 +9,8 @@ namespace
 juce::String utf8 (const char* s) { return juce::String::fromUTF8 (s); }
 
 constexpr int headerHeight = 52;
+constexpr int subBarHeight = 28;
+constexpr int trackSidebarWidth = 140;
 constexpr int stripHeight = 64;
 constexpr int sidebarWidth = 240;
 } // namespace
@@ -127,12 +129,183 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
     undoButton.onClick = [this] { processor.getUndoManager().undo(); };
     redoButton.onClick = [this] { processor.getUndoManager().redo(); };
 
-    for (auto* c : std::initializer_list<juce::Component*> { &prevPreset, &nextPreset, &autoMixBtn, &fileMenuBtn,
-                                                              &abA, &abB, &undoButton, &redoButton, &bypass })
+    // Single unified FX ON / FX OFF button (fixed DAW latency preserved on bypass).
+    fxPowerBtn.setClickingTogglesState (false);
+    fxPowerBtn.onClick = [this] {
+        if (auto* param = processor.getApvts().getParameter (ids::bypass))
+        {
+            const bool currentlyBypassed = param->getValue() > 0.5f;
+            param->beginChangeGesture();
+            param->setValueNotifyingHost (currentlyBypassed ? 0.0f : 1.0f);
+            param->endChangeGesture();
+            updateFxToggleVisual();
+        }
+    };
+    updateFxToggleVisual();
+    addAndMakeVisible (fxPowerBtn);
+
+    // Stage I Sub-bar: GON | CHI TIET + TRACKS + Free Tempo (DAW/TAY, 40-240 BPM, TAP, DO) + Genre
+    easyModeBtn.setButtonText (utf8 ("G\xe1\xbb\x8cN"));
+    detailModeBtn.setButtonText (utf8 ("CHI TI\xe1\xba\xbeT"));
+    easyModeBtn.setClickingTogglesState (false);
+    detailModeBtn.setClickingTogglesState (false);
+    easyModeBtn.onClick = [this] { setEasyMode (true); };
+    detailModeBtn.onClick = [this] { setEasyMode (false); };
+
+    trackColToggleBtn.setButtonText ("TRACKS");
+    trackColToggleBtn.setClickingTogglesState (true);
+    trackColToggleBtn.setToggleState (showTrackSidebar, juce::dontSendNotification);
+    trackColToggleBtn.setColour (juce::TextButton::buttonOnColourId, ui::colours::accent.withAlpha (0.25f));
+    trackColToggleBtn.setColour (juce::TextButton::textColourOnId, ui::colours::accent);
+    trackColToggleBtn.onClick = [this] {
+        showTrackSidebar = trackColToggleBtn.getToggleState();
+        addTrackBtn.setVisible (showTrackSidebar);
+        resized();
+        repaint();
+    };
+
+    addTrackBtn.setButtonText ("+ TRACK");
+    addTrackBtn.setColour (juce::TextButton::textColourOffId, ui::colours::accent);
+    addTrackBtn.onClick = [this] {
+        juce::PopupMenu m;
+        m.addItem (1, "Vocal Lead");
+        m.addItem (2, utf8 ("Vocal B\xc3\xa8"));
+        m.addItem (3, "Beat / Drum Bus");
+        m.addItem (4, "Bass / 808");
+        m.addItem (5, "Master");
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addTrackBtn), [this] (int r) {
+            if (r == 1) roleBox.setSelectedId (roleIdBase + (int) Role::Vocal);
+            else if (r == 2) { roleBox.setSelectedId (roleIdBase + (int) Role::Vocal); processor.getPresetManager().loadDefaultForRole ((int) Role::Vocal, 0); }
+            else if (r == 3) roleBox.setSelectedId (roleIdBase + (int) Role::Bus);
+            else if (r == 4) roleBox.setSelectedId (instrumentIdBase + (int) dsp::rules::Instrument::Bass808);
+            else if (r == 5) roleBox.setSelectedId (roleIdBase + (int) Role::Master);
+        });
+    };
+
+    tempoModeBtn.setButtonText ("DAW");
+    tempoModeBtn.onClick = [this] {
+        processor.setManualTempoMode (! processor.isManualTempoMode());
+        updateTempoReadout();
+    };
+    bpmDownBtn.setButtonText ("-");
+    bpmDownBtn.onClick = [this] {
+        processor.setManualTempoMode (true);
+        processor.setManualBpm (processor.getEffectiveBpm() - 1.0);
+        updateTempoReadout();
+    };
+    bpmUpBtn.setButtonText ("+");
+    bpmUpBtn.onClick = [this] {
+        processor.setManualTempoMode (true);
+        processor.setManualBpm (processor.getEffectiveBpm() + 1.0);
+        updateTempoReadout();
+    };
+    bpmHalfBtn.setButtonText (utf8 ("\xc3\xb7" "2"));
+    bpmHalfBtn.onClick = [this] {
+        processor.setManualTempoMode (true);
+        processor.setManualBpm (processor.getEffectiveBpm() * 0.5);
+        updateTempoReadout();
+    };
+    bpmDblBtn.setButtonText (utf8 ("\xc3\x97" "2"));
+    bpmDblBtn.onClick = [this] {
+        processor.setManualTempoMode (true);
+        processor.setManualBpm (processor.getEffectiveBpm() * 2.0);
+        updateTempoReadout();
+    };
+    bpmTapBtn.setButtonText ("TAP");
+    bpmTapBtn.onClick = [this] {
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        if (lastTapMs > 0.0 && (now - lastTapMs) > 250.0 && (now - lastTapMs) < 1500.0)
+        {
+            processor.setManualTempoMode (true);
+            processor.setManualBpm (60000.0 / (now - lastTapMs));
+        }
+        lastTapMs = now;
+        updateTempoReadout();
+    };
+    bpmDetectBtn.setButtonText (utf8 ("D\xc3\x92"));
+    bpmDetectBtn.setColour (juce::TextButton::textColourOffId, ui::colours::accent);
+    bpmDetectBtn.onClick = [this] {
+        const double d = processor.detectAudioBpm();
+        if (d >= 40.0)
+        {
+            processor.setManualTempoMode (true);
+            processor.setManualBpm (d);
+        }
+        updateTempoReadout();
+    };
+    bpmLabel.setJustificationType (juce::Justification::centred);
+    bpmLabel.setFont (ui::hudFont (10.5f, true));
+    bpmLabel.setColour (juce::Label::textColourId, ui::colours::accent);
+    updateTempoReadout();
+
+    {
+        const auto gs = genreNames();
+        for (int i = 0; i < gs.size(); ++i)
+            genreQuickBox.addItem (gs[i], i + 1);
+        genreQuickBox.setSelectedId (processor.getGenre() + 1, juce::dontSendNotification);
+        genreQuickBox.onChange = [this] {
+            const int gIdx = genreQuickBox.getSelectedId() - 1;
+            if (gIdx >= 0)
+            {
+                if (auto* pG = processor.getApvts().getParameter (ids::genre))
+                {
+                    pG->beginChangeGesture();
+                    pG->setValueNotifyingHost (pG->convertTo0to1 ((float) gIdx));
+                    pG->endChangeGesture();
+                }
+            }
+        };
+    }
+
+    // Easy Mode 3-Macro Controls (RO / AM / DAY) + 1-click Smart Fix
+    auto initMacro = [this] (juce::Slider& s, juce::Label& l, const juce::String& name) {
+        s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+        s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 52, 18);
+        s.setRange (0.0, 100.0, 1.0);
+        s.setValue (40.0, juce::dontSendNotification);
+        s.setTextValueSuffix (" %");
+        s.onValueChange = [this] {
+            processor.applyEasyMacros ((float) macroClarity.getValue() / 100.0f,
+                                       (float) macroWarmth.getValue() / 100.0f,
+                                       (float) macroFullness.getValue() / 100.0f);
+        };
+        l.setText (name, juce::dontSendNotification);
+        l.setJustificationType (juce::Justification::centred);
+        l.setFont (ui::hudFont (12.0f, true));
+        l.setColour (juce::Label::textColourId, ui::colours::text);
+        addChildComponent (s);
+        addChildComponent (l);
+    };
+    initMacro (macroClarity, macroClarityLbl, utf8 ("R\xc3\x95"));
+    initMacro (macroWarmth, macroWarmthLbl, utf8 ("\xe1\xba\xa4M"));
+    initMacro (macroFullness, macroFullnessLbl, utf8 ("\xc4\x90\xe1\xba\xa6Y"));
+    smartAlertLbl.setJustificationType (juce::Justification::centredLeft);
+    smartAlertLbl.setFont (ui::hudFont (11.5f, true));
+    smartAlertLbl.setColour (juce::Label::textColourId, ui::colours::accent);
+    smartFixBtn.setButtonText (utf8 ("S\xe1\xbb\xac" "A"));
+    smartFixBtn.setColour (juce::TextButton::buttonColourId, ui::colours::accent);
+    smartFixBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff0b0d11));
+    smartFixBtn.onClick = [this] { processor.applySmartAlertFix(); };
+    addChildComponent (smartAlertLbl);
+    addChildComponent (smartFixBtn);
+
+    for (auto* c : std::initializer_list<juce::Component*> {
+             &easyModeBtn, &detailModeBtn, &trackColToggleBtn, &addTrackBtn,
+             &tempoModeBtn, &bpmDownBtn, &bpmLabel, &bpmUpBtn, &bpmHalfBtn, &bpmDblBtn, &bpmTapBtn, &bpmDetectBtn,
+             &genreQuickBox })
     {
         c->setWantsKeyboardFocus (false);
         addAndMakeVisible (c);
     }
+
+    for (auto* c : std::initializer_list<juce::Component*> { &prevPreset, &nextPreset, &autoMixBtn, &fileMenuBtn,
+                                                              &abA, &abB, &undoButton, &redoButton })
+    {
+        c->setWantsKeyboardFocus (false);
+        addAndMakeVisible (c);
+    }
+    addChildComponent (bypass); // hidden; superseded by unified fxPowerBtn
+    setEasyMode (false);
     for (auto* c : std::initializer_list<juce::Component*> { &autoUnmaskBtn, &targetYtBtn, &targetSpBtn, &targetClubBtn })
     {
         c->setWantsKeyboardFocus (false);
@@ -726,13 +899,7 @@ void TTMixEditor::showOverview (bool show)
         spaceStagePanel.setVisible (false);
     }
     overview.setVisible (show);
-    strip.setVisible (! show);
-    const bool deviceVis = ! show && ! frequencyMap.isVisible() && ! pitchViewOpen && ! spaceViewOpen;
-    if (panel != nullptr)
-        panel->setVisible (deviceVis);
-    for (auto* k : std::initializer_list<juce::Component*> { &tubeDrive, &tubeAir, &tubeDeess })
-        k->setVisible (deviceVis);
-    emptyHint.setVisible (deviceVis && processor.getChain().empty());
+    setEasyMode (easyMode);
     if (show)
         overview.refresh();
     repaint();
@@ -759,13 +926,9 @@ void TTMixEditor::showFrequencyMap (bool show)
     }
     frequencyMap.setVisible (show);
     frequencyMap.setActive (show);
-    strip.setVisible (true);
-    const bool deviceVis = ! show && ! overview.isVisible() && ! pitchViewOpen && ! spaceViewOpen;
-    if (panel != nullptr)
-        panel->setVisible (deviceVis);
-    for (auto* k : std::initializer_list<juce::Component*> { &tubeDrive, &tubeAir, &tubeDeess })
-        k->setVisible (deviceVis);
-    emptyHint.setVisible (deviceVis && processor.getChain().empty());
+    setEasyMode (easyMode);
+    if (show)
+        strip.setVisible (true);
     repaint();
 }
 
@@ -790,13 +953,9 @@ void TTMixEditor::showPitchView (bool show)
     }
     pitchViewOpen = show;
     zaiDieuPanel.setVisible (show);
-    strip.setVisible (true);
-    const bool deviceVis = ! show && ! overview.isVisible() && ! frequencyMap.isVisible() && ! spaceViewOpen;
-    if (panel != nullptr)
-        panel->setVisible (deviceVis);
-    for (auto* k : std::initializer_list<juce::Component*> { &tubeDrive, &tubeAir, &tubeDeess })
-        k->setVisible (deviceVis);
-    emptyHint.setVisible (deviceVis && processor.getChain().empty());
+    setEasyMode (easyMode);
+    if (show)
+        strip.setVisible (true);
     repaint();
 }
 
@@ -821,13 +980,9 @@ void TTMixEditor::showSpaceView (bool show)
     }
     spaceViewOpen = show;
     spaceStagePanel.setVisible (show);
-    strip.setVisible (true);
-    const bool deviceVis = ! show && ! overview.isVisible() && ! frequencyMap.isVisible() && ! pitchViewOpen;
-    if (panel != nullptr)
-        panel->setVisible (deviceVis);
-    for (auto* k : std::initializer_list<juce::Component*> { &tubeDrive, &tubeAir, &tubeDeess })
-        k->setVisible (deviceVis);
-    emptyHint.setVisible (deviceVis && processor.getChain().empty());
+    setEasyMode (easyMode);
+    if (show)
+        strip.setVisible (true);
     repaint();
 }
 
@@ -923,6 +1078,12 @@ void TTMixEditor::timerCallback()
 
     inputLight.update (meters.inPeakGuide.exchange (0.0f));
     levelMatch.refresh();
+    updateFxToggleVisual();
+    updateTempoReadout();
+    if (showTrackSidebar && ! trackSidebarBounds.isEmpty())
+        repaint (trackSidebarBounds);
+    if (easyMode)
+        smartAlertLbl.setText (processor.getSmartAlertSummary(), juce::dontSendNotification);
 
     if (frequencyMap.isVisible())
         frequencyMap.refresh();
@@ -1052,6 +1213,63 @@ void TTMixEditor::paint (juce::Graphics& g)
     auto side = area.removeFromRight (sidebarWidth);
     drawHudPanel (g, side.reduced (4, 6).toFloat(), false, 10.0f);
 
+    // Stage I: Left Track/Bus Sidebar ("DANG MIX") showing live InstanceHub tracks
+    if (showTrackSidebar && ! trackSidebarBounds.isEmpty())
+    {
+        const auto ts = trackSidebarBounds.toFloat();
+        drawHudPanel (g, ts, false, 8.0f);
+        auto hdr = ts.reduced (8.0f, 6.0f).removeFromTop (16.0f);
+        g.setColour (colours::accent);
+        g.setFont (hudFont (10.0f, true));
+        g.drawText (utf8 ("\xc4\x90" "ANG MIX"), hdr, juce::Justification::centredLeft);
+
+        auto& hub = InstanceHub::get();
+        float y = hdr.getBottom() + 6.0f;
+        const float maxY = ts.getBottom() - 36.0f;
+        const auto curName = processor.getTrackName().isNotEmpty()
+                                 ? processor.getTrackName()
+                                 : roleNames()[processor.getRole()];
+        bool drewAny = false;
+        for (int i = 0; i < InstanceHub::maxSlots && y + 26.0f <= maxY; ++i)
+        {
+            const auto& sl = hub.at (i);
+            if (! sl.used.load())
+                continue;
+            drewAny = true;
+            const auto row = juce::Rectangle<float> (ts.getX() + 6.0f, y, ts.getWidth() - 12.0f, 24.0f);
+            const auto nm = hub.getName (i);
+            const auto label = nm.isNotEmpty() ? nm : roleNames()[juce::jlimit (0, 3, sl.role.load())];
+            const bool isMe = (label == curName);
+            g.setColour (isMe ? colours::accent.withAlpha (0.18f) : juce::Colour (0xff12161d));
+            g.fillRoundedRectangle (row, 4.0f);
+            g.setColour (juce::Colour (sl.colourArgb.load()));
+            g.fillRoundedRectangle (row.withWidth (3.5f).reduced (0.0f, 2.0f), 1.5f);
+            if (isMe)
+            {
+                g.setColour (colours::accent.withAlpha (0.75f));
+                g.drawRoundedRectangle (row, 4.0f, 1.0f);
+            }
+            g.setColour (isMe ? colours::text : colours::textDim);
+            g.setFont (hudFont (10.0f, isMe));
+            g.drawText (label, row.withTrimmedLeft (8.0f).withTrimmedRight (6.0f), juce::Justification::centredLeft, true);
+            y += 28.0f;
+        }
+        if (! drewAny)
+        {
+            const auto row = juce::Rectangle<float> (ts.getX() + 6.0f, y, ts.getWidth() - 12.0f, 24.0f);
+            g.setColour (colours::accent.withAlpha (0.18f));
+            g.fillRoundedRectangle (row, 4.0f);
+            g.setColour (colours::text);
+            g.setFont (hudFont (10.0f, true));
+            g.drawText (curName, row.withTrimmedLeft (8.0f), juce::Justification::centredLeft, true);
+        }
+    }
+
+    if (easyMode && ! easyCardBounds.isEmpty() && ! overview.isVisible() && ! frequencyMap.isVisible() && ! pitchViewOpen && ! spaceViewOpen)
+    {
+        drawHudPanel (g, easyCardBounds.toFloat(), false, 10.0f);
+    }
+
     if (! ioBayBounds.isEmpty())
     {
         const auto r = ioBayBounds.toFloat();
@@ -1077,7 +1295,7 @@ void TTMixEditor::paint (juce::Graphics& g)
     }
 
     // Always-On Obsidian 7-Zone + Nixie LUFS screen (when in Device view)
-    const bool showDevice = ! overview.isVisible() && ! frequencyMap.isVisible() && ! pitchViewOpen && ! spaceViewOpen;
+    const bool showDevice = ! easyMode && ! overview.isVisible() && ! frequencyMap.isVisible() && ! pitchViewOpen && ! spaceViewOpen;
     if (showDevice && ! miniSpecBounds.isEmpty())
     {
         const auto sr = miniSpecBounds.toFloat();
@@ -1242,7 +1460,8 @@ void TTMixEditor::resized()
     targetClubBtn.setBounds (masterCtx.removeFromLeft (44).reduced (1, 0));
     updateContextualButtons();
 
-    bypass.setBounds (header.removeFromRight (78));
+    fxPowerBtn.setBounds (header.removeFromRight (66));
+    bypass.setBounds (0, 0, 0, 0);
     header.removeFromRight (4);
     fileMenuBtn.setBounds (header.removeFromRight (52));
     header.removeFromRight (4);
@@ -1293,6 +1512,38 @@ void TTMixEditor::resized()
     phase.setBounds (pillRow.removeFromLeft (pillRow.getWidth() / 2).reduced (2, 0));
     mono.setBounds (pillRow.reduced (2, 0));
 
+    // Stage I Compact Sub-Bar: GON|CHI TIET + TRACKS + Tempo (DAW/TAY, BPM, TAP, DO) + Genre
+    {
+        auto sb = area.removeFromTop (subBarHeight).reduced (6, 2);
+        easyModeBtn.setBounds (sb.removeFromLeft (46).reduced (1));
+        detailModeBtn.setBounds (sb.removeFromLeft (62).reduced (1));
+        sb.removeFromLeft (4);
+        trackColToggleBtn.setBounds (sb.removeFromLeft (56).reduced (1));
+        sb.removeFromLeft (8);
+        tempoModeBtn.setBounds (sb.removeFromLeft (40).reduced (1));
+        bpmDownBtn.setBounds (sb.removeFromLeft (22).reduced (1));
+        bpmLabel.setBounds (sb.removeFromLeft (58));
+        bpmUpBtn.setBounds (sb.removeFromLeft (22).reduced (1));
+        bpmHalfBtn.setBounds (sb.removeFromLeft (26).reduced (1));
+        bpmDblBtn.setBounds (sb.removeFromLeft (26).reduced (1));
+        bpmTapBtn.setBounds (sb.removeFromLeft (34).reduced (1));
+        bpmDetectBtn.setBounds (sb.removeFromLeft (30).reduced (1));
+        genreQuickBox.setBounds (sb.removeFromRight (118).reduced (1));
+    }
+
+    // Left Track/Bus Sidebar ("DANG MIX" + "+ TRACK")
+    if (showTrackSidebar)
+    {
+        trackSidebarBounds = area.removeFromLeft (trackSidebarWidth).reduced (4, 4);
+        addTrackBtn.setBounds (trackSidebarBounds.withTop (trackSidebarBounds.getBottom() - 28).reduced (6, 3));
+        addTrackBtn.setVisible (true);
+    }
+    else
+    {
+        trackSidebarBounds = {};
+        addTrackBtn.setVisible (false);
+    }
+
     // Compact Standalone Audio Bar inside left/center workspace only (zero overlap with sidebar!)
     if (isStandalone)
     {
@@ -1334,17 +1585,39 @@ void TTMixEditor::resized()
     if (panel != nullptr)
         panel->setBounds (panelBounds());
     emptyHint.setBounds (panelBounds());
+    easyCardBounds = area.reduced (6, 4);
+    {
+        auto ec = easyCardBounds.reduced (18, 16);
+        auto alertBar = ec.removeFromTop (32);
+        smartFixBtn.setBounds (alertBar.removeFromRight (74).reduced (2));
+        smartAlertLbl.setBounds (alertBar);
+        ec.removeFromTop (12);
+        const int cw = ec.getWidth() / 3;
+        auto placeM = [&] (juce::Slider& s, juce::Label& l, int idx) {
+            auto cell = juce::Rectangle<int> (ec.getX() + idx * cw, ec.getY(), cw, juce::jmin (180, ec.getHeight()));
+            l.setBounds (cell.removeFromTop (22));
+            s.setBounds (cell.withSizeKeepingCentre (juce::jmin (130, cw - 16), juce::jmin (130, cell.getHeight())));
+        };
+        placeM (macroClarity, macroClarityLbl, 0);
+        placeM (macroWarmth, macroWarmthLbl, 1);
+        placeM (macroFullness, macroFullnessLbl, 2);
+    }
     frequencyMap.setBounds (area.reduced (6));
     zaiDieuPanel.setBounds (area.reduced (6));
     spaceStagePanel.setBounds (area.reduced (6));
-    overview.setBounds (getLocalBounds().reduced (10).withTrimmedTop (headerHeight + (isStandalone ? 28 : 0)).withTrimmedRight (sidebarWidth).reduced (6));
+    overview.setBounds (getLocalBounds().reduced (10)
+                            .withTrimmedTop (headerHeight + subBarHeight + (isStandalone ? 28 : 0))
+                            .withTrimmedLeft (showTrackSidebar ? trackSidebarWidth : 0)
+                            .withTrimmedRight (sidebarWidth).reduced (6));
 }
 
 juce::Rectangle<int> TTMixEditor::panelBounds() const
 {
     auto area = getLocalBounds().reduced (10);
-    area.removeFromTop (headerHeight + (isStandalone ? 28 : 0));
+    area.removeFromTop (headerHeight + subBarHeight + (isStandalone ? 28 : 0));
     area.removeFromRight (sidebarWidth);
+    if (showTrackSidebar)
+        area.removeFromLeft (trackSidebarWidth);
     area.removeFromTop (stripHeight);
     auto work = area.reduced (6, 4);
     work.removeFromTop (76 + 6);
@@ -1353,6 +1626,53 @@ juce::Rectangle<int> TTMixEditor::panelBounds() const
     const int tubeW = juce::jlimit (210, 260, (int) (work.getWidth() * 0.31f));
     work.removeFromRight (tubeW + 8);
     return work;
+}
+
+void TTMixEditor::setEasyMode (bool easy)
+{
+    easyMode = easy;
+    easyModeBtn.setColour (juce::TextButton::buttonColourId, easy ? ui::colours::accent : ui::colours::panel);
+    easyModeBtn.setColour (juce::TextButton::textColourOffId, easy ? juce::Colour (0xff0b0d11) : ui::colours::textDim);
+    detailModeBtn.setColour (juce::TextButton::buttonColourId, ! easy ? ui::colours::accent : ui::colours::panel);
+    detailModeBtn.setColour (juce::TextButton::textColourOffId, ! easy ? juce::Colour (0xff0b0d11) : ui::colours::textDim);
+
+    const bool modalOpen = overview.isVisible() || frequencyMap.isVisible() || pitchViewOpen || spaceViewOpen;
+    const bool showDetail = ! easy && ! modalOpen;
+    const bool showEasy = easy && ! modalOpen;
+
+    strip.setVisible (showDetail);
+    if (panel != nullptr)
+        panel->setVisible (showDetail);
+    for (auto* k : std::initializer_list<juce::Component*> { &tubeDrive, &tubeAir, &tubeDeess })
+        k->setVisible (showDetail);
+    emptyHint.setVisible (showDetail && processor.getChain().empty());
+
+    for (auto* c : std::initializer_list<juce::Component*> {
+             &macroClarity, &macroWarmth, &macroFullness,
+             &macroClarityLbl, &macroWarmthLbl, &macroFullnessLbl,
+             &smartAlertLbl, &smartFixBtn })
+        c->setVisible (showEasy);
+
+    repaint();
+}
+
+void TTMixEditor::updateFxToggleVisual()
+{
+    const bool bypassed = processor.getApvts().getRawParameterValue (ids::bypass)->load() > 0.5f;
+    fxPowerBtn.setButtonText (bypassed ? "FX OFF" : "FX ON");
+    fxPowerBtn.setColour (juce::TextButton::buttonColourId,
+                          bypassed ? juce::Colour (0xff3a1d22) : ui::colours::accent);
+    fxPowerBtn.setColour (juce::TextButton::textColourOffId,
+                          bypassed ? juce::Colour (0xfff87171) : juce::Colour (0xff0b0d11));
+}
+
+void TTMixEditor::updateTempoReadout()
+{
+    const bool manual = processor.isManualTempoMode();
+    tempoModeBtn.setButtonText (manual ? "TAY" : "DAW");
+    tempoModeBtn.setColour (juce::TextButton::textColourOffId,
+                            manual ? ui::colours::accent : ui::colours::textDim);
+    bpmLabel.setText (juce::String (processor.getEffectiveBpm(), 0) + " BPM", juce::dontSendNotification);
 }
 
 void TTMixEditor::updateContextualButtons()

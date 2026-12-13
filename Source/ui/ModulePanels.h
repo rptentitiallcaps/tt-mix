@@ -53,6 +53,7 @@ private:
     TTMixProcessor& processor;
     EqCurve curve;
     juce::TextButton autoBtn { "AUTO" };
+    juce::TextButton lockBtn { "KHOA" };
     std::array<BandColumn, dsp::EqModule::numBands> bands;
     std::unique_ptr<ChoiceBox> hpfSlope;
     std::unique_ptr<Knob> dyn1, dyn2;
@@ -93,6 +94,7 @@ private:
     juce::String deviceName;
     juce::Label description;
     juce::TextButton autoBtn { "AUTO" };
+    juce::TextButton lockBtn { "KHOA" };
     bool columns = false;
     int firstColumnGroup = 0;
 };
