@@ -48,6 +48,7 @@ set(TTMIX_DSP_SOURCES
     Source/dsp/Contracts.h
     Source/dsp/Oversampler.h
     Source/dsp/Convolution.h
+    Source/dsp/TempoDetector.h
     Source/dsp/Modules.h
     Source/dsp/ModuleRegistry.cpp
     Source/dsp/CoreModules.cpp
@@ -88,6 +89,7 @@ set(TTSAMPLER_DSP_SOURCES
     Source/sampler/dsp/KeyZones.h
     Source/sampler/dsp/Stretch.h
     Source/sampler/dsp/Stretch.cpp
+    Source/sampler/dsp/RealtimeStretch.h
     Source/sampler/dsp/PadFx.h
     Source/sampler/dsp/PadFx.cpp
     Source/sampler/dsp/LibraryQuery.h

@@ -238,12 +238,17 @@ void DeviceScreen::update (float meterValue)
 {
     bool changed = false;
 
-    // Meter: instant rise, slow fall, like a needle.
+    // Meter: instant rise, slow fall, like a needle + scrolling GR history trace.
     if (meterKind != dsp::MeterKind::None)
     {
         const float next = meterKind == dsp::MeterKind::GainReduction ? jmax (meterValue, meter * 0.9f) : meter + 0.3f * (meterValue - meter);
-        changed = std::abs (next - meter) > 0.01f;
+        changed = std::abs (next - meter) > 0.01f || (meterKind == dsp::MeterKind::GainReduction && next > 0.05f);
         meter = next;
+        if (meterKind == dsp::MeterKind::GainReduction)
+        {
+            grHistory[(size_t) grHistPos] = jlimit (0.0f, 24.0f, meter);
+            grHistPos = (grHistPos + 1) % (int) grHistory.size();
+        }
     }
 
     if (! extra.empty())
@@ -294,9 +299,32 @@ void DeviceScreen::drawMeter (Graphics& g, Rectangle<float> r)
     switch (meterKind)
     {
         case dsp::MeterKind::GainReduction:
+        {
+            // Scrolling GR history waveform trace behind the classic needle (Pro-C 2 / Pro-L 2 style).
+            auto histR = r.reduced (4.0f, 4.0f);
+            Path hp;
+            const int n = (int) grHistory.size();
+            for (int i = 0; i < n; ++i)
+            {
+                const float gVal = grHistory[(size_t) ((grHistPos + i) % n)];
+                const float x = histR.getX() + histR.getWidth() * (float) i / (float) (n - 1);
+                const float y = histR.getY() + jlimit (0.0f, 1.0f, gVal / 20.0f) * histR.getHeight();
+                if (i == 0) hp.startNewSubPath (x, y);
+                else        hp.lineTo (x, y);
+            }
+            Path hFill (hp);
+            hFill.lineTo (histR.getRight(), histR.getY());
+            hFill.lineTo (histR.getX(), histR.getY());
+            hFill.closeSubPath();
+            g.setColour (Colour (0xfff87171).withAlpha (0.20f));
+            g.fillPath (hFill);
+            g.setColour (Colour (0xfff87171).withAlpha (0.75f));
+            g.strokePath (hp, PathStrokeType (1.4f));
+
             needle (g, r, meter / 20.0f, "GR " + String (meter, 1) + " dB",
                     { { 0.0f, "0" }, { 0.15f, "3" }, { 0.3f, "6" }, { 0.5f, "10" }, { 1.0f, "20" } });
             break;
+        }
         case dsp::MeterKind::Cents:
             needle (g, r, 0.5f + meter / 100.0f, (meter >= 0.0f ? "+" : "") + String (meter, 0) + " cent",
                     { { 0.0f, "-50" }, { 0.5f, "0" }, { 1.0f, "+50" } });

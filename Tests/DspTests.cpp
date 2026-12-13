@@ -10,6 +10,8 @@
 #include "dsp/Contracts.h"
 #include "dsp/Oversampler.h"
 #include "dsp/Convolution.h"
+#include "dsp/TempoDetector.h"
+#include "sampler/dsp/RealtimeStretch.h"
 #include <chrono>
 #include "dsp/Pitch.h"
 #include "dsp/Modules.h"
@@ -4838,6 +4840,81 @@ int main (int argc, char** argv)
                         for (int i = 256; i < 2048; ++i) e += (double) bl[(size_t) i] * bl[(size_t) i];
                         check (mod->getLatencySamples() == 0 && bufferIsFinite (chs, 2, 2048) && e > 1.0e-4,
                                "Stage J2 Gate: Reverb IR Plate runs finite with 0 latency", e);
+                    }
+                }
+                // ==== STAGE J3 GATE: BAT2 RealtimeStretch (80->150 BPM live) & Stage I TempoDetector (90/120/140 BPM) ====
+                {
+                    // J3.1: BAT2 RealtimeStretch live tempo sweep (0.67x -> 1.25x) + +5 st pitch shift, finite & click-free
+                    {
+                        const double fs = 48000.0;
+                        std::vector<float> loopL (24000), loopR (24000);
+                        for (size_t i = 0; i < loopL.size(); ++i)
+                        {
+                            const float s = 0.5f * std::sin (2.0f * 3.14159265f * 220.0f * (float) i / (float) fs);
+                            loopL[i] = s; loopR[i] = s;
+                        }
+                        RealtimeStretch rts;
+                        rts.prepare (fs);
+                        std::vector<float> outL (256), outR (256);
+                        float prev = 0.0f, maxJump = 0.0f;
+                        double outEnergy = 0.0;
+                        bool finiteOk = true;
+                        for (int blk = 0; blk < 40; ++blk)
+                        {
+                            // Smoothly sweep tempo ratio 80 BPM -> 150 BPM mid-playback!
+                            const double ratio = 0.67 + (1.25 - 0.67) * ((double) blk / 39.0);
+                            rts.render (loopL.data(), loopR.data(), (int64_t) loopL.size(), ratio, 5.0, outL.data(), outR.data(), 256);
+                            float* chs[2] = { outL.data(), outR.data() };
+                            if (! bufferIsFinite (chs, 2, 256)) finiteOk = false;
+                            for (int i = 0; i < 256; ++i)
+                            {
+                                if (blk > 2)
+                                {
+                                    maxJump = std::max (maxJump, std::abs (outL[(size_t) i] - prev));
+                                    outEnergy += (double) outL[(size_t) i] * outL[(size_t) i];
+                                }
+                                prev = outL[(size_t) i];
+                            }
+                        }
+                        std::printf ("[STAGE J3] BAT2 RealtimeStretch (80->150 BPM live, +5st): maxJump=%.4f, energy=%.1f\n", maxJump, outEnergy);
+                        check (finiteOk && outEnergy > 10.0 && maxJump < 0.25f,
+                               "Stage J3 Gate: BAT2 RealtimeStretch sweeps 80->150 BPM live click-free", (double) maxJump);
+                    }
+
+                    // J3.2: Stage I TempoDetector ("DO" BPM) accuracy on 90 / 120 / 140 BPM pulse trains (err <= 2 BPM)
+                    {
+                        const double fs = 48000.0;
+                        const double targetBpms[3] = { 90.0, 120.0, 140.0 };
+                        bool allBpmOk = true;
+                        double worstErr = 0.0;
+                        for (double tbpm : targetBpms)
+                        {
+                            TempoDetector td;
+                            td.prepare (fs);
+                            const int beatSamples = (int) std::lround (60.0 / tbpm * fs);
+                            const int totalN = (int) (fs * 5.0); // 5 seconds of beats
+                            std::vector<float> sig ((size_t) totalN, 0.0f);
+                            for (int pos = 0; pos < totalN; pos += beatSamples)
+                            {
+                                for (int k = 0; k < 2400 && pos + k < totalN; ++k)
+                                {
+                                    const float env = std::exp (-(float) k / 600.0f);
+                                    sig[(size_t) (pos + k)] = 0.8f * env * std::sin (2.0f * 3.14159265f * 90.0f * (float) k / (float) fs);
+                                }
+                            }
+                            for (int off = 0; off < totalN; off += 512)
+                            {
+                                const float* ptr = sig.data() + off;
+                                td.push (&ptr, 1, std::min (512, totalN - off));
+                            }
+                            const double est = td.detectBpm();
+                            const double err = std::abs (est - tbpm);
+                            worstErr = std::max (worstErr, err);
+                            if (err > 2.0)
+                                allBpmOk = false;
+                            std::printf ("[STAGE J3] TempoDetector (target=%.0f BPM): detected=%.1f BPM (err=%.1f)\n", tbpm, est, err);
+                        }
+                        check (allBpmOk, "Stage J3/I Gate: TempoDetector accurate within <= 2 BPM at 90/120/140 BPM", worstErr);
                     }
                 }
             }
