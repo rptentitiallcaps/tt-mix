@@ -1423,20 +1423,20 @@ void TTMixEditor::paint (juce::Graphics& g)
     const auto full = getLocalBounds().toFloat();
     drawHudBackground (g, full);
 
-    // Outer Grading Tools CNC anodized bevel shell (.gt-shell) + inner obsidian plate (.gt-plate)
+    // v5.1 Minimal-Pro Obsidian-Navy chassis & recessed inner plate
     auto shell = full.reduced (4.0f);
-    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff323741), shell.getX(), shell.getY(),
-                                             juce::Colour (0xff0e1014), shell.getRight(), shell.getBottom(), false));
-    g.fillRoundedRectangle (shell, 14.0f);
-    g.setColour (juce::Colours::white.withAlpha (0.20f));
-    g.drawRoundedRectangle (shell, 14.0f, 1.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff17222d), shell.getX(), shell.getY(),
+                                             juce::Colour (0xff090e14), shell.getRight(), shell.getBottom(), false));
+    g.fillRoundedRectangle (shell, 12.0f);
+    g.setColour (juce::Colour (0xff2b3c4c));
+    g.drawRoundedRectangle (shell, 12.0f, 1.2f);
 
-    auto plate = shell.reduced (5.0f);
-    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff14171d), plate.getX(), plate.getY(),
-                                             juce::Colour (0xff0d0f14), plate.getX(), plate.getBottom(), false));
-    g.fillRoundedRectangle (plate, 10.0f);
-    g.setColour (juce::Colours::black.withAlpha (0.85f));
-    g.drawRoundedRectangle (plate, 10.0f, 1.0f);
+    auto plate = shell.reduced (4.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff0f161e), plate.getX(), plate.getY(),
+                                             juce::Colour (0xff070b0f), plate.getX(), plate.getBottom(), false));
+    g.fillRoundedRectangle (plate, 9.0f);
+    g.setColour (juce::Colour (0xff1c2936));
+    g.drawRoundedRectangle (plate, 9.0f, 1.0f);
 
     // 4 machined corner rivets (.rivet)
     const float rv = 8.0f;
@@ -1457,12 +1457,12 @@ void TTMixEditor::paint (juce::Graphics& g)
     auto area = getLocalBounds().reduced (10);
     auto header = area.removeFromTop (headerHeight).reduced (4, 5).toFloat();
 
-    // Grading Tools raised CNC title bar capsule (.gt-title)
-    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff252a33), header.getX(), header.getY(),
-                                             juce::Colour (0xff14171d), header.getX(), header.getBottom(), false));
-    g.fillRoundedRectangle (header, 9.0f);
-    g.setColour (juce::Colours::white.withAlpha (0.12f));
-    g.drawRoundedRectangle (header, 9.0f, 1.0f);
+    // v5.1 Minimal-Pro top header bar
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff17222d), header.getX(), header.getY(),
+                                             juce::Colour (0xff0f161e), header.getX(), header.getBottom(), false));
+    g.fillRoundedRectangle (header, 8.0f);
+    g.setColour (colours::outline);
+    g.drawRoundedRectangle (header, 8.0f, 1.0f);
 
     // Glowing track-colour jewel LED + SemiBold wordmark
     const auto logo = title.getBounds().toFloat();
@@ -1606,27 +1606,33 @@ void TTMixEditor::paint (juce::Graphics& g)
             "TR\xe1\xba\xa6M", "\xe1\xba\xa4M", "\xc4\x90\xe1\xbb\xa4" "C", "H\xe1\xbb\x98P",
             "R\xc3\x95", "CH\xc3\x93I", "X\xc3\x8c", "S\xc3\x81NG"
         };
+        static const char* zHz[8] = { "65", "180", "360", "720", "1.6k", "3.5k", "6.8k", "12k" };
         const float zw = leftZones.getWidth() / 8.0f;
         const auto* slot = processor.getHubSlot();
         for (int z = 0; z < 8; ++z)
         {
             auto cell = juce::Rectangle<float> (leftZones.getX() + zw * z, leftZones.getY(), zw - 4.0f, leftZones.getHeight());
-            auto barArea = cell.withTrimmedBottom (16.0f);
-            g.setColour (juce::Colour (0xff12161f));
+            auto barArea = cell.withTrimmedBottom (22.0f);
+            g.setColour (juce::Colour (0xff0d151d));
             g.fillRoundedRectangle (barArea, 4.0f);
+            g.setColour (z == 3 ? colours::brass.withAlpha (0.55f) : colours::outline);
+            g.drawRoundedRectangle (barArea, 4.0f, 0.8f);
             float db = -72.0f;
             if (slot != nullptr)
                 db = slot->zoneBands[(size_t) z].load (std::memory_order_relaxed);
             const float hFrac = juce::jlimit (0.06f, 0.96f, (db + 64.0f) / 56.0f);
-            auto fill = barArea.removeFromBottom (barArea.getHeight() * hFrac).reduced (2.0f, 1.0f);
+            auto fill = barArea.removeFromBottom (barArea.getHeight() * hFrac).reduced (1.5f, 1.0f);
             const bool warnHot = (z == 2 || z == 3 || z == 5) && hFrac > 0.72f;
-            g.setColour (warnHot ? colours::accent.withAlpha (0.85f)
-                                 : (z == 3 ? juce::Colour (0xffc89b53).withAlpha (0.72f)
-                                           : (z == 5 || z == 6 ? colours::accent.withAlpha (0.58f) : juce::Colour (0xff38bdf8).withAlpha (0.62f))));
+            g.setColour (warnHot ? colours::warn.withAlpha (0.90f)
+                                 : (z == 3 ? colours::brass.withAlpha (0.85f)
+                                           : colours::accent.withAlpha (0.78f)));
             g.fillRoundedRectangle (fill, 3.0f);
+            g.setColour (colours::text);
+            g.setFont (hudFont (8.5f, true));
+            g.drawText (utf8 (zNames[z]), cell.withTop (cell.getBottom() - 21.0f).withHeight (11.0f), juce::Justification::centred);
             g.setColour (colours::textDim);
-            g.setFont (hudFont (9.0f, true));
-            g.drawText (utf8 (zNames[z]), cell.removeFromBottom (14.0f), juce::Justification::centred);
+            g.setFont (hudFont (7.5f, false));
+            g.drawText (zHz[z], cell.withTop (cell.getBottom() - 10.0f).withHeight (10.0f), juce::Justification::centred);
         }
 
         // Right divider + Big Nixie LUFS readout
