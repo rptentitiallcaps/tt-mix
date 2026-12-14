@@ -54,7 +54,7 @@ private:
     };
 
     static std::vector<FactoryPreset> makeFactoryPresets();
-    void applyFactory (const FactoryPreset& preset);
+    void applyFactory (const FactoryPreset& preset, bool activateChain = false);
     void resetModule (int moduleIndex);
 
     TTMixProcessor& processor;

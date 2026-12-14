@@ -355,7 +355,7 @@ private:
 
     // Sample + pad device
     WaveView wave { *this };
-    juce::TextButton shuffleButton, lidButton, lockButton, gateQuickButton;
+    juce::TextButton shuffleButton, lidButton, lockButton, gateQuickButton, filterModeBtn;
     juce::OwnedArray<juce::TextButton> pageButtons;
     juce::OwnedArray<PadKnob> closedKnobs, openKnobs;
     juce::ComboBox modeBox, chokeBox, outBox, loopBarsBox, loopStartBox;

@@ -355,6 +355,82 @@ juce::File SamplerProcessor::exportSingleTrackMidi (int rowIndex)
     return file;
 }
 
+juce::File SamplerProcessor::exportPatternWav (int bars)
+{
+    const auto& pat = kit.getPattern();
+    bool hasAny = pat.numKeyEvents > 0;
+    for (int r = 0; r < pat.numRows && ! hasAny; ++r)
+        if (! pat.rows[(size_t) r].muted)
+            for (int s = 0; s < pat.numSteps && ! hasAny; ++s)
+                if (pat.rows[(size_t) r].vel[(size_t) s] > 0)
+                    hasAny = true;
+    if (! hasAny)
+        return {};
+
+    const auto* snap = kit.getLatestSnapshot();
+    if (snap == nullptr)
+        return {};
+
+    constexpr double sr = 48000.0;
+    const double bpm = kit.currentTempo() > 10.0 ? kit.currentTempo() : 120.0;
+    const int steps = (pat.numSteps == 32) ? 32 : 16;
+    const double beatsPerLoop = (double) steps * PatternPlayer::stepBeats;
+    const int totalBars = juce::jlimit (1, 4, bars);
+    const int totalSamples = juce::jmax (1, (int) std::lround ((beatsPerLoop * (double) totalBars) * (60.0 / bpm) * sr));
+
+    auto offEngine = std::make_unique<SamplerEngine>();
+    offEngine->prepare (sr);
+    offEngine->setHostTempo (bpm);
+    offEngine->setSnapshot (snap);
+
+    PatternPlayer offPlayer;
+    offPlayer.reset();
+    const float sw = patternSwing.load (std::memory_order_relaxed);
+
+    juce::AudioBuffer<float> rendered (2, totalSamples);
+    rendered.clear();
+    constexpr int block = 256;
+    double ppq = 0.0;
+    const double beatsPerSample = bpm / (60.0 * sr);
+
+    for (int off = 0; off < totalSamples; off += block)
+    {
+        const int n = juce::jmin (block, totalSamples - off);
+        offPlayer.process (pat, true, n, sr, bpm, ppq, sw, [&] (const PatternEvent& ev) {
+            const float vel = (float) ev.velocity / 127.0f;
+            if (ev.isKey)
+            {
+                if (ev.isNoteOn) offEngine->keyOn (ev.note, vel);
+                else offEngine->keyOff (ev.note);
+            }
+            else if (ev.isNoteOn)
+            {
+                offEngine->noteOn (ev.pad, vel);
+            }
+        });
+        float* ptrs[2] = { rendered.getWritePointer (0) + off, rendered.getWritePointer (1) + off };
+        offEngine->render (ptrs, 1, n);
+        ppq += (double) n * beatsPerSample;
+    }
+
+    auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("Bep Anh Trung 2");
+    dir.createDirectory();
+    const auto outFile = dir.getChildFile ("BAT2_Loop_" + juce::String (juce::roundToInt (bpm)) + "BPM_"
+                                           + juce::String (juce::Time::getCurrentTime().toMilliseconds()) + ".wav");
+    outFile.deleteFile();
+    juce::WavAudioFormat wav;
+    if (auto stream = std::unique_ptr<juce::FileOutputStream> (outFile.createOutputStream()))
+    {
+        if (auto writer = std::unique_ptr<juce::AudioFormatWriter> (wav.createWriterFor (stream.get(), sr, 2, 24, {}, 0)))
+        {
+            stream.release();
+            writer->writeFromAudioSampleBuffer (rendered, 0, totalSamples);
+            return outFile;
+        }
+    }
+    return {};
+}
+
 void SamplerProcessor::playKey (int note, float velocity)
 {
     if (! juce::isPositiveAndBelow (note, 128))

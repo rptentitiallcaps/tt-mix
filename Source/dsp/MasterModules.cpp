@@ -361,7 +361,11 @@ public:
     enum { bits, shaping };
 
     void prepare (double, int, int) override { reset(); }
-    void reset() noexcept override { err.fill (0.0f); }
+    void reset() noexcept override
+    {
+        for (auto& h : errHist)
+            h.fill (0.0f);
+    }
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
         static constexpr int depths[] = { 24, 20, 16, 12, 8 };
@@ -369,22 +373,29 @@ public:
         const float q = std::ldexp (1.0f, -(b - 1));
         const bool shape = isOn (v[shaping]);
         const int nc = std::min (nch, 2);
+        // Stage K1: 3rd-order Lipshitz/Wannamaker psychoacoustic noise-shaping coefficients
+        // H(z) = 1 - 1.623 z^-1 + 0.982 z^-2 - 0.109 z^-3 (pushes quantization noise > 14 kHz).
+        static constexpr float c1 = 1.623f, c2 = -0.982f, c3 = 0.109f;
         for (int c = 0; c < nc; ++c)
         {
+            auto& e = errHist[(size_t) c];
             for (int i = 0; i < n; ++i)
             {
-                // TPDF dither, optional first-order error feedback (pushes noise to the top end).
-                const float x = ch[c][i] - (shape ? err[(size_t) c] : 0.0f);
+                const float fb = shape ? (c1 * e[0] + c2 * e[1] + c3 * e[2]) : 0.0f;
+                const float x = ch[c][i] - fb;
                 const float d = (noise.next() - noise.next()) * 0.5f * q;
                 const float y = std::round ((x + d) / q) * q;
-                err[(size_t) c] = y - x;
+                const float err = clampf (y - x, -2.0f * q, 2.0f * q);
+                e[2] = e[1];
+                e[1] = e[0];
+                e[0] = err;
                 ch[c][i] = clampf (y, -1.0f, 1.0f - q);
             }
         }
     }
 
 private:
-    std::array<float, 2> err {};
+    std::array<std::array<float, 3>, 2> errHist {};
     Noise noise;
 };
 

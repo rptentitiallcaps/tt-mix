@@ -28,6 +28,12 @@ enum class GenreId : int
     RockIndie,
     DanGian,
     Pop,
+    Vinahouse,
+    Drill,
+    RnBAfrobeat,
+    BalladAcoustic,
+    Phonk,
+    Bolero,
     NumGenres
 };
 

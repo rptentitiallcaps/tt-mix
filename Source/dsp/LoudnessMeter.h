@@ -29,11 +29,19 @@ public:
     float getShortTermLufs() const noexcept { return shortTerm.load(); }
     float getIntegratedLufs() const noexcept { return integrated.load(); }
     float getTruePeakDb() const noexcept { return truePeak.load(); }
+    float getLraLu() const noexcept { return lra.load(); }
+    float getPsrDb() const noexcept
+    {
+        const float st = shortTerm.load();
+        const float tp = truePeak.load();
+        return (st > -70.0f && tp > -70.0f) ? std::max (0.0f, tp - st) : 0.0f;
+    }
 
 private:
     static constexpr int shortTermBlocks = 30; // 30 x 100 ms
     static constexpr int momentaryBlocks = 4;  // 4 x 100 ms
     static constexpr size_t maxGatedBlocks = 72000; // 2 hours of 100 ms steps
+    static constexpr int lraBins = 140; // -70.0 .. 0.0 LUFS in 0.5 LU steps (zero-alloc EBU Tech 3342)
 
     void resetState() noexcept;
     void finishBlock() noexcept;
@@ -55,6 +63,7 @@ private:
     int recentCount = 0;
 
     std::vector<double> gatedPowers;
+    std::array<uint32_t, lraBins> lraHist {};
 
     std::unique_ptr<juce::dsp::Oversampling<float>> oversampler;
     juce::AudioBuffer<float> scratch;
@@ -62,6 +71,7 @@ private:
 
     std::atomic<bool> resetRequested { false };
     std::atomic<float> momentary { silenceLufs }, shortTerm { silenceLufs },
-                       integrated { silenceLufs }, truePeak { silenceLufs };
+                       integrated { silenceLufs }, truePeak { silenceLufs },
+                       lra { 0.0f };
 };
 } // namespace ttmix::dsp

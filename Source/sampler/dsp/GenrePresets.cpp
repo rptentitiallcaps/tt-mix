@@ -691,6 +691,227 @@ GenrePreset makePop()
     }
     return g;
 }
+
+GenrePreset makeVinahouse()
+{
+    GenrePreset g = makePop();
+    g.id = GenreId::Vinahouse;
+    g.slug = "vinahouse";
+    g.name = "VINAHOUSE / EDM";
+    g.bpm = 138;
+    g.swing = 0.0f;
+    g.defaultTonic = 9; // Am
+    g.isMinor = true;
+    g.scale = Scale::Minor;
+    g.pads[0].fxHints = { "eq", "comp" };
+    g.pads[1].fxHints = { "sat", "eq" };
+    g.patterns.clear();
+    {
+        GenrePattern p;
+        p.name = "DROP 4/4 CLUB";
+        p.steps = 16;
+        addHits (p.hits, 0, { 0, 4, 8, 12 }, 125);
+        addHits (p.hits, 1, { 2, 6, 10, 14 }, 118); // offbeat club bass
+        addHits (p.hits, 3, { 4, 12 }, 118);
+        addHits (p.hits, 5, { 2, 6, 10, 14 }, 104); // offbeat open hat
+        addHits (p.hits, 4, { 0, 2, 4, 6, 8, 10, 12, 14 }, 86);
+        p.keyNotes = { { 2, 2, 0, 4, 108 }, { 6, 2, 3, 4, 104 }, { 10, 2, 7, 4, 106 }, { 14, 2, 5, 4, 102 } };
+        g.patterns.push_back (std::move (p));
+    }
+    {
+        GenrePattern p;
+        p.name = "BUILD-UP 1/8";
+        p.steps = 16;
+        addHits (p.hits, 0, { 0, 4, 8, 12 }, 120);
+        addHits (p.hits, 2, { 0, 2, 4, 6, 8, 10, 12, 13, 14, 15 }, 110);
+        addHits (p.hits, 5, { 2, 6, 10, 14 }, 96);
+        g.patterns.push_back (std::move (p));
+    }
+    return g;
+}
+
+GenrePreset makeDrill()
+{
+    GenrePreset g = makeTrap();
+    g.id = GenreId::Drill;
+    g.slug = "drill";
+    g.name = "UK / NY DRILL";
+    g.bpm = 142;
+    g.swing = 0.0f;
+    g.defaultTonic = 0; // Cm
+    g.isMinor = true;
+    g.scale = Scale::Minor;
+    g.pads[1].mono = true;
+    g.pads[1].fxHints = { "sat", "eq" };
+    g.patterns.clear();
+    {
+        GenrePattern p;
+        p.name = "DRILL CHUẨN";
+        p.steps = 16;
+        addHits (p.hits, 0, { 0, 6, 13 }, 122);
+        addHits (p.hits, 1, { 0, 6, 10, 14 }, 118);
+        addHits (p.hits, 2, { 4, 11 }, 120); // iconic Drill snare on beat 3.5 (step 11)
+        addHits (p.hits, 4, { 0, 3, 6, 8, 11, 14, 15 }, 98);
+        p.keyNotes = { { 0, 4, 0, 3, 104 }, { 6, 4, 3, 3, 100 }, { 10, 4, 7, 3, 104 }, { 14, 2, 5, 3, 98 } };
+        g.patterns.push_back (std::move (p));
+    }
+    {
+        GenrePattern p;
+        p.name = "DRILL CHẠY 808";
+        p.steps = 16;
+        addHits (p.hits, 0, { 0, 7, 12 }, 120);
+        addHits (p.hits, 1, { 0, 3, 7, 10, 13, 15 }, 116);
+        addHits (p.hits, 2, { 4, 11 }, 118);
+        addHits (p.hits, 4, { 0, 3, 6, 9, 11, 14 }, 94);
+        g.patterns.push_back (std::move (p));
+    }
+    return g;
+}
+
+GenrePreset makeRnBAfrobeat()
+{
+    GenrePreset g = makePop();
+    g.id = GenreId::RnBAfrobeat;
+    g.slug = "rnb_afro";
+    g.name = "R&B / AFROBEAT";
+    g.bpm = 102;
+    g.swing = 0.28f;
+    g.defaultTonic = 5; // Fm
+    g.isMinor = true;
+    g.scale = Scale::PentaMinor;
+    g.patterns.clear();
+    {
+        GenrePattern p;
+        p.name = "AFRO TRESILLO";
+        p.steps = 16;
+        addHits (p.hits, 0, { 0, 6, 10 }, 114);
+        addHits (p.hits, 2, { 3, 6, 11, 14 }, 98);
+        addHits (p.hits, 4, { 0, 2, 4, 6, 8, 10, 12, 14 }, 78);
+        addHits (p.hits, 6, { 0, 3, 6, 10, 12 }, 92);
+        p.keyNotes = { { 0, 6, 0, 4, 92 }, { 6, 4, 3, 4, 88 }, { 10, 6, 7, 4, 94 } };
+        g.patterns.push_back (std::move (p));
+    }
+    {
+        GenrePattern p;
+        p.name = "R&B CHILL 1/8";
+        p.steps = 16;
+        addHits (p.hits, 0, { 0, 7, 10 }, 108);
+        addHits (p.hits, 2, { 4, 12 }, 104);
+        addHits (p.hits, 4, { 0, 2, 4, 6, 8, 10, 12, 14 }, 74);
+        p.keyNotes = { { 0, 8, 0, 4, 88 }, { 8, 8, 5, 4, 86 } };
+        g.patterns.push_back (std::move (p));
+    }
+    return g;
+}
+
+GenrePreset makeBalladAcoustic()
+{
+    GenrePreset g = makePop();
+    g.id = GenreId::BalladAcoustic;
+    g.slug = "ballad";
+    g.name = "BALLAD / ACOUSTIC";
+    g.bpm = 76;
+    g.swing = 0.10f;
+    g.defaultTonic = 0; // C major
+    g.isMinor = false;
+    g.scale = Scale::Major;
+    g.patterns.clear();
+    {
+        GenrePattern p;
+        p.name = "BALLAD V-POP";
+        p.steps = 16;
+        addHits (p.hits, 0, { 0, 7, 10 }, 102);
+        addHits (p.hits, 2, { 4, 12 }, 98);
+        addHits (p.hits, 4, { 0, 2, 4, 6, 8, 10, 12, 14 }, 72);
+        p.keyNotes = { { 0, 4, 0, 4, 86 }, { 4, 4, 4, 4, 82 }, { 8, 4, 7, 4, 88 }, { 12, 4, 9, 4, 84 } };
+        g.patterns.push_back (std::move (p));
+    }
+    {
+        GenrePattern p;
+        p.name = "BALLAD Điệp Khúc";
+        p.steps = 16;
+        addHits (p.hits, 0, { 0, 6, 8, 14 }, 112);
+        addHits (p.hits, 2, { 4, 12 }, 108);
+        addHits (p.hits, 4, { 0, 2, 4, 6, 8, 10, 12, 14 }, 82);
+        addHits (p.hits, 5, { 14 }, 88);
+        p.keyNotes = { { 0, 4, 0, 4, 92 }, { 4, 4, 7, 4, 88 }, { 8, 4, 9, 4, 90 }, { 12, 4, 5, 4, 88 } };
+        g.patterns.push_back (std::move (p));
+    }
+    return g;
+}
+
+GenrePreset makePhonk()
+{
+    GenrePreset g = makeTrap();
+    g.id = GenreId::Phonk;
+    g.slug = "phonk";
+    g.name = "PHONK";
+    g.bpm = 130;
+    g.swing = 0.0f;
+    g.defaultTonic = 7; // Gm
+    g.isMinor = true;
+    g.scale = Scale::Minor;
+    g.pads[1].fxHints = { "sat", "eq" };
+    g.patterns.clear();
+    {
+        GenrePattern p;
+        p.name = "DRIFT PHONK";
+        p.steps = 16;
+        addHits (p.hits, 0, { 0, 4, 8, 12 }, 125);
+        addHits (p.hits, 1, { 0, 6, 8, 14 }, 122);
+        addHits (p.hits, 2, { 4, 12 }, 120);
+        addHits (p.hits, 4, { 0, 2, 4, 6, 8, 10, 12, 14 }, 96);
+        addHits (p.hits, 6, { 0, 3, 6, 8, 11, 14 }, 114); // cowbell rhythm
+        p.keyNotes = { { 0, 2, 0, 5, 112 }, { 3, 2, 3, 5, 108 }, { 6, 2, 7, 5, 112 }, { 11, 2, 5, 5, 106 } };
+        g.patterns.push_back (std::move (p));
+    }
+    {
+        GenrePattern p;
+        p.name = "HOUSE PHONK";
+        p.steps = 16;
+        addHits (p.hits, 0, { 0, 4, 8, 12 }, 124);
+        addHits (p.hits, 1, { 2, 6, 10, 14 }, 120);
+        addHits (p.hits, 3, { 4, 12 }, 118);
+        addHits (p.hits, 6, { 0, 2, 6, 8, 10, 14 }, 112);
+        g.patterns.push_back (std::move (p));
+    }
+    return g;
+}
+
+GenrePreset makeBolero()
+{
+    GenrePreset g = makeBalladAcoustic();
+    g.id = GenreId::Bolero;
+    g.slug = "bolero";
+    g.name = "BOLERO / TRỮ TÌNH";
+    g.bpm = 72;
+    g.swing = 0.08f;
+    g.defaultTonic = 9; // Am
+    g.isMinor = true;
+    g.scale = Scale::Minor;
+    g.patterns.clear();
+    {
+        GenrePattern p;
+        p.name = "NHỊP BOLERO";
+        p.steps = 16;
+        addHits (p.hits, 0, { 0, 6, 8, 12 }, 104);
+        addHits (p.hits, 2, { 2, 4, 10, 14 }, 88);
+        addHits (p.hits, 6, { 0, 2, 3, 4, 8, 10, 12, 14 }, 84);
+        p.keyNotes = { { 0, 4, 0, 4, 86 }, { 4, 4, 3, 4, 84 }, { 8, 4, 7, 4, 88 }, { 12, 4, 5, 4, 82 } };
+        g.patterns.push_back (std::move (p));
+    }
+    {
+        GenrePattern p;
+        p.name = "RUMBA CHẬM";
+        p.steps = 16;
+        addHits (p.hits, 0, { 0, 6, 12 }, 100);
+        addHits (p.hits, 2, { 4, 10, 14 }, 86);
+        addHits (p.hits, 4, { 0, 2, 4, 6, 8, 10, 12, 14 }, 68);
+        p.keyNotes = { { 0, 6, 0, 4, 84 }, { 6, 6, 3, 4, 82 }, { 12, 4, 7, 4, 86 } };
+        g.patterns.push_back (std::move (p));
+    }
+    return g;
+}
 } // namespace
 
 const std::vector<GenrePreset>& genrePresets()
@@ -706,6 +927,12 @@ const std::vector<GenrePreset>& genrePresets()
         makeRockIndie(),
         makeDanGian(),
         makePop(),
+        makeVinahouse(),
+        makeDrill(),
+        makeRnBAfrobeat(),
+        makeBalladAcoustic(),
+        makePhonk(),
+        makeBolero(),
     };
     return list;
 }

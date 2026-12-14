@@ -72,6 +72,7 @@ struct PadSettings
     float releaseMs = 80.0f;            // 5..5000
     float cutoffHz = 20000.0f;          // 40..20000 (20000 = open)
     float resonance = 0.0f;             // 0..1
+    int filterMode = 0;                 // 0 = LP12, 1 = LP24, 2 = HP12, 3 = BP12
     float velToVol = 0.7f;              // 0..1
     int choke = 0;                      // 0 = none, 1..8
     bool mono = false;                  // a new hit on this pad cuts the previous one
@@ -192,6 +193,7 @@ struct SongSettings
     double tempo = 120.0;     // 40..240
     int key = -1;             // pitch class, -1 = none
     bool minor = true;
+    int genreIndex = 0;       // active GenrePreset index for GỢI Ý locking
 };
 
 // How a slot plays its sample in the snapshot (worked out on the message thread).

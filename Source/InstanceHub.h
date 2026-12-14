@@ -14,9 +14,14 @@ class InstanceHub {
 public:
   static constexpr int maxSlots = 64;
   static constexpr int numBands = 6;
+  static constexpr int numZoneBands = 8;
   static constexpr int numBuses = 5; // 0=VOCAL, 1=DRUMS, 2=BASS, 3=MUSIC, 4=FX
   static constexpr float bandCentres[numBands] = {250.0f,  500.0f,  1000.0f,
                                                   2000.0f, 4000.0f, 8000.0f};
+  // 8 psychoacoustic zone centres matching MixRules::zones():
+  // Tram, Am, Duc, Hop (500-1k), Ro loi, Choi, Xi, Sang.
+  static constexpr float zoneCentres[numZoneBands] = {65.0f,   180.0f,  360.0f,  720.0f,
+                                                      1600.0f, 3500.0f, 6800.0f, 12000.0f};
 
     struct BusState
     {
@@ -36,6 +41,7 @@ public:
         std::atomic<uint32_t> dawColourArgb { 0u };
         std::atomic<float> shortTerm { -100.0f }, integrated { -100.0f }, peakDb { -100.0f };
         std::array<std::atomic<float>, numBands> bands {};
+        std::array<std::atomic<float>, numZoneBands> zoneBands {};
         std::atomic<unsigned> heartbeat { 0 };
         std::atomic<int> serial { 0 };
         std::atomic<bool> spaceOn { false };

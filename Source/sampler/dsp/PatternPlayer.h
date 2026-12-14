@@ -27,7 +27,10 @@ struct PatternRow
     int pad = 0;                                         // 0..numPads-1
     bool locked = false;                                 // KHOA: protected from BIEN TAU / MAT DO
     bool muted = false;                                  // M: silent during playback & export
+    bool solo = false;                                   // S: solo row during playback
     std::array<uint8_t, maxPatternSteps> vel {};         // 0 = off, 1..127 = velocity
+    std::array<uint8_t, maxPatternSteps> ratchet {};     // 0/1 = normal, 2..4 = sub-step roll count
+    std::array<uint8_t, maxPatternSteps> prob {};        // 0 or >=100 = always, 1..99 = % probability
 };
 
 struct PatternKeyEvent
@@ -36,6 +39,7 @@ struct PatternKeyEvent
     int lengthSteps = 2;  // 1..numSteps
     int note = 60;        // MIDI note 0..127
     uint8_t velocity = 0; // 0 = unused, 1..127 = on
+    bool slide = false;   // LUOT: portamento / glide flag for 808/Synth/Folk
 };
 
 struct PatternData
@@ -199,51 +203,99 @@ public:
         const double b1 = b0 + spanBeats;
         currentStep = std::clamp ((int) std::floor (b0 / stepBeats), 0, steps - 1);
 
-        // Emit events for every step falling in the half-open interval [b0, b1) mod lenBeats.
+        bool anySolo = false;
+        for (int r = 0; r < rows; ++r)
+            if (pat.rows[(size_t) r].solo)
+                anySolo = true;
+
+        auto rowActive = [anySolo] (const PatternRow& row) noexcept -> bool
+        {
+            if (row.muted || row.pad < 0 || row.pad >= numPads)
+                return false;
+            return ! anySolo || row.solo;
+        };
+
+        auto passProb = [this] (uint8_t probPct) noexcept -> bool
+        {
+            if (probPct == 0 || probPct >= 100)
+                return true;
+            rngState ^= rngState << 13;
+            rngState ^= rngState >> 17;
+            rngState ^= rngState << 5;
+            return (rngState % 100u) < (uint32_t) probPct;
+        };
+
+        // Emit events for every step (and sub-step ratchets) falling in [b0, b1) mod lenBeats.
         for (int s = 0; s < steps; ++s)
         {
             const double sb = beatOfStep (s, swing);
             double rel = sb - b0;
             if (rel < 0.0 && b1 >= lenBeats)
                 rel += lenBeats;
-            if (rel < 0.0 || rel >= spanBeats)
-                continue;
 
-            const int offset = std::clamp ((int) std::llround (rel / beatsPerSample), 0, numSamples - 1);
-
-            // Key note-offs due on this step fire before new note-ons on the same step.
-            for (int k = 0; k < keyCount; ++k)
+            if (rel >= 0.0 && rel < spanBeats)
             {
-                const auto& ke = pat.keyEvents[(size_t) k];
-                if (ke.velocity == 0 || ke.note < 0 || ke.note >= 128)
-                    continue;
-                const int endStep = (ke.step + std::max (1, ke.lengthSteps)) % steps;
-                if (endStep == s && activeKeys[(size_t) ke.note])
+                const int offset = std::clamp ((int) std::llround (rel / beatsPerSample), 0, numSamples - 1);
+
+                // Key note-offs due on this step fire before new note-ons on the same step.
+                for (int k = 0; k < keyCount; ++k)
                 {
-                    activeKeys[(size_t) ke.note] = false;
-                    emit (PatternEvent { offset, -1, ke.note, 0, true, false });
+                    const auto& ke = pat.keyEvents[(size_t) k];
+                    if (ke.velocity == 0 || ke.note < 0 || ke.note >= 128)
+                        continue;
+                    const int endStep = (ke.step + std::max (1, ke.lengthSteps)) % steps;
+                    if (endStep == s && activeKeys[(size_t) ke.note])
+                    {
+                        activeKeys[(size_t) ke.note] = false;
+                        emit (PatternEvent { offset, -1, ke.note, 0, true, false });
+                    }
+                }
+
+                // Pad hits on this step (sub-hit 0).
+                for (int r = 0; r < rows; ++r)
+                {
+                    const auto& row = pat.rows[(size_t) r];
+                    if (! rowActive (row))
+                        continue;
+                    const uint8_t v = row.vel[(size_t) s];
+                    if (v > 0 && passProb (row.prob[(size_t) s]))
+                        emit (PatternEvent { offset, row.pad, -1, v, false, true });
+                }
+
+                // Key note-ons due on this step.
+                for (int k = 0; k < keyCount; ++k)
+                {
+                    const auto& ke = pat.keyEvents[(size_t) k];
+                    if (ke.velocity == 0 || ke.step != s || ke.note < 0 || ke.note >= 128)
+                        continue;
+                    activeKeys[(size_t) ke.note] = true;
+                    emit (PatternEvent { offset, -1, ke.note, ke.velocity, true, true });
                 }
             }
 
-            // Pad hits on this step.
+            // Sub-step Ratchet / Roll hits (k = 1..ratchet-1) evenly spaced inside step s.
             for (int r = 0; r < rows; ++r)
             {
                 const auto& row = pat.rows[(size_t) r];
-                if (row.muted || row.pad < 0 || row.pad >= numPads)
+                if (! rowActive (row))
                     continue;
                 const uint8_t v = row.vel[(size_t) s];
-                if (v > 0)
-                    emit (PatternEvent { offset, row.pad, -1, v, false, true });
-            }
-
-            // Key note-ons due on this step.
-            for (int k = 0; k < keyCount; ++k)
-            {
-                const auto& ke = pat.keyEvents[(size_t) k];
-                if (ke.velocity == 0 || ke.step != s || ke.note < 0 || ke.note >= 128)
+                const int rc = std::clamp ((int) row.ratchet[(size_t) s], 0, 4);
+                if (v == 0 || rc < 2)
                     continue;
-                activeKeys[(size_t) ke.note] = true;
-                emit (PatternEvent { offset, -1, ke.note, ke.velocity, true, true });
+                for (int sub = 1; sub < rc; ++sub)
+                {
+                    const double subBeat = sb + stepBeats * ((double) sub / (double) rc);
+                    double srel = subBeat - b0;
+                    if (srel < 0.0 && b1 >= lenBeats)
+                        srel += lenBeats;
+                    if (srel >= 0.0 && srel < spanBeats)
+                    {
+                        const int subOff = std::clamp ((int) std::llround (srel / beatsPerSample), 0, numSamples - 1);
+                        const uint8_t subVel = (uint8_t) std::max (24, (int) v - sub * 6);
+                        emit (PatternEvent { subOff, row.pad, -1, subVel, false, true });
+                    }
+                }
             }
         }
 
@@ -269,6 +321,7 @@ private:
     int currentStep = -1;
     int activeSlot = 0;
     int pendingSlot = -1;
+    uint32_t rngState = 0x9e3779b9u;
     std::array<bool, 128> activeKeys {};
 };
 

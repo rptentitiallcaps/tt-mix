@@ -930,6 +930,7 @@ CookOverlay::CookOverlay (SamplerEditor& e) : editor (e)
         sg.tempo = (double) g.bpm;
         sg.key = g.defaultTonic;
         sg.minor = g.isMinor;
+        sg.genreIndex = juce::jlimit (0, (int) all.size() - 1, recipe);
         editor.proc.kit.setSong (sg);
 
         editor.proc.setRepeatStep (g.repeatStep);
@@ -1406,7 +1407,16 @@ SamplerEditor::SamplerEditor (SamplerProcessor& processorRef) : AudioProcessorEd
         proc.kit.setPad (selectedPad, p);
         refreshPanel();
     };
+    filterModeBtn.setButtonText ("LP12");
+    filterModeBtn.setColour (juce::TextButton::textColourOffId, ui::colours::accent);
+    filterModeBtn.onClick = [this] {
+        auto p = proc.kit.getPad (selectedPad);
+        p.filterMode = (p.filterMode + 1) % 4;
+        proc.kit.setPad (selectedPad, p);
+        refreshPanel();
+    };
     addAndMakeVisible (gateQuickButton);
+    addAndMakeVisible (filterModeBtn);
     addAndMakeVisible (lockButton);
     addAndMakeVisible (shuffleButton);
     addAndMakeVisible (lidButton);
@@ -2309,6 +2319,8 @@ juce::var SamplerEditor::dragDescription (const juce::SparseSet<int>& rows) cons
 void SamplerEditor::refreshPanel()
 {
     const auto& p = proc.kit.getPad (selectedPad);
+    static const char* kFilterNames[4] = { "LP12", "LP24", "HP12", "BP12" };
+    filterModeBtn.setButtonText (kFilterNames[juce::jlimit (0, 3, p.filterMode)]);
     for (auto* k : closedKnobs)
         k->refresh (p);
     for (auto* k : openKnobs)
@@ -2546,6 +2558,7 @@ void SamplerEditor::layoutPanel()
                                 (juce::Component*) &lockButton, (juce::Component*) &gateQuickButton })
         c->setVisible (padTab);
     lidButton.setVisible (padTab && devicePage == 0);
+    filterModeBtn.setVisible (padTab && devicePage == 0);
     for (auto* b : pageButtons)
         b->setVisible (padTab);
     stretchView.setVisible (padTab && devicePage == 1);
@@ -2569,6 +2582,7 @@ void SamplerEditor::layoutPanel()
     shuffleButton.setBounds (panel.getRight() - 24 - (devicePage == 0 ? 196 : 90), panel.getY() + 12, 90, 26);
     lockButton.setBounds (shuffleButton.getX() - 72, panel.getY() + 12, 66, 26);
     gateQuickButton.setBounds (lockButton.getX() - 74, panel.getY() + 12, 68, 26);
+    filterModeBtn.setBounds (gateQuickButton.getX() - 56, panel.getY() + 12, 50, 26);
     lidButton.setBounds (panel.getRight() - 24 - 100, panel.getY() + 12, 100, 26);
     lidButton.setToggleState (lidOpen, juce::dontSendNotification);
     {

@@ -5,6 +5,7 @@
 #include "mcp/McpBridge.h"
 #include "dsp/DspUtil.h"
 #include "dsp/MixRules.h"
+#include "dsp/Oversampler.h"
 #include "dsp/Pitch.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -53,6 +54,12 @@ TTMixProcessor::TTMixProcessor()
     jassert(slot.on != nullptr);
     if (std::strcmp(infos[m].key, "tune") == 0)
       tuneSlotIndex = (int)m;
+    else if (std::strcmp(infos[m].key, "clipper") == 0)
+      clipperSlotIndex = (int)m;
+    else if (std::strcmp(infos[m].key, "lim") == 0)
+      limSlotIndex = (int)m;
+    else if (std::strcmp(infos[m].key, "dither") == 0)
+      ditherSlotIndex = (int)m;
   }
   clearUiKeyNotes();
 
@@ -149,6 +156,23 @@ void TTMixProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
         alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * std::cos(w), 1.0 - alpha));
     linkBands[b].reset();
     linkEnv[b] = 0.0f;
+  }
+  for (size_t z = 0; z < zoneFilters.size(); ++z) {
+    const double fc = std::min((double)InstanceHub::zoneCentres[z], sampleRate * 0.45);
+    const double w = 2.0 * dsp::BiquadCoeffs::pi * fc / sampleRate;
+    const double alpha = std::sin(w) / (2.0 * 1.1);
+    zoneFilters[z].set(dsp::BiquadCoeffs::normalise(
+        alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * std::cos(w), 1.0 - alpha));
+    zoneFilters[z].reset();
+    zoneEnv[z] = 0.0f;
+  }
+  for (int c = 0; c < 2; ++c) {
+    monHp[(size_t)c].set(dsp::BiquadCoeffs::highPass(sampleRate, 300.0, 0.707));
+    monLp[(size_t)c].set(dsp::BiquadCoeffs::lowPass(sampleRate, 3200.0, 0.707));
+    monSub[(size_t)c].set(dsp::BiquadCoeffs::lowPass(sampleRate, 120.0, 0.707));
+    monHp[(size_t)c].reset();
+    monLp[(size_t)c].reset();
+    monSub[(size_t)c].reset();
   }
   linkCoef = dsp::onePoleCoef(sampleRate, 120.0);
 
@@ -354,17 +378,27 @@ void TTMixProcessor::updateLinkAnalysis(const float *const *ch, int nch,
   hubSlot->instrument.store(juce::roundToInt(pInstrument->load()));
   hubSlot->heartbeat.fetch_add(1);
 
-  if (role == (int)Role::Vocal) {
-    for (int i = 0; i < n; ++i) {
-      const float x = nch > 1 ? 0.5f * (ch[0][i] + ch[1][i]) : ch[0][i];
+  for (int i = 0; i < n; ++i) {
+    const float x = nch > 1 ? 0.5f * (ch[0][i] + ch[1][i]) : ch[0][i];
+    if (role == (int)Role::Vocal) {
       for (size_t b = 0; b < linkBands.size(); ++b) {
         const float y = linkBands[b].process(x);
         linkEnv[b] += linkCoef * (y * y - linkEnv[b]);
       }
     }
-    for (size_t b = 0; b < linkBands.size(); ++b)
-      hubSlot->bands[b].store(10.0f * std::log10(linkEnv[b] + 1.0e-12f) + 3.0f);
+    for (size_t z = 0; z < zoneFilters.size(); ++z) {
+      const float yz = zoneFilters[z].process(x);
+      zoneEnv[z] += linkCoef * (yz * yz - zoneEnv[z]);
+    }
   }
+  if (role == (int)Role::Vocal) {
+    for (size_t b = 0; b < linkBands.size(); ++b)
+      hubSlot->bands[b].store(10.0f * std::log10(linkEnv[b] + 1.0e-12f) + 3.0f,
+                              std::memory_order_relaxed);
+  }
+  for (size_t z = 0; z < zoneFilters.size(); ++z)
+    hubSlot->zoneBands[z].store(10.0f * std::log10(zoneEnv[z] + 1.0e-12f) + 3.0f,
+                                std::memory_order_relaxed);
 }
 
 void TTMixProcessor::processBlock(juce::AudioBuffer<float> &buffer,
@@ -587,6 +621,40 @@ void TTMixProcessor::processBlock(juce::AudioBuffer<float> &buffer,
   // Safety Invariant S2: bypass PitchCorrection ("tune") while ZAI DIEU plays through the chain (zero double-tune).
   const bool bypassTuneForZai = shouldBypassTuneForZai(ctx.playing);
 
+  // Stage S3: SpatialStage (3D) runs strictly BEFORE the Safety stage (clipper/lim/dither)
+  // so pinna boost and early reflections never break True-Peak ceiling or corrupt Dither.
+  int safetyStart = active.count;
+  for (int i = 0; i < active.count; ++i) {
+    const int id = active.ids[(size_t)i];
+    if (id == clipperSlotIndex || id == limSlotIndex || id == ditherSlotIndex) {
+      safetyStart = i;
+      break;
+    }
+  }
+
+  const bool spOn = pSpaceOn != nullptr && pSpaceOn->load() > 0.5f;
+  const float sx = pSpaceX != nullptr ? pSpaceX->load() : 0.0f;
+  const float sy = pSpaceY != nullptr ? pSpaceY->load() : 0.22f;
+  const float sz = pSpaceZ != nullptr ? pSpaceZ->load() : 0.0f;
+  if (hubSlot != nullptr) {
+    hubSlot->spaceOn.store(spOn, std::memory_order_relaxed);
+    hubSlot->spaceX.store(sx, std::memory_order_relaxed);
+    hubSlot->spaceY.store(sy, std::memory_order_relaxed);
+    hubSlot->spaceZ.store(sz, std::memory_order_relaxed);
+  }
+  dsp::SpatialStage::Settings spSettings;
+  if (spOn && numChannels >= 2) {
+    spSettings.on = true;
+    spSettings.x = sx;
+    spSettings.y = sy;
+    spSettings.z = sz;
+    spSettings.room = pSpaceRoom != nullptr ? (int)std::lround(pSpaceRoom->load()) : 1;
+    spSettings.roomAmt = pSpaceRoomAmt != nullptr ? pSpaceRoomAmt->load() : 45.0f;
+    spSettings.mode = pSpaceMode != nullptr ? (int)std::lround(pSpaceMode->load()) : 0;
+    spSettings.mix = pSpaceMix != nullptr ? pSpaceMix->load() : 100.0f;
+    spSettings.orbit = pSpaceOrbit != nullptr ? pSpaceOrbit->load() : 0.0f;
+  }
+
   // Module chain in the user's order. Blocks larger than prepared are split.
   for (int start = 0; start < numSamples; start += preparedBlock) {
     const int n = juce::jmin(preparedBlock, numSamples - start);
@@ -599,41 +667,19 @@ void TTMixProcessor::processBlock(juce::AudioBuffer<float> &buffer,
         subCtx.sidechain =
             nullptr; // sidechain pointers are block-relative; rare case
     }
-    for (int i = 0; i < active.count; ++i) {
+    for (int i = 0; i < safetyStart; ++i) {
+      const int modId = active.ids[(size_t)i];
+      runModule(slots[(size_t)modId], subCtx, sub, numChannels, n,
+                bypassTuneForZai && modId == tuneSlotIndex);
+    }
+    if (spOn && numChannels >= 2)
+      spatialStage.process(spSettings, sub, numChannels, n);
+    for (int i = safetyStart; i < active.count; ++i) {
       const int modId = active.ids[(size_t)i];
       runModule(slots[(size_t)modId], subCtx, sub, numChannels, n,
                 bypassTuneForZai && modId == tuneSlotIndex);
     }
   }
-
-    // 3D Spatial Mixing Stage ("KHONG GIAN 3D", zero-alloc, default OFF).
-    {
-        const bool spOn = pSpaceOn != nullptr && pSpaceOn->load() > 0.5f;
-        const float sx = pSpaceX != nullptr ? pSpaceX->load() : 0.0f;
-        const float sy = pSpaceY != nullptr ? pSpaceY->load() : 0.22f;
-        const float sz = pSpaceZ != nullptr ? pSpaceZ->load() : 0.0f;
-        if (hubSlot != nullptr)
-        {
-            hubSlot->spaceOn.store (spOn, std::memory_order_relaxed);
-            hubSlot->spaceX.store (sx, std::memory_order_relaxed);
-            hubSlot->spaceY.store (sy, std::memory_order_relaxed);
-            hubSlot->spaceZ.store (sz, std::memory_order_relaxed);
-        }
-        if (spOn && numChannels >= 2)
-        {
-            dsp::SpatialStage::Settings st;
-            st.on = true;
-            st.x = sx;
-            st.y = sy;
-            st.z = sz;
-            st.room = pSpaceRoom != nullptr ? (int) std::lround (pSpaceRoom->load()) : 1;
-            st.roomAmt = pSpaceRoomAmt != nullptr ? pSpaceRoomAmt->load() : 45.0f;
-            st.mode = pSpaceMode != nullptr ? (int) std::lround (pSpaceMode->load()) : 0;
-            st.mix = pSpaceMix != nullptr ? pSpaceMix->load() : 100.0f;
-            st.orbit = pSpaceOrbit != nullptr ? pSpaceOrbit->load() : 0.0f;
-            spatialStage.process (st, channels, numChannels, numSamples);
-        }
-    }
 
   // Level match (guidance): bring the output back to the input loudness for
   // fair listening.
@@ -672,6 +718,43 @@ void TTMixProcessor::processBlock(juce::AudioBuffer<float> &buffer,
     for (int i = 0; i < numSamples; ++i)
       if (!std::isfinite(channels[ch][i]))
         channels[ch][i] = 0.0f;
+
+  // Stage 3: Chain Parallel Dry/Wet blend (0..100%) when < 100%.
+  const float mixPct = chainMix.load(std::memory_order_relaxed);
+  if (mixPct < 99.9f && numSamples <= dryBuffer.getNumSamples()) {
+    const float w = mixPct * 0.01f;
+    const float d = 1.0f - w;
+    for (int ch = 0; ch < numChannels; ++ch) {
+      const float *dry = dryBuffer.getReadPointer(ch);
+      for (int i = 0; i < numSamples; ++i)
+        channels[ch][i] = channels[ch][i] * w + dry[i] * d;
+    }
+  }
+
+  // Stage 3: Mix-Check Monitor Matrix (0=Stereo, 1=Side, 2=Phone 300-3.2kHz, 3=Sub <120Hz).
+  // Safety invariant: strictly bypassed during offline DAW export (isNonRealtime() == true).
+  const int monMode = isNonRealtime() ? 0 : monitorMode.load(std::memory_order_relaxed);
+  if (monMode == 1 && numChannels >= 2) {
+    for (int i = 0; i < numSamples; ++i) {
+      const float s = 0.5f * (channels[0][i] - channels[1][i]);
+      channels[0][i] = s;
+      channels[1][i] = -s;
+    }
+  } else if (monMode == 2) {
+    for (int i = 0; i < numSamples; ++i) {
+      const float m = numChannels >= 2 ? 0.5f * (channels[0][i] + channels[1][i]) : channels[0][i];
+      const float y = monLp[0].process(monHp[0].process(m));
+      for (int ch = 0; ch < numChannels; ++ch)
+        channels[ch][i] = y;
+    }
+  } else if (monMode == 3) {
+    for (int i = 0; i < numSamples; ++i) {
+      const float m = numChannels >= 2 ? 0.5f * (channels[0][i] + channels[1][i]) : channels[0][i];
+      const float y = monSub[0].process(m);
+      for (int ch = 0; ch < numChannels; ++ch)
+        channels[ch][i] = y;
+    }
+  }
 
   // Safety Invariant S1: Mute speaker monitor during Standalone live ZAI DIEU capture (zero acoustic feedback loop).
   if (shouldMuteMonitorForCapture()) {
@@ -1253,15 +1336,9 @@ bool TTMixProcessor::loadStandaloneAudio(const juce::File &file,
     const int outN = std::max(1, (int)std::lround((double)n * ratio));
     resampled.setSize(2, outN);
     for (int c = 0; c < 2; ++c) {
-      const float *src = tmp.getReadPointer(c);
-      float *dst = resampled.getWritePointer(c);
-      for (int i = 0; i < outN; ++i) {
-        const double sp = (double)i / ratio;
-        const int i0 = std::clamp((int)sp, 0, n - 1);
-        const int i1 = std::min(n - 1, i0 + 1);
-        const float f = (float)(sp - (double)i0);
-        dst[i] = src[i0] + (src[i1] - src[i0]) * f;
-      }
+      dsp::kaiser_resampler::resampleKaiserSinc(
+          tmp.getReadPointer(c), n, r->sampleRate,
+          resampled.getWritePointer(c), outN, targetSr);
     }
   } else {
     resampled = std::move(tmp);
@@ -1836,16 +1913,17 @@ void TTMixProcessor::autoTuneModule(int moduleIndex) {
   } else if (key == "imager") {
     setP("imager_width", isMaster ? 112.0f : (isVocal ? 105.0f : 122.0f));
   } else if (key == "breath") {
-    setP("breath_amount",
-         isTrapOrRap ? 55.0f : (isBalladOrAcoustic ? 35.0f : 45.0f));
+    setP("breath_reduction",
+         isTrapOrRap ? 14.0f : (isBalladOrAcoustic ? 8.0f : 11.0f));
   } else if (key == "throw") {
-    setP("throw_wet", isTrapOrRap ? 22.0f : 18.0f);
-    setP("throw_feedback", isBalladOrAcoustic ? 35.0f : 25.0f);
-    setP("throw_duck", 75.0f);
+    setP("throw_wet", isTrapOrRap ? 28.0f : 22.0f);
+    setP("throw_feedback", isBalladOrAcoustic ? 38.0f : 28.0f);
+    setP("throw_auto", 1.0f);
+    setP("throw_threshold", std::clamp(lufs - 10.0f, -50.0f, -18.0f));
   } else if (key == "doubler") {
     setP("doubler_amount", isTrapOrRap ? 20.0f : (isVocal ? 30.0f : 25.0f));
     setP("doubler_width", 70.0f);
-  } else if (key == "transient") {
+  } else if (key == "trans") {
     const bool isDrum = (role == (int)Role::Instrument &&
                          (inst == (int)dsp::rules::Instrument::Kick ||
                           inst == (int)dsp::rules::Instrument::Snare ||
@@ -1853,22 +1931,25 @@ void TTMixProcessor::autoTuneModule(int moduleIndex) {
     setP("trans_attack", isDrum ? 28.0f : (crestDb < 8.0f ? 18.0f : 6.0f));
     setP("trans_sustain", isDrum ? -10.0f : 0.0f);
   } else if (key == "parallel") {
-    setP("para_threshold", std::clamp(lufs - 10.0f, -40.0f, -14.0f));
-    setP("para_amount", isTrapOrRap ? 28.0f : (isVocal ? 22.0f : 18.0f));
-  } else if (key == "multiband") {
-    setP("mb_depth", isMaster ? 35.0f : 45.0f);
-    setP("mb_low_thr",
-         std::clamp(lufs + (mudExcess > 2.0f ? -4.0f : 0.0f), -32.0f, -8.0f));
-    setP("mb_mid_thr",
-         std::clamp(lufs + (harshExcess > 2.0f ? -3.0f : 1.0f), -32.0f, -8.0f));
-    setP("mb_high_thr",
-         std::clamp(lufs + (sibExcess > 2.0f ? -3.0f : 2.0f), -32.0f, -8.0f));
+    setP("parallel_crush", std::clamp(isTrapOrRap ? 65.0f : 52.0f, 0.0f, 100.0f));
+    setP("parallel_amount", isTrapOrRap ? 28.0f : (isVocal ? 22.0f : 18.0f));
+  } else if (key == "mband") {
+    setP("mband_depth", isMaster ? 32.0f : 42.0f);
+    setP("mband_low_down",
+         std::clamp(lufs + (mudExcess > 2.0f ? -4.0f : 0.0f), -36.0f, -6.0f));
+    setP("mband_mid_down",
+         std::clamp(lufs + (harshExcess > 2.0f ? -3.0f : 1.0f), -36.0f, -6.0f));
+    setP("mband_high_down",
+         std::clamp(lufs + (sibExcess > 2.0f ? -3.0f : 2.0f), -36.0f, -6.0f));
   } else if (key == "mseq") {
-    setP("mseq_side_hp", isMaster ? 120.0f : 160.0f);
-    setP("mseq_side_high", isMaster ? 1.5f : 2.0f);
-    setP("mseq_mid_low", mudExcess > 2.0f ? -1.2f : 0.0f);
+    setP("mseq_side_lowcut", isMaster ? 120.0f : 160.0f);
+    setP("mseq_side_high_gain", isMaster ? 1.5f : 2.0f);
+    setP("mseq_mid_low_gain", mudExcess > 2.0f ? -1.2f : 0.0f);
   } else if (key == "denoise") {
-    setP("denoise_amount", lufs < -24.0f ? 55.0f : 35.0f);
+    setP("denoise_reduction", lufs < -24.0f ? 16.0f : 10.0f);
+  } else if (key == "dereverb") {
+    setP("dereverb_amount", isBalladOrAcoustic ? 30.0f : (isVocal ? 45.0f : 35.0f));
+    setP("dereverb_tail", isVocal ? 750.0f : 600.0f);
   } else if (key == "harmony") {
     const auto sync = SharedSync::get().readSong();
     if (sync.valid) {
@@ -1877,14 +1958,27 @@ void TTMixProcessor::autoTuneModule(int moduleIndex) {
     }
     setP("harm_wet", isBalladOrAcoustic ? 32.0f : 22.0f);
   } else if (key == "formant") {
-    setP("formant_shift", 0.0f);
+    setP("formant_formant", 0.0f);
     setP("formant_mix", 100.0f);
   } else if (key == "trackeq") {
     setP("trackeq_gain", mudExcess > 2.0f ? -2.0f : 1.5f);
   } else if (key == "duck") {
     setP("duck_depth", isTrapOrRap ? 40.0f : 28.0f);
   } else if (key == "dither") {
-    setP("dither_bits", 1.0f); // 24-bit mastering default
+    setP("dither_bits", 0.0f); // 0 = 24-bit mastering default (choices: 24|20|16|12|8)
+    setP("dither_shaping", 1.0f);
+  }
+}
+
+void TTMixProcessor::setAllModulesEnabled(bool on) {
+  const auto chain = getChain();
+  const auto &infos = modules();
+  undoManager.beginNewTransaction();
+  for (int idx : chain) {
+    if (idx < 0 || idx >= (int)infos.size())
+      continue;
+    if (auto *p = apvts.getParameter(infos[(size_t)idx].onId))
+      p->setValueNotifyingHost(on ? 1.0f : 0.0f);
   }
 }
 

@@ -52,7 +52,7 @@ const std::array<const char*, numGenres>& genreNames();
 
 // ---- Frequency map -----------------------------------------------------------------
 
-constexpr int numZones = 7;
+constexpr int numZones = 8;
 
 struct Zone
 {

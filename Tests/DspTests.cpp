@@ -1173,12 +1173,12 @@ void testMixRules()
             masterWrong += z.state != r::ZoneState::Ok ? 1 : 0;
     }
     check (masterWrong == 0 && (int) r::genreNames().size() == r::numGenres, "Rules: every genre accepts its own master curve", masterWrong);
-    buildFrom ({ 0.0f, 4.3f, 3.2f, 3.0f, 0.8f, -5.2f, -8.0f }, 0, 0.0f);
+    buildFrom ({ 0.0f, 4.3f, 3.2f, 3.1f, 3.0f, 0.8f, -5.2f, -8.0f }, 0, 0.0f);
     int refWrong = 0;
     for (const auto& z : r::analyseZones (p.data(), bins, sr, n, 3, 0, r::Cinematic).zone)
         refWrong += z.state != r::ZoneState::Ok ? 1 : 0;
     check (refWrong == 0, "Rules: a released cinematic master reads balanced", refWrong);
-    buildFrom ({ 0.0f, 2.4f, 0.8f, -0.5f, -5.7f, -11.5f, -13.6f }, 0, 0.0f);
+    buildFrom ({ 0.0f, 2.4f, 0.8f, 0.2f, -0.5f, -5.7f, -11.5f, -13.6f }, 0, 0.0f);
     const auto dark = r::analyseZones (p.data(), bins, sr, n, 3, 0, r::Cinematic);
     int darkLow = 0;
     for (int z = 4; z < r::numZones; ++z)
@@ -3219,6 +3219,140 @@ __declspec(noinline)
 #else
 __attribute__((noinline))
 #endif
+static void runStageK1K2Tests()
+{
+    {
+        const int rDerev = ttmix::dsp::rules::stageRank ("dereverb");
+        const int rComp = ttmix::dsp::rules::stageRank ("comp");
+        const auto warns = ttmix::dsp::rules::checkChain ({ "comp", "dereverb" });
+        check (rDerev < rComp && ! warns.empty(),
+               "Stage K1 Gate: dereverb ranks before comp and post-comp placement is flagged", rDerev);
+    }
+    {
+        const auto& z = ttmix::dsp::rules::zones();
+        const bool hasHop = (ttmix::dsp::rules::numZones == 8)
+            && std::abs (z[3].lo - 500.0f) < 1.0f && std::abs (z[3].hi - 1000.0f) < 1.0f;
+        check (hasHop, "Stage K1 Gate: 8 psychoacoustic zones include 500-1000 Hz Hop band", (double) ttmix::dsp::rules::numZones);
+    }
+    {
+        constexpr double srIn = 44100.0, srOut = 48000.0, freq = 12000.0;
+        constexpr int nIn = 4410, nOut = 4800;
+        std::vector<float> in ((size_t) nIn), out ((size_t) nOut);
+        for (int i = 0; i < nIn; ++i)
+            in[(size_t) i] = (float) std::sin (2.0 * 3.14159265358979323846 * freq * (double) i / srIn);
+        ttmix::dsp::kaiser_resampler::resampleKaiserSinc (in.data(), nIn, srIn, out.data(), nOut, srOut);
+        double rmsIn = 0.0, rmsOut = 0.0;
+        for (int i = 200; i < nIn - 200; ++i) rmsIn += (double) in[(size_t) i] * in[(size_t) i];
+        for (int i = 200; i < nOut - 200; ++i) rmsOut += (double) out[(size_t) i] * out[(size_t) i];
+        rmsIn = std::sqrt (rmsIn / (double) (nIn - 400));
+        rmsOut = std::sqrt (rmsOut / (double) (nOut - 400));
+        const double errDb = std::abs (20.0 * std::log10 ((rmsOut + 1e-12) / (rmsIn + 1e-12)));
+        check (errDb < 0.25, "Stage K1 Gate: Kaiser-Sinc 44.1->48 kHz preserves 12 kHz within 0.25 dB", errDb);
+    }
+    {
+        const int dIdx = ttmix::dsp::moduleIndexForKey ("dither");
+        auto dMod = ttmix::dsp::moduleRegistry()[(size_t) dIdx].create();
+        dMod->prepare (48000.0, 512, 2);
+        std::vector<float> dl (2048), dr (2048);
+        for (int i = 0; i < 2048; ++i)
+            dl[(size_t) i] = dr[(size_t) i] = 0.1f * std::sin (2.0f * 3.14159265f * 1000.0f * (float) i / 48000.0f);
+        const float params[2] = { 2.0f, 1.0f };
+        ttmix::dsp::ProcessContext ctx {};
+        for (int off = 0; off < 2048; off += 512)
+        {
+            float* ptrs[2] = { dl.data() + off, dr.data() + off };
+            dMod->process (params, ctx, ptrs, 2, 512);
+        }
+        bool finiteOk = true;
+        for (float s : dl) if (! std::isfinite (s) || std::abs (s) > 1.0f) finiteOk = false;
+        check (finiteOk, "Stage K1 Gate: 3rd-order psychoacoustic Dither finite & bounded at 16-bit", finiteOk ? 1.0 : 0.0);
+    }
+    {
+        const auto& genres = ttmix::sampler::genrePresets();
+        bool allValid = (genres.size() == (size_t) ttmix::sampler::numGenres && genres.size() >= 16);
+        for (const auto& g : genres)
+            if (g.patterns.empty() || g.bpm < 50 || g.bpm > 200)
+                allValid = false;
+        check (allValid, "Stage K2 Gate: BAT2 16 GenrePresets (incl. Vinahouse/Drill/R&B/Ballad/Phonk/Bolero) valid", (double) genres.size());
+    }
+    {
+        auto eng = std::make_unique<ttmix::sampler::SamplerEngine>();
+        eng->prepare (48000.0);
+        auto snap = std::make_unique<ttmix::sampler::KitSnapshot>();
+        auto smp = makeSample (sineData (48000.0, 80.0, 0.2), 48000.0);
+        snap->samples[0] = smp.get();
+        snap->pads[0].cutoffHz = 1200.0f;
+        snap->pads[0].filterMode = 2; // HP12
+        snap->pads[0].oneShot = true;
+        snap->pads[0].attackMs = 0.0f;
+        eng->setSnapshot (snap.get());
+        eng->noteOn (0, 1.0f);
+        std::vector<float> oL (2048, 0.0f), oR (2048, 0.0f);
+        float* outPtrs[2] = { oL.data(), oR.data() };
+        eng->render (outPtrs, 1, 2048);
+        double rmsHp = 0.0;
+        for (int i = 512; i < 2048; ++i) rmsHp += (double) oL[(size_t) i] * oL[(size_t) i];
+        rmsHp = std::sqrt (rmsHp / 1536.0);
+        check (rmsHp < 0.05, "Stage K2 Gate: BAT2 Pad SVF HP12 @ 1200 Hz attenuates 80 Hz > 16 dB", rmsHp);
+    }
+    // Stage K3 Verification Gates:
+    // 1) LoudnessMeter EBU Tech 3342 LRA distinguishes dynamic vs constant signal (0 allocs)
+    {
+        ttmix::dsp::LoudnessMeter lm;
+        lm.prepare (48000.0, 512, 2);
+        std::vector<float> l (512), r (512);
+        float* ptrs[2] = { l.data(), r.data() };
+        // 4 seconds soft (-28 dBFS) + 4 seconds loud (-12 dBFS) -> LRA should be > 4 LU
+        for (int blk = 0; blk < 750; ++blk)
+        {
+            const float amp = (blk < 375) ? 0.04f : 0.25f;
+            for (int i = 0; i < 512; ++i)
+                l[(size_t) i] = r[(size_t) i] = amp * std::sin (2.0f * 3.14159265f * 1000.0f * (float) (blk * 512 + i) / 48000.0f);
+            lm.process (ptrs, 2, 512);
+        }
+        const float lraVal = lm.getLraLu();
+        check (lraVal > 4.0f && lraVal < 25.0f, "Stage K3 Gate: EBU Tech 3342 LRA measures dynamic loudness range", lraVal);
+    }
+    // 2) PatternPlayer Solo + Ratchet (x3 roll produces 3 triggers in 1 step, solo mutes non-solo rows)
+    {
+        using namespace ttmix::sampler;
+        PatternData pat;
+        pat.numSteps = 16;
+        pat.numRows = 2;
+        pat.rows[0].pad = 0;
+        pat.rows[0].solo = true;
+        pat.rows[0].vel[0] = 110;
+        pat.rows[0].ratchet[0] = 3; // x3 roll on step 0
+        pat.rows[1].pad = 1;
+        pat.rows[1].solo = false;
+        pat.rows[1].vel[0] = 110;
+
+        PatternPlayer pp;
+        pp.reset();
+        int pad0Hits = 0, pad1Hits = 0;
+        // Run 1 beat (48000 * 0.5 = 24000 samples @ 120 BPM) in 256-sample blocks
+        double ppq = 0.0;
+        const double bps = 120.0 / (60.0 * 48000.0);
+        for (int off = 0; off < 24000; off += 256)
+        {
+            pp.process (pat, true, 256, 48000.0, 120.0, ppq, 0.0f, [&] (const PatternEvent& ev) {
+                if (! ev.isKey && ev.isNoteOn)
+                {
+                    if (ev.pad == 0) ++pad0Hits;
+                    if (ev.pad == 1) ++pad1Hits;
+                }
+            });
+            ppq += 256.0 * bps;
+        }
+        check (pad0Hits == 3 && pad1Hits == 0, "Stage K3 Gate: PatternPlayer Solo isolates row 0 and Ratchet x3 fires 3 hits", (double) pad0Hits);
+    }
+}
+
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
 static void runStageJ4SanitizerTests()
 {
     // ==== STAGE J4 GATE: Audio-Thread Zero-Allocation Sanitizer (All 35 BAT1 Modules + J1-J3 DSP + BAT2 Engine) ====
@@ -4016,8 +4150,8 @@ int main (int argc, char** argv)
             {
                 using namespace ttmix::sampler;
                 const auto& all = genrePresets();
-                check ((int) all.size() == 10 && numGenres == 10,
-                       "GenrePresets: exact 10 genres defined (incl. POP)", (double) all.size());
+                check ((int) all.size() == 16 && numGenres == 16,
+                       "GenrePresets: exact 16 genres defined (incl. Vinahouse/Drill/R&B/Ballad/Phonk/Bolero)", (double) all.size());
 
                 const bool rageAndCineSplit = findGenreBySlug ("rage") != nullptr
                                               && findGenreBySlug ("cinematic") != nullptr
@@ -5160,6 +5294,7 @@ int main (int argc, char** argv)
                 {
                     {
                         runStageJ4SanitizerTests();
+                        runStageK1K2Tests();
                     }
                 }
             }

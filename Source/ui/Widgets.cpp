@@ -284,11 +284,11 @@ LoudnessDisplay::LoudnessDisplay()
     addAndMakeVisible (resetButton);
 }
 
-void LoudnessDisplay::setValues (float momentary, float shortTerm, float integrated, float truePeak)
+void LoudnessDisplay::setValues (float momentary, float shortTerm, float integrated, float truePeak, float lra)
 {
-    const float next[4] { momentary, shortTerm, integrated, truePeak };
+    const float next[5] { momentary, shortTerm, integrated, truePeak, lra };
     bool changed = false;
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 5; ++i)
     {
         if (std::abs (next[i] - values[i]) > 0.05f)
         {
@@ -361,23 +361,24 @@ void LoudnessDisplay::paint (juce::Graphics& g)
     g.setFont (hudFont (10.0f));
     g.drawText ("LUFS-I", Rectangle<float> (r * 2.0f, 12.0f).withCentre (c.translated (0.0f, r * 0.34f)), Justification::centred);
 
-    const char* names[3] = { "MOMENTARY", "SHORT-TERM", "TRUE PEAK" };
-    const int index[3] = { 0, 1, 3 };
-    const char* units[3] = { "LUFS", "LUFS", "dBTP" };
-    const float rowH = area.getHeight() / 3.0f;
+    const char* names[4] = { "MOM", "SHORT", "TRUE PEAK", "LRA" };
+    const int index[4] = { 0, 1, 3, 4 };
+    const char* units[4] = { "LUFS", "LUFS", "dBTP", "LU" };
+    const float rowH = area.getHeight() / 4.0f;
 
-    for (int k = 0; k < 3; ++k)
+    for (int k = 0; k < 4; ++k)
     {
         auto row = area.removeFromTop (rowH);
         const float v = values[index[k]];
         g.setColour (colours::textDim);
-        g.setFont (hudFont (10.5f));
-        g.drawText (names[k], row.removeFromLeft (row.getWidth() * 0.5f), Justification::centredLeft);
+        g.setFont (hudFont (9.8f));
+        g.drawText (names[k], row.removeFromLeft (row.getWidth() * 0.48f), Justification::centredLeft);
 
-        const bool silent = v <= -99.0f;
+        const bool isLra = (index[k] == 4);
+        const bool silent = ! isLra && v <= -99.0f;
         const bool over = index[k] == 3 && v > -1.0f;
-        g.setColour (over ? colours::hot : colours::text);
-        g.setFont (hudFont (12.5f, true));
+        g.setColour (over ? colours::hot : (isLra ? juce::Colour (0xffc89b53) : colours::text));
+        g.setFont (hudFont (11.5f, true));
         g.drawText ((silent ? String ("--") : String (v, 1)) + " " + units[k], row, Justification::centredRight);
     }
 }

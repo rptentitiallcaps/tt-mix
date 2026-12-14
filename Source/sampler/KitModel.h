@@ -132,6 +132,8 @@ public:
     int getChangeCount() const noexcept { return changeCount; } // bumps on every change or load
     // Files (samples and renders) still being read or made; any thread. 0 = every pad is ready to play.
     int outstandingLoads() const noexcept { return outstanding.load(); }
+    // Message-thread snapshot pointer for offline WAV bounce (owned on message thread).
+    const KitSnapshot* getLatestSnapshot() const noexcept { return latest.load(); }
 
     // ---- audio thread ----
     const KitSnapshot* acquire() noexcept

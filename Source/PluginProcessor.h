@@ -228,6 +228,22 @@ public:
     return c;
   }
 
+  // Stage 3: Mix-Check Monitor Matrix (0=Stereo, 1=Side, 2=Phone 300-3.2kHz, 3=Sub <120Hz).
+  // Automatically bypassed during offline/non-realtime DAW renders.
+  void setMonitorMode(int mode) noexcept {
+    monitorMode.store(juce::jlimit(0, 3, mode), std::memory_order_relaxed);
+  }
+  int getMonitorMode() const noexcept {
+    return monitorMode.load(std::memory_order_relaxed);
+  }
+  void setChainMix(float pct) noexcept {
+    chainMix.store(juce::jlimit(0.0f, 100.0f, pct), std::memory_order_relaxed);
+  }
+  float getChainMix() const noexcept {
+    return chainMix.load(std::memory_order_relaxed);
+  }
+  void setAllModulesEnabled(bool on);
+
 private:
   static constexpr const char *orderProperty = "moduleOrder";
   static constexpr const char *presetProperty = "presetName";
@@ -318,6 +334,9 @@ private:
   float wetStep = 0.001f;
   int preparedBlock = 0;
   int tuneSlotIndex = -1;
+  int clipperSlotIndex = -1;
+  int limSlotIndex = -1;
+  int ditherSlotIndex = -1;
   std::array<bool, 128> heldNotes{};
   std::array<std::atomic<bool>, 128> uiHeldNotes{};
   std::array<bool, 128> effectiveHeldNotes{};
@@ -331,6 +350,11 @@ private:
   std::array<dsp::Biquad, 6> linkBands;
   std::array<float, 6> linkEnv{};
   std::array<float, 6> linkedVocal{};
+  std::array<dsp::Biquad, InstanceHub::numZoneBands> zoneFilters;
+  std::array<float, InstanceHub::numZoneBands> zoneEnv{};
+  std::atomic<int> monitorMode{0};
+  std::atomic<float> chainMix{100.0f};
+  std::array<dsp::Biquad, 2> monHp, monLp, monSub;
 
   // ZAI DIEU live capture & audition playback buffers (pre-allocated in
   // prepareToPlay).
