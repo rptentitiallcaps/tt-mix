@@ -101,7 +101,7 @@ private:
     bool tubeCollapsed = false;
     bool allModulesOn = true;
     double lastTapMs = 0.0;
-    juce::Rectangle<int> trackSidebarBounds, easyCardBounds, navPillBounds;
+    juce::Rectangle<int> trackSidebarBounds, easyCardBounds, navPillBounds, bpmPillBounds, monCardBounds;
 
     struct LocalTrack
     {
@@ -147,14 +147,16 @@ private:
     float lastOutPeakVis = 0.0f;
 
     // Side bar
-    ui::LevelMeter inMeter { "IN" }, outMeter { "OUT" };
+    ui::LevelMeter inMeter { juce::String::fromUTF8 ("V\xc3\x80O") }, outMeter { "RA" };
     ui::LoudnessDisplay loudness;
     ui::Knob inGain, outGain;
     juce::TextButton gainLink { "LINK" };
     bool linkingGain = false;
     double lastInGain = 0.0, lastOutGain = 0.0;
     ui::Switch phase, mono;
-    juce::TextButton monSideBtn { "SIDE" }, monPhoneBtn { juce::String::fromUTF8 ("\xc4\x90T") }, monSubBtn { "SUB" };
+    juce::TextButton phaseBtn { "PHA" }, monoBtn { "MONO" }, monSideBtn { "SIDE" },
+                     monPhoneBtn { juce::String::fromUTF8 ("\xc4\x90T") }, monSubBtn { "SUB" }, monRefBtn { "REF" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> phaseBtnAtt, monoBtnAtt;
     ui::InputLight inputLight;
     ui::LevelMatchControl levelMatch;
 

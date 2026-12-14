@@ -180,8 +180,10 @@ private:
     juce::Viewport viewport;
     Content content;
     std::vector<std::unique_ptr<ModuleSlot>> slots;
-    juce::TextButton addButton { "+" };
-    juce::TextButton allOffButton { "ALL OFF" };
+    juce::TextButton addButton { "+ MODULE" };
+    juce::TextButton allOffButton { "B\xe1\xba\xacT H\xe1\xba\xbeT" };
+    juce::Label mixLabel;
+    juce::Slider mixSlider;
     juce::TextButton sortButton, cancelSortButton;
     juce::Label sortHint;
     bool sorting = false, hasOrderWarning = false;
