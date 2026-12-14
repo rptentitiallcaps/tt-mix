@@ -302,8 +302,8 @@ EqPanel::EqPanel (TTMixProcessor& p) : processor (p), curve (p)
 {
     auto& state = p.getApvts();
     addAndMakeVisible (curve);
-    autoBtn.setColour (juce::TextButton::buttonColourId, colours::accent);
-    autoBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff0b0d11));
+    autoBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff133447));
+    autoBtn.setColour (juce::TextButton::textColourOffId, colours::accent);
     autoBtn.setWantsKeyboardFocus (false);
     autoBtn.onClick = [this] { processor.autoTuneModule (dsp::moduleIndexForKey ("eq")); };
     addAndMakeVisible (autoBtn);
@@ -312,8 +312,8 @@ EqPanel::EqPanel (TTMixProcessor& p) : processor (p), curve (p)
     lockBtn.setButtonText (utf8 ("KHO\xc3\x81"));
     lockBtn.setClickingTogglesState (true);
     lockBtn.setToggleState (processor.isModuleLocked (eqIdx), juce::dontSendNotification);
-    lockBtn.setColour (juce::TextButton::buttonOnColourId, colours::warn);
-    lockBtn.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff0b0d11));
+    lockBtn.setColour (juce::TextButton::buttonOnColourId, colours::warn.withAlpha (0.28f));
+    lockBtn.setColour (juce::TextButton::textColourOnId, colours::warn);
     lockBtn.setWantsKeyboardFocus (false);
     lockBtn.onClick = [this, eqIdx] { processor.setModuleLocked (eqIdx, lockBtn.getToggleState()); };
     addAndMakeVisible (lockBtn);
@@ -321,28 +321,26 @@ EqPanel::EqPanel (TTMixProcessor& p) : processor (p), curve (p)
     for (int b = 0; b < dsp::EqModule::numBands; ++b)
     {
         auto& col = bands[(size_t) b];
-        col.name = std::make_unique<juce::Label> (juce::String(), eqBandDefaults[b].shortName);
-        col.name->setJustificationType (juce::Justification::centred);
-        col.name->setColour (juce::Label::textColourId, colours::accent);
-        col.name->setFont (hudFont (13.0f, true));
+        col.tab = std::make_unique<juce::TextButton> (eqBandDefaults[b].shortName);
+        col.tab->setWantsKeyboardFocus (false);
+        col.tab->onClick = [this, b] { selectBand (b); };
         col.on = std::make_unique<Switch> (state, ids::eqBand (b, "on"), juce::String());
-        col.freq = std::make_unique<Knob> (state, ids::eqBand (b, "freq"), "Freq");
-        col.gain = std::make_unique<Knob> (state, ids::eqBand (b, "gain"), "Gain");
+        col.freq = std::make_unique<Knob> (state, ids::eqBand (b, "freq"), "FREQ");
+        col.gain = std::make_unique<Knob> (state, ids::eqBand (b, "gain"), "GAIN");
         col.q = std::make_unique<Knob> (state, ids::eqBand (b, "q"), "Q");
 
-        addAndMakeVisible (*col.name);
-        addAndMakeVisible (*col.on);
-        addAndMakeVisible (*col.freq);
+        addAndMakeVisible (*col.tab);
+        addChildComponent (*col.on);
+        addChildComponent (*col.freq);
         addChildComponent (*col.gain);
-        col.gain->setVisible (dsp::EqModule::bandHasGain (b));
-        addAndMakeVisible (*col.q);
+        addChildComponent (*col.q);
     }
 
-    hpfSlope = std::make_unique<ChoiceBox> (state, "eq_hpf_slope", "HPF Slope");
-    phaseBox = std::make_unique<ChoiceBox> (state, "eq_phase", "Phase");
-    msModeBox = std::make_unique<ChoiceBox> (state, "eq_ms_mode", utf8 ("K\xc3\xaanh"));
-    dyn1 = std::make_unique<Knob> (state, "eq_dyn1", "Dyn 250Hz");
-    dyn2 = std::make_unique<Knob> (state, "eq_dyn2", "Dyn 3kHz");
+    hpfSlope = std::make_unique<ChoiceBox> (state, "eq_hpf_slope", "HPF");
+    phaseBox = std::make_unique<ChoiceBox> (state, "eq_phase", "PHASE");
+    msModeBox = std::make_unique<ChoiceBox> (state, "eq_ms_mode", utf8 ("K\xc3\x8aNH"));
+    dyn1 = std::make_unique<Knob> (state, "eq_dyn1", "DYN 250");
+    dyn2 = std::make_unique<Knob> (state, "eq_dyn2", "DYN 3K");
     addAndMakeVisible (*hpfSlope);
     addAndMakeVisible (*phaseBox);
     addAndMakeVisible (*msModeBox);
@@ -350,59 +348,80 @@ EqPanel::EqPanel (TTMixProcessor& p) : processor (p), curve (p)
     addAndMakeVisible (*dyn2);
 
     setLookAndFeel (&deviceLookAndFeel());
-    applyInk (*this, styleOf (Family::Master).ink);
+    applyInk (*this, colours::text);
+    selectBand (2);
+}
+
+void EqPanel::selectBand (int b)
+{
+    activeBand = juce::jlimit (0, dsp::EqModule::numBands - 1, b);
+    for (int i = 0; i < dsp::EqModule::numBands; ++i)
+    {
+        auto& c = bands[(size_t) i];
+        const bool sel = (i == activeBand);
+        c.tab->setToggleState (sel, juce::dontSendNotification);
+        c.tab->setColour (juce::TextButton::buttonColourId, sel ? juce::Colour (0xff133447) : juce::Colour (0xff101821));
+        c.tab->setColour (juce::TextButton::textColourOffId, sel ? colours::accent : colours::textDim);
+        c.on->setVisible (sel);
+        c.freq->setVisible (sel);
+        c.gain->setVisible (sel && dsp::EqModule::bandHasGain (i));
+        c.q->setVisible (sel);
+    }
+    resized();
+    repaint();
 }
 
 void EqPanel::paint (juce::Graphics& g)
 {
     const auto style = styleOf (Family::Master);
-    drawFaceplate (g, getLocalBounds().toFloat().reduced (2.0f), style);
-    g.setColour (style.ink);
-    g.setFont (hudFont (17.0f, true));
-    g.drawText ("EQ", getLocalBounds().reduced (24, 10).removeFromTop (24), juce::Justification::centredLeft);
+    drawFaceplate (g, getLocalBounds().toFloat().reduced (1.0f), style);
+    g.setColour (colours::text);
+    g.setFont (hudFont (15.0f, true));
+    g.drawText ("EQ", getLocalBounds().reduced (16, 10).removeFromTop (24), juce::Justification::centredLeft);
     drawGlass (g, curve.getBounds().toFloat());
-    g.setColour (style.ink.withAlpha (0.35f));
-    const float w = (float) getWidth() / (float) dsp::EqModule::numBands;
-    for (int b = 1; b < dsp::EqModule::numBands; ++b)
-        for (float y = (float) curve.getBottom() + 10.0f; y < (float) getHeight() - 4.0f; y += 6.0f)
-            g.drawVerticalLine ((int) (w * (float) b), y, y + 3.0f);
 }
 
 void EqPanel::resized()
 {
-    auto area = getLocalBounds().reduced (18, 12);
-    auto topBar = area.removeFromTop (38);
-    topBar.removeFromLeft (64); // "EQ" title
+    auto area = getLocalBounds().reduced (12, 8);
+    auto topBar = area.removeFromTop (32);
+    topBar.removeFromLeft (34); // "EQ" title
     if (hpfSlope != nullptr)
-        hpfSlope->setBounds (topBar.removeFromLeft (104).reduced (2));
+        hpfSlope->setBounds (topBar.removeFromLeft (92).reduced (2, 1));
     if (phaseBox != nullptr)
-        phaseBox->setBounds (topBar.removeFromLeft (108).reduced (2));
+        phaseBox->setBounds (topBar.removeFromLeft (102).reduced (2, 1));
     if (msModeBox != nullptr)
-        msModeBox->setBounds (topBar.removeFromLeft (92).reduced (2));
-    autoBtn.setBounds (topBar.removeFromRight (58).reduced (2, 7));
-    lockBtn.setBounds (topBar.removeFromRight (54).reduced (2, 7));
-    if (dyn1 != nullptr)
-        dyn1->setBounds (topBar.removeFromRight (74).reduced (1));
-    if (dyn2 != nullptr)
-        dyn2->setBounds (topBar.removeFromRight (74).reduced (1));
+        msModeBox->setBounds (topBar.removeFromLeft (86).reduced (2, 1));
+    autoBtn.setBounds (topBar.removeFromRight (56).reduced (2, 4));
+    lockBtn.setBounds (topBar.removeFromRight (56).reduced (2, 4));
 
-    curve.setBounds (area.removeFromTop ((int) (area.getHeight() * 0.36f)).reduced (4));
+    area.removeFromTop (4);
+    curve.setBounds (area.removeFromTop (juce::jmax (130, (int) (area.getHeight() * 0.54f))).reduced (2, 0));
     area.removeFromTop (6);
 
-    const int colW = area.getWidth() / dsp::EqModule::numBands;
+    // 8 compact band selector pills (HP | LS | 1 | 2 | 3 | 4 | HS | LP)
+    auto tabRow = area.removeFromTop (24);
+    const int tw = tabRow.getWidth() / dsp::EqModule::numBands;
     for (int b = 0; b < dsp::EqModule::numBands; ++b)
-    {
-        auto col = area.removeFromLeft (colW).reduced (2, 0);
-        auto& c = bands[(size_t) b];
-        auto header = col.removeFromTop (22);
-        c.name->setBounds (header.removeFromLeft (header.getWidth() / 2));
-        c.on->setBounds (header.withSizeKeepingCentre (40, 20));
+        bands[(size_t) b].tab->setBounds (tabRow.removeFromLeft (tw).reduced (2, 0));
 
-        const int knobH = col.getHeight() / 3;
-        c.freq->setBounds (col.removeFromTop (knobH));
-        c.gain->setBounds (col.removeFromTop (knobH));
-        c.q->setBounds (col.removeFromTop (knobH));
-    }
+    area.removeFromTop (6);
+    // Clean single row of large analog knobs for the active band + DYN 250 / DYN 3K
+    auto& ac = bands[(size_t) activeBand];
+    const bool hasGain = dsp::EqModule::bandHasGain (activeBand);
+    auto onCell = area.removeFromLeft (46);
+    ac.on->setBounds (onCell.withSizeKeepingCentre (38, 22));
+
+    const int numKnobs = hasGain ? 5 : 4;
+    const int kw = area.getWidth() / numKnobs;
+    ac.freq->setBounds (area.removeFromLeft (kw).reduced (2, 0));
+    if (hasGain)
+        ac.gain->setBounds (area.removeFromLeft (kw).reduced (2, 0));
+    ac.q->setBounds (area.removeFromLeft (kw).reduced (2, 0));
+    if (dyn1 != nullptr)
+        dyn1->setBounds (area.removeFromLeft (kw).reduced (2, 0));
+    if (dyn2 != nullptr)
+        dyn2->setBounds (area.reduced (2, 0));
 }
 
 // ---- GenericPanel -------------------------------------------------------------------
@@ -412,8 +431,8 @@ GenericPanel::GenericPanel (TTMixProcessor& p, int index) : processor (p), modul
     auto& state = p.getApvts();
     const auto& info = modules()[(size_t) index];
 
-    autoBtn.setColour (juce::TextButton::buttonColourId, colours::accent);
-    autoBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff0b0d11));
+    autoBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff133447));
+    autoBtn.setColour (juce::TextButton::textColourOffId, colours::accent);
     autoBtn.setWantsKeyboardFocus (false);
     autoBtn.onClick = [this] { processor.autoTuneModule (moduleIndex); };
     addAndMakeVisible (autoBtn);

@@ -2521,7 +2521,8 @@ void SamplerEditor::paint (juce::Graphics& g)
     const String name = proc.kit.getName (selectedPad);
     g.drawText ("PAD " + String::charToString ((juce::juce_wchar) ('A' + selectedPad / padsPerBank))
                     + String (selectedPad % padsPerBank + 1) + (name.isNotEmpty() ? juce::String::fromUTF8 ("  \xc2\xb7  ") + name : String()),
-                panel.reduced (24.0f, 12.0f).removeFromTop (22.0f).withTrimmedRight (230.0f), juce::Justification::centredLeft);
+                panel.reduced (18.0f, 12.0f).removeFromTop (24.0f).withTrimmedRight (devicePage == 0 ? 330.0f : 210.0f),
+                juce::Justification::centredLeft, true);
     }
 
     // Pads column.
@@ -2579,11 +2580,11 @@ void SamplerEditor::layoutPanel()
     }
     if (! padTab)
         return;
-    shuffleButton.setBounds (panel.getRight() - 24 - (devicePage == 0 ? 196 : 90), panel.getY() + 12, 90, 26);
-    lockButton.setBounds (shuffleButton.getX() - 72, panel.getY() + 12, 66, 26);
-    gateQuickButton.setBounds (lockButton.getX() - 74, panel.getY() + 12, 68, 26);
-    filterModeBtn.setBounds (gateQuickButton.getX() - 56, panel.getY() + 12, 50, 26);
-    lidButton.setBounds (panel.getRight() - 24 - 100, panel.getY() + 12, 100, 26);
+    lidButton.setBounds (panel.getRight() - 18 - 84, panel.getY() + 12, 84, 24);
+    shuffleButton.setBounds ((devicePage == 0 ? lidButton.getX() - 62 : panel.getRight() - 18 - 58), panel.getY() + 12, 58, 24);
+    lockButton.setBounds (shuffleButton.getX() - 58, panel.getY() + 12, 54, 24);
+    gateQuickButton.setBounds (lockButton.getX() - 64, panel.getY() + 12, 60, 24);
+    filterModeBtn.setBounds (gateQuickButton.getX() - 48, panel.getY() + 12, 44, 24);
     lidButton.setToggleState (lidOpen, juce::dontSendNotification);
     {
         auto row = juce::Rectangle<int> (panel.getX() + 24, panel.getY() + 44, panel.getWidth() - 48, 24);

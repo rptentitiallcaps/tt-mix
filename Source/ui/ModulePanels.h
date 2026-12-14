@@ -56,11 +56,13 @@ public:
 private:
     struct BandColumn
     {
-        std::unique_ptr<juce::Label> name;
+        std::unique_ptr<juce::TextButton> tab;
         std::unique_ptr<Switch> on;
         std::unique_ptr<Knob> freq, gain, q;
     };
 
+    void selectBand (int b);
+    int activeBand = 2; // default Band 1 (280 Hz)
     TTMixProcessor& processor;
     EqCurve curve;
     juce::TextButton autoBtn { "AUTO" };

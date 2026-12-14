@@ -65,7 +65,8 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
 
     prevPreset.onClick = [this] { stepPreset (-1); };
     nextPreset.onClick = [this] { stepPreset (1); };
-    autoMixBtn.setButtonText (utf8 ("\xe2\x9a\xa1 AUTO"));
+    autoMixBtn.setButtonText ("AUTO");
+    autoMixBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff133447));
     autoMixBtn.setColour (juce::TextButton::textColourOffId, ui::colours::accent);
     autoMixBtn.onClick = [this] { processor.autoMixChain(); };
 
@@ -618,7 +619,9 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
 
     {
         const auto chain = p.getChain();
-        selectModule (chain.empty() ? -1 : chain.back());
+        const int eqIdx = dsp::moduleIndexForKey ("eq");
+        const bool hasEq = eqIdx >= 0 && std::find (chain.begin(), chain.end(), eqIdx) != chain.end();
+        selectModule (hasEq ? eqIdx : (chain.empty() ? -1 : chain.front()));
     }
     initLocalTracksIfNeeded();
     updateNavPillVisuals();
@@ -1132,9 +1135,9 @@ void TTMixEditor::showSpaceView (bool show)
 void TTMixEditor::updateNavPillVisuals()
 {
     const bool inMix = ! overview.isVisible() && ! frequencyMap.isVisible() && ! pitchViewOpen && ! spaceViewOpen;
-    const auto activeBg = ui::colours::accent;
-    const auto activeTxt = juce::Colour (0xff0b0d11);
-    const auto idleBg = juce::Colour (0xff12161e);
+    const auto activeBg = juce::Colour (0xff133447);
+    const auto activeTxt = ui::colours::accent;
+    const auto idleBg = juce::Colour (0xff0c131b);
     const auto idleTxt = ui::colours::textDim;
 
     auto styleBtn = [&] (juce::TextButton& b, bool on) {
@@ -1533,10 +1536,10 @@ void TTMixEditor::paint (juce::Graphics& g)
     g.setColour (colours::outline);
     g.drawRoundedRectangle (header, 8.0f, 1.0f);
 
-    // Glowing track-colour jewel LED + SemiBold wordmark
+    // Glowing electric cyan jewel LED + SemiBold wordmark
     const auto logo = title.getBounds().toFloat();
-    drawJewelLed (g, juce::Rectangle<float> (10.0f, 10.0f).withCentre ({ logo.getX() + 12.0f, logo.getCentreY() }),
-                  juce::Colour (processor.getTrackColourArgb()));
+    drawJewelLed (g, juce::Rectangle<float> (9.0f, 9.0f).withCentre ({ logo.getX() + 11.0f, logo.getCentreY() }),
+                  colours::accent);
 
     g.setColour (colours::text);
     g.setFont (hudFont (13.5f, true));
@@ -1743,24 +1746,24 @@ void TTMixEditor::paint (juce::Graphics& g)
             g.setFont (hudFont (10.5f, true));
             g.drawText ("TUBE & AIR", topRow.withTrimmedRight (24.0f), juce::Justification::centredLeft);
 
-            // Single warm glowing vacuum tube bulb in obsidian glass (matching v5.1 preview)
-            const float glassH = juce::jmin (96.0f, tb.getHeight() * 0.34f);
-            auto glass = tb.reduced (9.0f, 8.0f).withTop (tb.getBottom() - 108.0f - glassH).withHeight (glassH);
-            g.setGradientFill (juce::ColourGradient (juce::Colour (0x6bf59e28), glass.getCentreX(), glass.getCentreY() + 8.0f,
+            // Warm glowing vacuum tube window centered neatly below title & above 3 knobs
+            const auto glassZone = tb.reduced (10.0f, 8.0f).withTrimmedTop (24.0f).withTrimmedBottom (102.0f);
+            const auto glass = glassZone.withSizeKeepingCentre (glassZone.getWidth(), juce::jmin (glassZone.getHeight(), 148.0f));
+            g.setGradientFill (juce::ColourGradient (juce::Colour (0x74f59e28), glass.getCentreX(), glass.getCentreY() + 10.0f,
                                                      juce::Colour (0xff090807), glass.getX(), glass.getY(), true));
             g.fillRoundedRectangle (glass, 6.0f);
-            g.setColour (colours::brass.withAlpha (0.30f));
+            g.setColour (colours::brass.withAlpha (0.35f));
             g.drawRoundedRectangle (glass, 6.0f, 1.0f);
 
             const float satDrv = processor.getApvts().getRawParameterValue ("sat_drive") != nullptr
                                      ? processor.getApvts().getRawParameterValue ("sat_drive")->load() : 0.0f;
             const float glowAlpha = juce::jlimit (0.50f, 0.98f, 0.55f + satDrv / 24.0f + lastOutPeakVis * 0.30f);
-            const auto bulb = juce::Rectangle<float> (26.0f, 42.0f).withCentre (glass.getCentre());
+            const auto bulb = juce::Rectangle<float> (30.0f, 52.0f).withCentre (glass.getCentre());
             g.setGradientFill (juce::ColourGradient (juce::Colour (0xffffd682).withAlpha (glowAlpha), bulb.getCentreX(), bulb.getY(),
-                                                     juce::Colour (0xfff5821e).withAlpha (glowAlpha * 0.7f), bulb.getCentreX(), bulb.getBottom(), false));
-            g.fillRoundedRectangle (bulb, 12.0f);
+                                                     juce::Colour (0xfff5821e).withAlpha (glowAlpha * 0.72f), bulb.getCentreX(), bulb.getBottom(), false));
+            g.fillRoundedRectangle (bulb, 14.0f);
             g.setColour (juce::Colour (0xffffd58a).withAlpha (0.85f));
-            g.drawRoundedRectangle (bulb, 12.0f, 1.0f);
+            g.drawRoundedRectangle (bulb, 14.0f, 1.0f);
         }
     }
 
@@ -2007,10 +2010,10 @@ juce::Rectangle<int> TTMixEditor::panelBounds() const
 void TTMixEditor::setEasyMode (bool easy)
 {
     easyMode = easy;
-    easyModeBtn.setColour (juce::TextButton::buttonColourId, easy ? ui::colours::accent : ui::colours::panel);
-    easyModeBtn.setColour (juce::TextButton::textColourOffId, easy ? juce::Colour (0xff0b0d11) : ui::colours::textDim);
-    detailModeBtn.setColour (juce::TextButton::buttonColourId, ! easy ? ui::colours::accent : ui::colours::panel);
-    detailModeBtn.setColour (juce::TextButton::textColourOffId, ! easy ? juce::Colour (0xff0b0d11) : ui::colours::textDim);
+    easyModeBtn.setColour (juce::TextButton::buttonColourId, easy ? juce::Colour (0xff133447) : ui::colours::panel);
+    easyModeBtn.setColour (juce::TextButton::textColourOffId, easy ? ui::colours::accent : ui::colours::textDim);
+    detailModeBtn.setColour (juce::TextButton::buttonColourId, ! easy ? juce::Colour (0xff133447) : ui::colours::panel);
+    detailModeBtn.setColour (juce::TextButton::textColourOffId, ! easy ? ui::colours::accent : ui::colours::textDim);
 
     const bool modalOpen = overview.isVisible() || frequencyMap.isVisible() || pitchViewOpen || spaceViewOpen;
     const bool showDetail = ! easy && ! modalOpen;
