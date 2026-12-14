@@ -41,6 +41,7 @@ private:
     bool firstPaint = true;
     int dragBand = -1;
     int hoverBand = -1;
+    std::array<float, InstanceHub::numZoneBands> specSmooth { -72.0f, -72.0f, -72.0f, -72.0f, -72.0f, -72.0f, -72.0f, -72.0f };
 };
 
 class EqPanel : public ModulePanel
@@ -55,11 +56,13 @@ public:
 private:
     struct BandColumn
     {
-        std::unique_ptr<juce::Label> name;
+        std::unique_ptr<juce::TextButton> tab;
         std::unique_ptr<Switch> on;
         std::unique_ptr<Knob> freq, gain, q;
     };
 
+    void selectBand (int b);
+    int activeBand = 2; // default Band 1 (280 Hz)
     TTMixProcessor& processor;
     EqCurve curve;
     juce::TextButton autoBtn { "AUTO" };
@@ -179,8 +182,10 @@ private:
     juce::Viewport viewport;
     Content content;
     std::vector<std::unique_ptr<ModuleSlot>> slots;
-    juce::TextButton addButton { "+" };
-    juce::TextButton allOffButton { "ALL OFF" };
+    juce::TextButton addButton { "+ MODULE" };
+    juce::TextButton allOffButton { "B\xe1\xba\xacT H\xe1\xba\xbeT" };
+    juce::Label mixLabel;
+    juce::Slider mixSlider;
     juce::TextButton sortButton, cancelSortButton;
     juce::Label sortHint;
     bool sorting = false, hasOrderWarning = false;

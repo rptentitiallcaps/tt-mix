@@ -552,12 +552,12 @@ private:
     void changeTempo (double bpm);
 
     SamplerEditor& editor;
-    juce::TextButton playBtn, recBtn, stepsBtn, suggestBtn, varyBtn, addRowBtn, clearBtn, keepToGridBtn;
+    juce::TextButton playBtn, recBtn, stepsBtn, suggestBtn, varyBtn, addRowBtn, clearBtn, keepToGridBtn, slideBtn;
     juce::TextButton bpmDownBtn, bpmUpBtn, bpmHalfBtn, bpmDblBtn, tapBtn;
     juce::OwnedArray<juce::TextButton> slotButtons;
-    juce::ComboBox swingBox;
+    juce::ComboBox swingBox, keyInstBox;
     juce::Slider densitySlider;
-    juce::Label densityLabel, bpmReadout;
+    juce::Label densityLabel, bpmReadout, keyLaneLabel;
     PatternDragBox dragAllBox { *this, juce::String::fromUTF8 ("K\xc3\x89O MIDI"), false, false };
     PatternDragBox dragRoleBox { *this, "THEO VAI", true, false };
     PatternDragBox dragWavBox { *this, juce::String::fromUTF8 ("K\xc3\x89O WAV"), false, true };

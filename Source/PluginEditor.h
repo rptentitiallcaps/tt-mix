@@ -22,6 +22,7 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
     void parentHierarchyChanged() override;
     void focusLost (FocusChangeType cause) override;
     bool keyPressed (const juce::KeyPress&) override;
@@ -43,6 +44,12 @@ private:
     void showFrequencyMap (bool show);
     void showPitchView (bool show);
     void showSpaceView (bool show);
+    void updateNavPillVisuals();
+    void initLocalTracksIfNeeded();
+    void saveActiveLocalTrack();
+    void switchToLocalTrack (int index);
+    void createLocalTrack (const juce::String& name, int role, int instrument, uint32_t colourArgb, bool vocalBack = false);
+    void deleteLocalTrack (int index);
     void setEasyMode (bool easy);
     void updateFxToggleVisual();
     void updateTempoReadout();
@@ -83,8 +90,9 @@ private:
     juce::TextButton fxPowerBtn { "FX ON" };
     ui::Switch bypass;
 
-    // Stage I: Sub-bar (GON|CHI TIET, Left Track Sidebar toggle, Free Tempo DAW/TAY + DO, Genre)
+    // Stage I: Sub-bar (GON|CHI TIET, Left Track Sidebar toggle, Free Tempo DAW/TAY + DO, Parallel MIX %)
     juce::TextButton easyModeBtn, detailModeBtn, trackColToggleBtn, addTrackBtn, allOnOffBtn;
+    juce::Slider chainMixSlider;
     juce::TextButton tempoModeBtn, bpmDownBtn, bpmUpBtn, bpmHalfBtn, bpmDblBtn, bpmTapBtn, bpmDetectBtn;
     juce::Label bpmLabel;
     juce::ComboBox genreQuickBox;
@@ -93,7 +101,18 @@ private:
     bool tubeCollapsed = false;
     bool allModulesOn = true;
     double lastTapMs = 0.0;
-    juce::Rectangle<int> trackSidebarBounds, easyCardBounds;
+    juce::Rectangle<int> trackSidebarBounds, easyCardBounds, navPillBounds, bpmPillBounds, monCardBounds;
+
+    struct LocalTrack
+    {
+        juce::String name;
+        int role = 0;
+        int instrument = 0;
+        uint32_t colourArgb = 0xfff59e28u;
+        juce::MemoryBlock state;
+    };
+    std::vector<LocalTrack> localTracks;
+    int activeLocalTrack = 0;
 
     // Stage I: Easy Mode 3-macro controls (RO / AM / DAY) + Smart Alert Fix
     juce::Slider macroClarity, macroWarmth, macroFullness;
@@ -105,6 +124,7 @@ private:
     std::unique_ptr<ui::ModulePanel> panel;
     juce::Label emptyHint;
     ui::MixOverview overview;
+    juce::TextButton mixViewBtn { "MIX" };
     juce::TextButton overviewButton { "OVERVIEW" };
     ui::FrequencyMap frequencyMap;
     ui::ZaiDieuPanel zaiDieuPanel;
@@ -127,14 +147,16 @@ private:
     float lastOutPeakVis = 0.0f;
 
     // Side bar
-    ui::LevelMeter inMeter { "IN" }, outMeter { "OUT" };
+    ui::LevelMeter inMeter { juce::String::fromUTF8 ("V\xc3\x80O") }, outMeter { "RA" };
     ui::LoudnessDisplay loudness;
     ui::Knob inGain, outGain;
     juce::TextButton gainLink { "LINK" };
     bool linkingGain = false;
     double lastInGain = 0.0, lastOutGain = 0.0;
     ui::Switch phase, mono;
-    juce::TextButton monSideBtn { "SIDE" }, monPhoneBtn { juce::String::fromUTF8 ("\xc4\x90T") }, monSubBtn { "SUB" };
+    juce::TextButton phaseBtn { "PHA" }, monoBtn { "MONO" }, monSideBtn { "SIDE" },
+                     monPhoneBtn { juce::String::fromUTF8 ("\xc4\x90T") }, monSubBtn { "SUB" }, monRefBtn { "REF" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> phaseBtnAtt, monoBtnAtt;
     ui::InputLight inputLight;
     ui::LevelMatchControl levelMatch;
 

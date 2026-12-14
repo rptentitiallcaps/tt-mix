@@ -159,7 +159,22 @@ void EqCurve::refresh()
         changed = s[b].on != shown[b].on || ! juce::exactlyEqual (s[b].freq, shown[b].freq)
                   || ! juce::exactlyEqual (s[b].gainDb, shown[b].gainDb) || ! juce::exactlyEqual (s[b].q, shown[b].q);
 
-    if (changed)
+    bool specChanged = false;
+    if (const auto* slot = processor.getHubSlot())
+    {
+        for (int z = 0; z < InstanceHub::numZoneBands; ++z)
+        {
+            const float raw = juce::jlimit (-72.0f, 6.0f, slot->zoneBands[(size_t) z].load (std::memory_order_relaxed));
+            const float prev = specSmooth[(size_t) z];
+            const float alpha = raw > prev ? 0.45f : 0.16f;
+            const float next = prev + alpha * (raw - prev);
+            if (std::abs (next - prev) > 0.25f)
+                specChanged = true;
+            specSmooth[(size_t) z] = next;
+        }
+    }
+
+    if (changed || specChanged)
     {
         shown = s;
         eqOn = on;
@@ -193,6 +208,39 @@ void EqCurve::paint (juce::Graphics& g)
         g.drawHorizontalLine ((int) yForDb (db), 0.0f, w);
         g.setColour (colours::textDim);
         g.drawText ((db > 0 ? "+" : "") + String ((int) db), 6, (int) yForDb (db) - 12, 30, 12, Justification::left);
+    }
+
+    // Live real-time psychoacoustic spectrum overlay behind the EQ curve
+    {
+        Path specPath;
+        bool hasSignal = false;
+        for (int z = 0; z < InstanceHub::numZoneBands; ++z)
+            if (specSmooth[(size_t) z] > -68.0f)
+                hasSignal = true;
+        if (hasSignal)
+        {
+            const float baseY = h - 18.0f;
+            auto specY = [&] (float db) {
+                return jmap (jlimit (-66.0f, -2.0f, db), -66.0f, -2.0f, baseY, 14.0f);
+            };
+            specPath.startNewSubPath (0.0f, baseY);
+            for (int z = 0; z < InstanceHub::numZoneBands; ++z)
+            {
+                const float sx = xForFreq ((double) InstanceHub::zoneCentres[z], w);
+                const float sy = specY (specSmooth[(size_t) z]);
+                if (z == 0)
+                    specPath.lineTo (0.0f, sy);
+                specPath.lineTo (sx, sy);
+            }
+            specPath.lineTo (w, specY (specSmooth[InstanceHub::numZoneBands - 1] - 6.0f));
+            specPath.lineTo (w, baseY);
+            specPath.closeSubPath();
+            g.setGradientFill (ColourGradient (Colour (0xff38bdf8).withAlpha (0.20f), 0.0f, 14.0f,
+                                               Colour (0xff38bdf8).withAlpha (0.01f), 0.0f, baseY, false));
+            g.fillPath (specPath);
+            g.setColour (Colour (0xff38bdf8).withAlpha (0.38f));
+            g.strokePath (specPath, PathStrokeType (1.1f));
+        }
     }
 
     const double sr = processor.getSampleRate() > 0.0 ? processor.getSampleRate() : 48000.0;
@@ -254,8 +302,8 @@ EqPanel::EqPanel (TTMixProcessor& p) : processor (p), curve (p)
 {
     auto& state = p.getApvts();
     addAndMakeVisible (curve);
-    autoBtn.setColour (juce::TextButton::buttonColourId, colours::accent);
-    autoBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff0b0d11));
+    autoBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff133447));
+    autoBtn.setColour (juce::TextButton::textColourOffId, colours::accent);
     autoBtn.setWantsKeyboardFocus (false);
     autoBtn.onClick = [this] { processor.autoTuneModule (dsp::moduleIndexForKey ("eq")); };
     addAndMakeVisible (autoBtn);
@@ -264,8 +312,8 @@ EqPanel::EqPanel (TTMixProcessor& p) : processor (p), curve (p)
     lockBtn.setButtonText (utf8 ("KHO\xc3\x81"));
     lockBtn.setClickingTogglesState (true);
     lockBtn.setToggleState (processor.isModuleLocked (eqIdx), juce::dontSendNotification);
-    lockBtn.setColour (juce::TextButton::buttonOnColourId, colours::warn);
-    lockBtn.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff0b0d11));
+    lockBtn.setColour (juce::TextButton::buttonOnColourId, colours::warn.withAlpha (0.28f));
+    lockBtn.setColour (juce::TextButton::textColourOnId, colours::warn);
     lockBtn.setWantsKeyboardFocus (false);
     lockBtn.onClick = [this, eqIdx] { processor.setModuleLocked (eqIdx, lockBtn.getToggleState()); };
     addAndMakeVisible (lockBtn);
@@ -273,28 +321,26 @@ EqPanel::EqPanel (TTMixProcessor& p) : processor (p), curve (p)
     for (int b = 0; b < dsp::EqModule::numBands; ++b)
     {
         auto& col = bands[(size_t) b];
-        col.name = std::make_unique<juce::Label> (juce::String(), eqBandDefaults[b].shortName);
-        col.name->setJustificationType (juce::Justification::centred);
-        col.name->setColour (juce::Label::textColourId, colours::accent);
-        col.name->setFont (hudFont (13.0f, true));
+        col.tab = std::make_unique<juce::TextButton> (eqBandDefaults[b].shortName);
+        col.tab->setWantsKeyboardFocus (false);
+        col.tab->onClick = [this, b] { selectBand (b); };
         col.on = std::make_unique<Switch> (state, ids::eqBand (b, "on"), juce::String());
-        col.freq = std::make_unique<Knob> (state, ids::eqBand (b, "freq"), "Freq");
-        col.gain = std::make_unique<Knob> (state, ids::eqBand (b, "gain"), "Gain");
+        col.freq = std::make_unique<Knob> (state, ids::eqBand (b, "freq"), "FREQ");
+        col.gain = std::make_unique<Knob> (state, ids::eqBand (b, "gain"), "GAIN");
         col.q = std::make_unique<Knob> (state, ids::eqBand (b, "q"), "Q");
 
-        addAndMakeVisible (*col.name);
-        addAndMakeVisible (*col.on);
-        addAndMakeVisible (*col.freq);
+        addAndMakeVisible (*col.tab);
+        addChildComponent (*col.on);
+        addChildComponent (*col.freq);
         addChildComponent (*col.gain);
-        col.gain->setVisible (dsp::EqModule::bandHasGain (b));
-        addAndMakeVisible (*col.q);
+        addChildComponent (*col.q);
     }
 
-    hpfSlope = std::make_unique<ChoiceBox> (state, "eq_hpf_slope", "HPF Slope");
-    phaseBox = std::make_unique<ChoiceBox> (state, "eq_phase", "Phase");
-    msModeBox = std::make_unique<ChoiceBox> (state, "eq_ms_mode", utf8 ("K\xc3\xaanh"));
-    dyn1 = std::make_unique<Knob> (state, "eq_dyn1", "Dyn 250Hz");
-    dyn2 = std::make_unique<Knob> (state, "eq_dyn2", "Dyn 3kHz");
+    hpfSlope = std::make_unique<ChoiceBox> (state, "eq_hpf_slope", "HPF");
+    phaseBox = std::make_unique<ChoiceBox> (state, "eq_phase", "PHASE");
+    msModeBox = std::make_unique<ChoiceBox> (state, "eq_ms_mode", utf8 ("K\xc3\x8aNH"));
+    dyn1 = std::make_unique<Knob> (state, "eq_dyn1", "DYN 250");
+    dyn2 = std::make_unique<Knob> (state, "eq_dyn2", "DYN 3K");
     addAndMakeVisible (*hpfSlope);
     addAndMakeVisible (*phaseBox);
     addAndMakeVisible (*msModeBox);
@@ -302,59 +348,80 @@ EqPanel::EqPanel (TTMixProcessor& p) : processor (p), curve (p)
     addAndMakeVisible (*dyn2);
 
     setLookAndFeel (&deviceLookAndFeel());
-    applyInk (*this, styleOf (Family::Master).ink);
+    applyInk (*this, colours::text);
+    selectBand (2);
+}
+
+void EqPanel::selectBand (int b)
+{
+    activeBand = juce::jlimit (0, dsp::EqModule::numBands - 1, b);
+    for (int i = 0; i < dsp::EqModule::numBands; ++i)
+    {
+        auto& c = bands[(size_t) i];
+        const bool sel = (i == activeBand);
+        c.tab->setToggleState (sel, juce::dontSendNotification);
+        c.tab->setColour (juce::TextButton::buttonColourId, sel ? juce::Colour (0xff133447) : juce::Colour (0xff101821));
+        c.tab->setColour (juce::TextButton::textColourOffId, sel ? colours::accent : colours::textDim);
+        c.on->setVisible (sel);
+        c.freq->setVisible (sel);
+        c.gain->setVisible (sel && dsp::EqModule::bandHasGain (i));
+        c.q->setVisible (sel);
+    }
+    resized();
+    repaint();
 }
 
 void EqPanel::paint (juce::Graphics& g)
 {
     const auto style = styleOf (Family::Master);
-    drawFaceplate (g, getLocalBounds().toFloat().reduced (2.0f), style);
-    g.setColour (style.ink);
-    g.setFont (hudFont (17.0f, true));
-    g.drawText ("EQ", getLocalBounds().reduced (24, 10).removeFromTop (24), juce::Justification::centredLeft);
+    drawFaceplate (g, getLocalBounds().toFloat().reduced (1.0f), style);
+    g.setColour (colours::text);
+    g.setFont (hudFont (15.0f, true));
+    g.drawText ("EQ", getLocalBounds().reduced (16, 10).removeFromTop (24), juce::Justification::centredLeft);
     drawGlass (g, curve.getBounds().toFloat());
-    g.setColour (style.ink.withAlpha (0.35f));
-    const float w = (float) getWidth() / (float) dsp::EqModule::numBands;
-    for (int b = 1; b < dsp::EqModule::numBands; ++b)
-        for (float y = (float) curve.getBottom() + 10.0f; y < (float) getHeight() - 4.0f; y += 6.0f)
-            g.drawVerticalLine ((int) (w * (float) b), y, y + 3.0f);
 }
 
 void EqPanel::resized()
 {
-    auto area = getLocalBounds().reduced (18, 12);
-    auto topBar = area.removeFromTop (38);
-    topBar.removeFromLeft (64); // "EQ" title
+    auto area = getLocalBounds().reduced (12, 8);
+    auto topBar = area.removeFromTop (32);
+    topBar.removeFromLeft (34); // "EQ" title
     if (hpfSlope != nullptr)
-        hpfSlope->setBounds (topBar.removeFromLeft (104).reduced (2));
+        hpfSlope->setBounds (topBar.removeFromLeft (92).reduced (2, 1));
     if (phaseBox != nullptr)
-        phaseBox->setBounds (topBar.removeFromLeft (108).reduced (2));
+        phaseBox->setBounds (topBar.removeFromLeft (102).reduced (2, 1));
     if (msModeBox != nullptr)
-        msModeBox->setBounds (topBar.removeFromLeft (92).reduced (2));
-    autoBtn.setBounds (topBar.removeFromRight (58).reduced (2, 7));
-    lockBtn.setBounds (topBar.removeFromRight (54).reduced (2, 7));
-    if (dyn1 != nullptr)
-        dyn1->setBounds (topBar.removeFromRight (74).reduced (1));
-    if (dyn2 != nullptr)
-        dyn2->setBounds (topBar.removeFromRight (74).reduced (1));
+        msModeBox->setBounds (topBar.removeFromLeft (86).reduced (2, 1));
+    autoBtn.setBounds (topBar.removeFromRight (56).reduced (2, 4));
+    lockBtn.setBounds (topBar.removeFromRight (56).reduced (2, 4));
 
-    curve.setBounds (area.removeFromTop ((int) (area.getHeight() * 0.36f)).reduced (4));
+    area.removeFromTop (4);
+    curve.setBounds (area.removeFromTop (juce::jmax (130, (int) (area.getHeight() * 0.54f))).reduced (2, 0));
     area.removeFromTop (6);
 
-    const int colW = area.getWidth() / dsp::EqModule::numBands;
+    // 8 compact band selector pills (HP | LS | 1 | 2 | 3 | 4 | HS | LP)
+    auto tabRow = area.removeFromTop (24);
+    const int tw = tabRow.getWidth() / dsp::EqModule::numBands;
     for (int b = 0; b < dsp::EqModule::numBands; ++b)
-    {
-        auto col = area.removeFromLeft (colW).reduced (2, 0);
-        auto& c = bands[(size_t) b];
-        auto header = col.removeFromTop (22);
-        c.name->setBounds (header.removeFromLeft (header.getWidth() / 2));
-        c.on->setBounds (header.withSizeKeepingCentre (40, 20));
+        bands[(size_t) b].tab->setBounds (tabRow.removeFromLeft (tw).reduced (2, 0));
 
-        const int knobH = col.getHeight() / 3;
-        c.freq->setBounds (col.removeFromTop (knobH));
-        c.gain->setBounds (col.removeFromTop (knobH));
-        c.q->setBounds (col.removeFromTop (knobH));
-    }
+    area.removeFromTop (6);
+    // Clean single row of large analog knobs for the active band + DYN 250 / DYN 3K
+    auto& ac = bands[(size_t) activeBand];
+    const bool hasGain = dsp::EqModule::bandHasGain (activeBand);
+    auto onCell = area.removeFromLeft (46);
+    ac.on->setBounds (onCell.withSizeKeepingCentre (38, 22));
+
+    const int numKnobs = hasGain ? 5 : 4;
+    const int kw = area.getWidth() / numKnobs;
+    ac.freq->setBounds (area.removeFromLeft (kw).reduced (2, 0));
+    if (hasGain)
+        ac.gain->setBounds (area.removeFromLeft (kw).reduced (2, 0));
+    ac.q->setBounds (area.removeFromLeft (kw).reduced (2, 0));
+    if (dyn1 != nullptr)
+        dyn1->setBounds (area.removeFromLeft (kw).reduced (2, 0));
+    if (dyn2 != nullptr)
+        dyn2->setBounds (area.reduced (2, 0));
 }
 
 // ---- GenericPanel -------------------------------------------------------------------
@@ -364,8 +431,8 @@ GenericPanel::GenericPanel (TTMixProcessor& p, int index) : processor (p), modul
     auto& state = p.getApvts();
     const auto& info = modules()[(size_t) index];
 
-    autoBtn.setColour (juce::TextButton::buttonColourId, colours::accent);
-    autoBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff0b0d11));
+    autoBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff133447));
+    autoBtn.setColour (juce::TextButton::textColourOffId, colours::accent);
     autoBtn.setWantsKeyboardFocus (false);
     autoBtn.onClick = [this] { processor.autoTuneModule (moduleIndex); };
     addAndMakeVisible (autoBtn);
@@ -591,10 +658,10 @@ std::unique_ptr<ModulePanel> createPanel (TTMixProcessor& p, int index)
 ModuleSlot::ModuleSlot (APVTS& state, int index)
     : moduleIndex (index), power (state, modules()[(size_t) index].onId, juce::String())
 {
-    addAndMakeVisible (power);
-    remove.setTooltip (utf8 ("G\xe1\xbb\xa1 module kh\xe1\xbb\x8fi chu\xe1\xbb\x97i"));
+    addChildComponent (power);   // state-backed attachment; drawn as compact LED dot
     remove.onClick = [this] { if (onRemove) onRemove (moduleIndex); };
-    addAndMakeVisible (remove);
+    addChildComponent (remove);  // accessible via right-click menu
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
 }
 
 void ModuleSlot::setSelected (bool s)
@@ -618,46 +685,80 @@ void ModuleSlot::setWarning (const juce::String& text)
 
 void ModuleSlot::paint (juce::Graphics& g)
 {
-    auto area = getLocalBounds().toFloat().reduced (1.0f);
-    drawHudPanel (g, area, selected || dragOver, 8.0f);
-    // Family colour of the hardware, as a stripe on the slot.
-    g.setColour (styleOf (familyOf (modules()[(size_t) moduleIndex].key)).face.brighter (0.3f));
-    g.fillRect (area.reduced (2.0f, 9.0f).withWidth (3.0f).translated (2.0f, 0.0f));
-    if (warning.isNotEmpty())
-    {
-        g.setColour (colours::warn.withAlpha (0.8f));
-        g.drawRoundedRectangle (area.reduced (1.5f), 6.0f, 1.2f);
-    }
-
+    auto area = getLocalBounds().toFloat().reduced (0.5f, 1.0f);
     const bool on = power.getButton().getToggleState();
-    auto textArea = area.reduced (10.0f, 5.0f).withTrimmedRight (44.0f);
 
-    g.setColour (on ? colours::text : colours::textDim);
-    g.setFont (hudFont (13.0f, true));
-    g.drawFittedText (moduleName (moduleIndex).toUpperCase(), textArea.removeFromTop (textArea.getHeight() * 0.6f).toNearestInt(),
-                      juce::Justification::bottomLeft, 1, 0.8f);
+    // v5.1 Minimal-Pro compact module pill
+    g.setColour (selected || dragOver ? juce::Colour (0xff153143) : juce::Colour (0xff121b24));
+    g.fillRoundedRectangle (area, 6.0f);
 
-    g.setFont (hudFont (9.5f));
     if (warning.isNotEmpty())
     {
-        g.setColour (colours::warn);
-        g.drawText (utf8 ("! TH\xe1\xbb\xa8 T\xe1\xbb\xb0"), textArea, juce::Justification::centredLeft);
-        return;
+        g.setColour (colours::warn.withAlpha (0.85f));
+        g.drawRoundedRectangle (area, 6.0f, 1.2f);
     }
-    g.setColour (on ? colours::accent : colours::hot.withAlpha (0.8f));
-    g.drawText (on ? "ONLINE" : "OFFLINE", textArea, juce::Justification::centredLeft);
+    else
+    {
+        g.setColour (selected || dragOver ? colours::accent : juce::Colour (0xff243444));
+        g.drawRoundedRectangle (area, 6.0f, selected ? 1.2f : 1.0f);
+    }
+
+    // Glowing status LED dot on left (click to toggle ON/OFF)
+    const auto dot = juce::Rectangle<float> (7.0f, 7.0f).withCentre ({ area.getX() + 11.0f, area.getCentreY() });
+    if (on)
+    {
+        g.setColour (colours::good.withAlpha (0.28f));
+        g.fillEllipse (dot.expanded (2.5f));
+        g.setColour (colours::good);
+        g.fillEllipse (dot);
+    }
+    else
+    {
+        g.setColour (juce::Colour (0xff334556));
+        g.fillEllipse (dot);
+        g.setColour (juce::Colour (0xff485e72));
+        g.drawEllipse (dot, 0.8f);
+    }
+
+    auto textArea = area.withTrimmedLeft (19.0f).withTrimmedRight (6.0f);
+    g.setColour (selected ? juce::Colours::white : (on ? colours::text : colours::textDim));
+    g.setFont (hudFont (10.5f, true));
+    g.drawFittedText (moduleName (moduleIndex), textArea.toNearestInt(), juce::Justification::centredLeft, 1, 0.85f);
 }
 
 void ModuleSlot::resized()
 {
-    auto area = getLocalBounds().reduced (4);
-    auto right = area.removeFromRight (40);
-    remove.setBounds (right.removeFromTop (16).withSizeKeepingCentre (18, 16));
-    power.setBounds (right.withSizeKeepingCentre (36, 20));
+    power.setBounds (0, 0, 0, 0);
+    remove.setBounds (0, 0, 0, 0);
 }
 
-void ModuleSlot::mouseDown (const juce::MouseEvent&)
+void ModuleSlot::mouseDown (const juce::MouseEvent& e)
 {
+    if (e.mods.isRightButtonDown())
+    {
+        juce::PopupMenu m;
+        const bool on = power.getButton().getToggleState();
+        m.addItem (1, utf8 (on ? "T\xe1\xba\xaft module" : "B\xe1\xba\xadt module"));
+        m.addItem (2, utf8 ("G\xe1\xbb\xa1 kh\xe1\xbb\x8fi chu\xe1\xbb\x97i"));
+        m.showMenuAsync (juce::PopupMenu::Options(), [this] (int r) {
+            if (r == 1)
+            {
+                power.getButton().triggerClick();
+                repaint();
+            }
+            else if (r == 2 && onRemove)
+            {
+                onRemove (moduleIndex);
+            }
+        });
+        return;
+    }
+    if (e.x <= 20)
+    {
+        power.getButton().triggerClick();
+        repaint();
+        return;
+    }
     if (onSelect)
         onSelect (moduleIndex);
 }
@@ -699,37 +800,26 @@ void ModuleSlot::itemDropped (const SourceDetails& details)
 
 // ---- ModuleStrip --------------------------------------------------------------------
 
-void ModuleStrip::Content::paint (juce::Graphics& g)
+void ModuleStrip::Content::paint (juce::Graphics&)
 {
-    // Signal path: dashed line with chevrons between slots.
-    const float y = (float) getHeight() * 0.5f;
-    for (int i = 0; i <= count; ++i)
-    {
-        const float x = (float) (i * (slotWidth + gap));
-        g.setColour (colours::accentDim);
-        for (float d = x + 3.0f; d < x + (float) gap - 8.0f; d += 5.0f)
-            g.drawHorizontalLine ((int) y, d, d + 2.5f);
-        juce::Path chevron;
-        chevron.startNewSubPath (x + (float) gap - 9.0f, y - 4.0f);
-        chevron.lineTo (x + (float) gap - 5.0f, y);
-        chevron.lineTo (x + (float) gap - 9.0f, y + 4.0f);
-        strokeGlow (g, chevron, colours::accent, 1.2f, 0.25f);
-    }
+    // Compact v5.1 pill row — no legacy dashed chevron clutter
 }
 
 ModuleStrip::ModuleStrip (TTMixProcessor& p) : processor (p)
 {
     viewport.setViewedComponent (&content, false);
     viewport.setScrollBarsShown (false, true);
-    viewport.setScrollBarThickness (6);
+    viewport.setScrollBarThickness (4);
     addAndMakeVisible (viewport);
 
+    addButton.setButtonText ("+ MODULE");
+    addButton.setWantsKeyboardFocus (false);
     addButton.setTooltip (utf8 ("Th\xc3\xaam module v\xc3\xa0o chu\xe1\xbb\x97i"));
     addButton.onClick = [this] { showAddMenu(); };
-    content.addAndMakeVisible (addButton);
+    addAndMakeVisible (addButton);
 
     allOffButton.setWantsKeyboardFocus (false);
-    allOffButton.setTooltip (juce::String::fromUTF8 ("B\xe1\xba\xad" "t / t\xe1\xba\xaft to\xc3\xa0n b\xe1\xbb\x99 FX c\xe1\xbb\xa7" "a c\xc3\xa1" "c module trong chu\xe1\xbb\x97i"));
+    allOffButton.setTooltip (utf8 ("B\xe1\xba\xad" "t / t\xe1\xba\xaft to\xc3\xa0n b\xe1\xbb\x99 FX c\xe1\xbb\xa7" "a c\xc3\xa1" "c module trong chu\xe1\xbb\x97i"));
     allOffButton.onClick = [this] {
         const auto chain = processor.getChain();
         if (chain.empty())
@@ -753,19 +843,31 @@ ModuleStrip::ModuleStrip (TTMixProcessor& p) : processor (p)
     };
     addAndMakeVisible (allOffButton);
 
+    mixLabel.setText ("MIX", juce::dontSendNotification);
+    mixLabel.setFont (hudFont (9.5f, true));
+    mixLabel.setColour (juce::Label::textColourId, colours::textDim);
+    mixLabel.setJustificationType (juce::Justification::centredRight);
+    addAndMakeVisible (mixLabel);
+
+    mixSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    mixSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 34, 18);
+    mixSlider.setRange (0.0, 100.0, 1.0);
+    mixSlider.setValue ((double) juce::roundToInt (processor.getChainMix() * 100.0f), juce::dontSendNotification);
+    mixSlider.setTextValueSuffix ("%");
+    mixSlider.setWantsKeyboardFocus (false);
+    mixSlider.setTooltip (utf8 ("Tr\xe1\xbb\x99n song song to\xc3\xa0n chu\xe1\xbb\x97i (0% = g\xe1\xbb\x91" "c, 100% = full FX)"));
+    mixSlider.onValueChange = [this] {
+        processor.setChainMix ((float) mixSlider.getValue() / 100.0f);
+    };
+    addAndMakeVisible (mixSlider);
+
     sortButton.setClickingTogglesState (false);
     sortButton.setWantsKeyboardFocus (false);
     sortButton.onClick = [this] { toggleSortMode(); };
-    addAndMakeVisible (sortButton);
+    addChildComponent (sortButton); // kept accessible via + MODULE menu
     cancelSortButton.setButtonText (juce::String::fromUTF8 ("H\xe1\xbb\xa7y"));
-    cancelSortButton.setTooltip (juce::String::fromUTF8 ("Tho\xc3\xa1t ch\xe1\xba\xbf \xc4\x91\xe1\xbb\x99 s\xe1\xba\xafp x\xe1\xba\xbfp, tr\xe1\xba\xa3 l\xe1\xba\xa1i th\xe1\xbb\xa9 t\xe1\xbb\xb1 c\xc5\xa9"));
     cancelSortButton.onClick = [this] { cancelSortMode(); };
     addChildComponent (cancelSortButton);
-    sortHint.setText (juce::String::fromUTF8 ("K\xc3\xa9o \xc4\x91\xe1\xbb\x83 \xc4\x91\xe1\xbb\x95i ch\xe1\xbb\x97"), juce::dontSendNotification);
-    sortHint.setFont (hudFont (10.5f));
-    sortHint.setColour (juce::Label::textColourId, colours::warn);
-    sortHint.setJustificationType (juce::Justification::centredRight);
-    sortHint.setInterceptsMouseClicks (false, false);
     addChildComponent (sortHint);
     updateSortButtons();
     rebuild();
@@ -800,10 +902,14 @@ void ModuleStrip::updateAllToggleButton()
                 if (raw->load() > 0.5f)
                     anyOn = true;
 
-    const juce::String want = anyOn ? "ALL OFF" : "ALL ON";
+    const juce::String want = anyOn ? utf8 ("T\xe1\xba\xaeT H\xe1\xba\xbeT") : utf8 ("B\xe1\xba\xacT H\xe1\xba\xbeT");
     if (allOffButton.getButtonText() != want)
         allOffButton.setButtonText (want);
-    allOffButton.setColour (juce::TextButton::textColourOffId, anyOn ? juce::Colour (0xfff87171) : colours::good);
+    allOffButton.setColour (juce::TextButton::buttonColourId, anyOn ? juce::Colour (0xff133447) : juce::Colour (0xff131e28));
+    allOffButton.setColour (juce::TextButton::textColourOffId, anyOn ? colours::accent : colours::textDim);
+    const double curMix = (double) juce::roundToInt (processor.getChainMix() * 100.0f);
+    if (std::abs (mixSlider.getValue() - curMix) > 0.5)
+        mixSlider.setValue (curMix, juce::dontSendNotification);
 }
 
 void ModuleStrip::rebuild()
@@ -922,17 +1028,19 @@ void ModuleStrip::updateSortButtons()
 
 void ModuleStrip::paint (juce::Graphics& g)
 {
-    if (! sorting)
-        return;
-    // Sort mode: dashed amber frame around the chain.
-    auto frame = viewport.getBounds().toFloat().reduced (1.0f);
-    juce::Path outline;
-    outline.addRoundedRectangle (frame, 6.0f);
-    juce::Path dashed;
-    const float dashes[] = { 5.0f, 4.0f };
-    juce::PathStrokeType (1.2f).createDashedStroke (dashed, outline, dashes, 2);
-    g.setColour (colours::warn.withAlpha (0.8f));
-    g.fillPath (dashed);
+    const auto r = getLocalBounds().toFloat();
+    g.setColour (juce::Colour (0xff0a1016));
+    g.fillRoundedRectangle (r, 8.0f);
+    g.setColour (colours::outline);
+    g.drawRoundedRectangle (r, 8.0f, 1.0f);
+
+    // Subtle divider between module pills and right controls (+ MODULE | BAT HET | MIX)
+    const int divX = addButton.getX() - 6;
+    if (divX > 20)
+    {
+        g.setColour (colours::outline);
+        g.drawVerticalLine (divX, r.getY() + 6.0f, r.getBottom() - 6.0f);
+    }
 }
 
 void ModuleStrip::showAddMenu()
@@ -988,31 +1096,30 @@ void ModuleStrip::showAddMenu()
 
 void ModuleStrip::resized()
 {
-    auto bounds = getLocalBounds();
-    sortButton.setBounds (bounds.removeFromRight (100).withSizeKeepingCentre (92, 30).translated (0, -3));
-    if (! sorting)
-        allOffButton.setBounds (bounds.removeFromRight (66).withSizeKeepingCentre (62, 30).translated (0, -3));
-    if (sorting)
-    {
-        cancelSortButton.setBounds (bounds.removeFromRight (64).withSizeKeepingCentre (56, 30).translated (0, -3));
-        sortHint.setBounds (cancelSortButton.getBounds().translated (-104, 0).withWidth (100));
-        bounds.removeFromRight (104);
-    }
-    viewport.setBounds (bounds);
-    const int count = (int) slots.size();
-    const int avail = viewport.getWidth() - 50;
-    content.gap = 22;
-    content.count = count;
-    content.slotWidth = count > 0 ? juce::jlimit (128, 190, (avail - content.gap * (count + 1)) / count) : 150;
+    auto bounds = getLocalBounds().reduced (6, 5);
 
-    const int h = getHeight() - (count * (content.slotWidth + content.gap) + 60 > viewport.getWidth() ? 8 : 0);
-    int x = content.gap;
+    // Right controls in one clean line: + MODULE | BAT HET | MIX [===] 100%
+    mixSlider.setBounds (bounds.removeFromRight (96));
+    mixLabel.setBounds (bounds.removeFromRight (24));
+    bounds.removeFromRight (4);
+    allOffButton.setBounds (bounds.removeFromRight (64).reduced (0, 1));
+    bounds.removeFromRight (4);
+    addButton.setBounds (bounds.removeFromRight (74).reduced (0, 1));
+    bounds.removeFromRight (10);
+
+    viewport.setBounds (bounds);
+    const int h = bounds.getHeight();
+    const int pillH = juce::jmin (26, h - 2);
+    const int pillY = (h - pillH) / 2;
+    const auto font = hudFont (10.5f, true);
+    int x = 0;
     for (auto& s : slots)
     {
-        s->setBounds (x, 4, content.slotWidth, h - 8);
-        x += content.slotWidth + content.gap;
+        const int textW = (int) std::ceil (font.getStringWidthFloat (moduleName (s->getModuleIndex())));
+        const int w = juce::jlimit (54, 114, textW + 28);
+        s->setBounds (x, pillY, w, pillH);
+        x += w + 5;
     }
-    addButton.setBounds (x, h / 2 - 15, 36, 30);
-    content.setSize (juce::jmax (viewport.getWidth(), x + 50), h);
+    content.setSize (juce::jmax (viewport.getWidth(), x + 4), h);
 }
 } // namespace ttmix::ui

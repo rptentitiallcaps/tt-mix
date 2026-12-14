@@ -279,6 +279,7 @@ void ModuleMeter::paint (juce::Graphics& g)
 
 LoudnessDisplay::LoudnessDisplay()
 {
+    resetButton.setButtonText (juce::String::fromUTF8 ("\xc4\x90O L\xe1\xba\xa0I"));
     resetButton.setTooltip (juce::String::fromUTF8 ("\xc4\x90o l\xe1\xba\xa1i t\xe1\xbb\xab \xc4\x91\xe1\xba\xa7u"));
     resetButton.onClick = [this] { if (onReset) onReset(); };
     addAndMakeVisible (resetButton);
@@ -302,84 +303,65 @@ void LoudnessDisplay::setValues (float momentary, float shortTerm, float integra
 
 void LoudnessDisplay::resized()
 {
-    resetButton.setBounds (getLocalBounds().removeFromBottom (22).reduced (30, 0));
+    auto top = getLocalBounds().reduced (6, 5).removeFromTop (18);
+    resetButton.setBounds (top.removeFromRight (52));
 }
 
 void LoudnessDisplay::paint (juce::Graphics& g)
 {
     using namespace juce;
-    auto area = getLocalBounds().toFloat();
-    area.removeFromBottom (28.0f);
+    const auto full = getLocalBounds().toFloat();
+    g.setGradientFill (ColourGradient (Colour (0xff101821), full.getX(), full.getY(),
+                                       Colour (0xff0c1218), full.getX(), full.getBottom(), false));
+    g.fillRoundedRectangle (full, 8.0f);
+    g.setColour (colours::outline);
+    g.drawRoundedRectangle (full, 8.0f, 1.0f);
 
+    auto area = full.reduced (7.0f, 5.0f);
+    auto hdr = area.removeFromTop (18.0f);
     g.setColour (colours::textDim);
-    g.setFont (hudFont (11.0f));
-    g.drawText ("// LOUDNESS", area.removeFromTop (16.0f), Justification::centredLeft);
-
-    // Radial gauge: short-term loudness on the arc, momentary as a needle, integrated in the centre.
-    auto gaugeArea = area.removeFromTop (area.getHeight() * 0.64f);
-    const float r = jmin (gaugeArea.getWidth(), gaugeArea.getHeight()) * 0.5f - 10.0f;
-    const auto c = gaugeArea.getCentre();
-    const float start = -MathConstants<float>::pi * 0.75f, end = MathConstants<float>::pi * 0.75f;
-    const float lo = -36.0f, hi = 0.0f;
-    const auto angleFor = [&] (float lufs) { return jmap (jlimit (lo, hi, lufs), lo, hi, start, end); };
-
-    for (int i = 0; i <= 36; ++i)
-    {
-        const float a = jmap ((float) i, 0.0f, 36.0f, start, end);
-        const bool major = i % 6 == 0;
-        g.setColour (major ? colours::textDim : colours::outline);
-        const float r1 = r + 4.0f, r2 = r + (major ? 10.0f : 7.0f);
-        g.drawLine (c.x + r1 * std::sin (a), c.y - r1 * std::cos (a), c.x + r2 * std::sin (a), c.y - r2 * std::cos (a), 1.0f);
-    }
-
-    Path track;
-    track.addCentredArc (c.x, c.y, r, r, 0.0f, start, end, true);
-    g.setColour (colours::grid.brighter (0.25f));
-    g.strokePath (track, PathStrokeType (3.0f));
-
-    if (values[1] > -99.0f)
-    {
-        Path st;
-        st.addCentredArc (c.x, c.y, r, r, 0.0f, start, angleFor (values[1]), true);
-        strokeGlow (g, st, values[1] > -9.0f ? colours::warn : colours::accent, 3.0f, 0.3f);
-    }
-
-    if (values[0] > -99.0f)
-    {
-        const float a = angleFor (values[0]);
-        g.setColour (colours::text);
-        g.drawLine (c.x + (r - 8.0f) * std::sin (a), c.y - (r - 8.0f) * std::cos (a),
-                    c.x + (r + 4.0f) * std::sin (a), c.y - (r + 4.0f) * std::cos (a), 2.0f);
-    }
+    g.setFont (hudFont (9.5f, true));
+    g.drawText ("LOUDNESS", hdr.withTrimmedRight (56.0f), Justification::centredLeft);
 
     const bool hasInt = values[2] > -99.0f;
     g.setColour (hasInt ? colours::accent : colours::textDim);
-    g.setFont (hudFont (jmax (12.0f, r * 0.42f), true));
+    g.setFont (hudFont (21.0f, true));
     g.drawText (hasInt ? String (values[2], 1) : String ("--"),
-                Rectangle<float> (r * 2.0f, r * 0.5f).withCentre (c.translated (0.0f, -2.0f)), Justification::centred);
+                area.removeFromTop (24.0f), Justification::centred);
     g.setColour (colours::textDim);
-    g.setFont (hudFont (10.0f));
-    g.drawText ("LUFS-I", Rectangle<float> (r * 2.0f, 12.0f).withCentre (c.translated (0.0f, r * 0.34f)), Justification::centred);
+    g.setFont (hudFont (8.5f, true));
+    g.drawText ("LUFS-I", area.removeFromTop (12.0f), Justification::centred);
+    area.removeFromTop (3.0f);
 
-    const char* names[4] = { "MOM", "SHORT", "TRUE PEAK", "LRA" };
-    const int index[4] = { 0, 1, 3, 4 };
-    const char* units[4] = { "LUFS", "LUFS", "dBTP", "LU" };
-    const float rowH = area.getHeight() / 4.0f;
-
+    // Compact 2x2 grid: MOM | SHORT / TP | LRA
+    const char* names[4] = { "MOM", "SHORT", "TP", "LRA" };
+    const int idx[4] = { 0, 1, 3, 4 };
+    const float cw = (area.getWidth() - 4.0f) * 0.5f;
+    const float ch = (area.getHeight() - 4.0f) * 0.5f;
     for (int k = 0; k < 4; ++k)
     {
-        auto row = area.removeFromTop (rowH);
-        const float v = values[index[k]];
-        g.setColour (colours::textDim);
-        g.setFont (hudFont (9.8f));
-        g.drawText (names[k], row.removeFromLeft (row.getWidth() * 0.48f), Justification::centredLeft);
-
-        const bool isLra = (index[k] == 4);
+        const int col = k & 1;
+        const int row = k >> 1;
+        const auto cell = Rectangle<float> (area.getX() + col * (cw + 4.0f), area.getY() + row * (ch + 4.0f), cw, ch);
+        const bool isLra = (idx[k] == 4);
+        const float v = values[idx[k]];
         const bool silent = ! isLra && v <= -99.0f;
-        const bool over = index[k] == 3 && v > -1.0f;
-        g.setColour (over ? colours::hot : (isLra ? juce::Colour (0xffc89b53) : colours::text));
-        g.setFont (hudFont (11.5f, true));
-        g.drawText ((silent ? String ("--") : String (v, 1)) + " " + units[k], row, Justification::centredRight);
+        const bool over = idx[k] == 3 && v > -1.0f;
+
+        g.setColour (Colour (0xff080d12));
+        g.fillRoundedRectangle (cell, 4.0f);
+        g.setColour (isLra ? colours::brass.withAlpha (0.48f) : Colour (0xff1c2a37));
+        g.drawRoundedRectangle (cell, 4.0f, 0.9f);
+
+        auto inner = cell.reduced (5.0f, 1.0f);
+        g.setColour (colours::textDim);
+        g.setFont (hudFont (8.5f, true));
+        g.drawText (names[k], inner, Justification::centredLeft);
+
+        g.setColour (over ? colours::hot : (isLra ? colours::brass : colours::text));
+        g.setFont (hudFont (9.0f, true));
+        const String valTxt = silent ? String ("--") : (String (v, 1) + (isLra ? " LU" : ""));
+        g.drawText (valTxt, inner, Justification::centredRight);
     }
 }
 } // namespace ttmix::ui

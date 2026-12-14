@@ -4,23 +4,23 @@
 
 namespace ttmix::ui
 {
-// Grading Tools CNC Monolith + Steampunk palette: machined gunmetal chassis, obsidian glass, Nixie amber.
+// v5.1 Minimal-Pro Obsidian-Navy + Electric Cyan + Brass palette (matching approved UI preview)
 namespace colours
 {
-    inline const juce::Colour background { 0xff0e1014 };
-    inline const juce::Colour panel { 0xff15181e };
-    inline const juce::Colour panelLight { 0xff1f242d };
-    inline const juce::Colour outline { 0xff2e3440 };
-    inline const juce::Colour grid { 0xff1c212b };
-    inline const juce::Colour accent { 0xfff59e28 };
-    inline const juce::Colour accentDim { 0xff8c5812 };
-    inline const juce::Colour text { 0xffedf2f7 };
-    inline const juce::Colour textDim { 0xff8b94a3 };
-    inline const juce::Colour good { 0xff4ade80 };
+    inline const juce::Colour background { 0xff070b0f };
+    inline const juce::Colour panel { 0xff0f161e };
+    inline const juce::Colour panelLight { 0xff16222d };
+    inline const juce::Colour outline { 0xff22313f };
+    inline const juce::Colour grid { 0xff15202b };
+    inline const juce::Colour accent { 0xff38bdf8 };
+    inline const juce::Colour accentDim { 0xff154b66 };
+    inline const juce::Colour text { 0xffe6eef5 };
+    inline const juce::Colour textDim { 0xff8298ad };
+    inline const juce::Colour good { 0xff22c55e };
     inline const juce::Colour warn { 0xfff59e0b };
     inline const juce::Colour hot { 0xffef4444 };
     inline const juce::Colour cyan { 0xff38bdf8 };
-    inline const juce::Colour brass { 0xffb5893e };
+    inline const juce::Colour brass { 0xffc89b53 };
 }
 
 // Interface font (Inter, SIL OFL 1.1 Helvetica-style neo-grotesque, embedded). bold = SemiBold.

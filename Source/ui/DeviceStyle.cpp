@@ -21,38 +21,16 @@ FamilyStyle styleOf (Family f)
     return { Colour (0xff2c333d), Colour (0xffedf2f7) };
 }
 
-void drawFaceplate (Graphics& g, Rectangle<float> area, const FamilyStyle& s)
+void drawFaceplate (Graphics& g, Rectangle<float> area, const FamilyStyle&)
 {
-    // Drop shadow + machined Steampunk mechanical bay with warm brass trim and 4 brass bolts.
-    g.setColour (Colours::black.withAlpha (0.55f));
-    g.fillRoundedRectangle (area.translated (0.0f, 3.0f), 10.0f);
-
-    ColourGradient metal (s.face.interpolatedWith (Colour (0xffc4943e), 0.08f), area.getX(), area.getY(),
-                          s.face.interpolatedWith (Colours::black, 0.28f), area.getX(), area.getBottom(), false);
-    metal.addColour (0.35, s.face);
+    // v5.1 Minimal-Pro Obsidian-Navy module faceplate (matching approved preview; keeps analog rotary knobs!)
+    ColourGradient metal (Colour (0xff121c26), area.getX(), area.getY(),
+                          Colour (0xff0b1118), area.getX(), area.getBottom(), false);
     g.setGradientFill (metal);
-    g.fillRoundedRectangle (area, 10.0f);
+    g.fillRoundedRectangle (area, 8.0f);
 
-    // Top warm specular edge.
-    g.setColour (Colour (0xffffe0a0).withAlpha (0.16f));
-    g.drawHorizontalLine ((int) area.getY() + 1, area.getX() + 8.0f, area.getRight() - 8.0f);
-
-    // Brass rim border.
-    g.setColour (colours::brass.withAlpha (0.34f));
-    g.drawRoundedRectangle (area.reduced (0.5f), 10.0f, 1.0f);
-
-    for (auto p : { Point<float> (area.getX() + 10.0f, area.getY() + 10.0f),
-                    Point<float> (area.getRight() - 10.0f, area.getY() + 10.0f),
-                    Point<float> (area.getX() + 10.0f, area.getBottom() - 10.0f),
-                    Point<float> (area.getRight() - 10.0f, area.getBottom() - 10.0f) })
-    {
-        const auto bolt = Rectangle<float> (7.5f, 7.5f).withCentre (p);
-        g.setGradientFill (ColourGradient (Colour (0xffe4be73), bolt.getX(), bolt.getY(),
-                                           Colour (0xff5c4218), bolt.getRight(), bolt.getBottom(), true));
-        g.fillEllipse (bolt);
-        g.setColour (Colours::black.withAlpha (0.65f));
-        g.drawLine (bolt.getX() + 1.8f, bolt.getCentreY(), bolt.getRight() - 1.8f, bolt.getCentreY(), 0.9f);
-    }
+    g.setColour (Colour (0xff344a5e));
+    g.drawRoundedRectangle (area.reduced (0.5f), 8.0f, 1.0f);
 }
 
 void drawGlass (Graphics& g, Rectangle<float> r)

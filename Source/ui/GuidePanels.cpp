@@ -71,11 +71,11 @@ void InputLight::paint (juce::Graphics& g)
 
 LevelMatchControl::LevelMatchControl (TTMixProcessor& p) : processor (p)
 {
-    button.setButtonText (utf8 ("C\xc3\x82N \xc3\x82M L\xc6\xaf\xe1\xbb\xa2NG"));
+    button.setButtonText (utf8 ("C\xc3\x82N M\xe1\xbb\xa8" "C"));
     button.setClickingTogglesState (true);
     button.setToggleState (processor.getLevelMatch(), juce::dontSendNotification);
     button.setTooltip (utf8 ("Nghe tr\xc6\xb0\xe1\xbb\x9b" "c v\xc3\xa0 sau \xe1\xbb\x9f c\xc3\xb9ng \xc4\x91\xe1\xbb\x99 to, \xc4\x91\xe1\xbb\x83 kh\xc3\xb4ng b\xe1\xbb\x8b tai \xc4\x91\xc3\xa1nh l\xe1\xbb\xab" "a l\xc3\xa0 to h\xc6\xa1n th\xc3\xac hay h\xc6\xa1n. T\xe1\xba\xaft khi xu\xe1\xba\xa5t b\xc3\xa0i."));
-    button.onClick = [this] { processor.setLevelMatch (button.getToggleState()); repaint(); };
+    button.onClick = [this] { processor.setLevelMatch (button.getToggleState()); resized(); repaint(); };
     addAndMakeVisible (button);
 }
 
@@ -93,7 +93,7 @@ void LevelMatchControl::refresh()
 
 void LevelMatchControl::resized()
 {
-    button.setBounds (getLocalBounds().withTrimmedRight (62));
+    button.setBounds (button.getToggleState() ? getLocalBounds().withTrimmedRight (50) : getLocalBounds());
 }
 
 void LevelMatchControl::paint (juce::Graphics& g)
@@ -101,9 +101,9 @@ void LevelMatchControl::paint (juce::Graphics& g)
     if (! button.getToggleState())
         return;
     g.setColour (colours::accent);
-    g.setFont (hudFont (11.0f, true));
-    g.drawText ((shownDb >= 0.0f ? "+" : "") + juce::String (shownDb, 1) + " dB",
-                getLocalBounds().removeFromRight (58), juce::Justification::centredRight);
+    g.setFont (hudFont (10.0f, true));
+    g.drawText ((shownDb >= 0.0f ? "+" : "") + juce::String (shownDb, 1) + "dB",
+                getLocalBounds().removeFromRight (48), juce::Justification::centredRight);
 }
 
 // ---- FrequencyMap -------------------------------------------------------------------

@@ -62,66 +62,30 @@ juce::Path chamferedRect (juce::Rectangle<float> r, float c)
 void drawHudPanel (juce::Graphics& g, juce::Rectangle<float> area, bool highlighted, float chamfer)
 {
     using namespace juce;
-    const float r = jmin (chamfer, 10.0f);
+    const float r = jmin (chamfer, 8.0f);
 
-    // Subtle drop shadow + machined CNC recessed bay.
-    g.setColour (Colours::black.withAlpha (0.55f));
-    g.fillRoundedRectangle (area.translated (0.0f, 2.0f), r);
-
-    ColourGradient fill (Colour (0xff1a1e25), area.getX(), area.getY(),
-                         Colour (0xff12151a), area.getX(), area.getBottom(), false);
+    ColourGradient fill (Colour (0xff101821), area.getX(), area.getY(),
+                         Colour (0xff0c1218), area.getX(), area.getBottom(), false);
     g.setGradientFill (fill);
     g.fillRoundedRectangle (area, r);
 
-    // Subtle top machined specular highlight.
-    g.setColour (Colours::white.withAlpha (0.10f));
-    g.drawHorizontalLine ((int) area.getY() + 1, area.getX() + r, area.getRight() - r);
-
-    g.setColour (highlighted ? colours::accent.withAlpha (0.75f) : colours::brass.withAlpha (0.28f));
-    g.drawRoundedRectangle (area.reduced (0.5f), r, highlighted ? 1.4f : 1.0f);
+    g.setColour (highlighted ? colours::accent.withAlpha (0.85f) : colours::outline);
+    g.drawRoundedRectangle (area.reduced (0.5f), r, highlighted ? 1.2f : 1.0f);
 }
 
 void drawHudBackground (juce::Graphics& g, juce::Rectangle<float> area)
 {
     using namespace juce;
-    // Outer Grading Tools CNC Monolith metallic rim.
-    ColourGradient shell (Colour (0xff2e333c), area.getX(), area.getY(),
-                          Colour (0xff0e1014), area.getRight(), area.getBottom(), false);
-    shell.addColour (0.22, Colour (0xff1c2027));
-    shell.addColour (0.6, Colour (0xff14171d));
+    ColourGradient shell (Colour (0xff121b24), area.getX(), area.getY(),
+                          Colour (0xff090e14), area.getX(), area.getBottom(), false);
     g.setGradientFill (shell);
     g.fillRect (area);
 
-    // Top/left crisp CNC chamfer highlight.
-    g.setColour (Colours::white.withAlpha (0.18f));
-    g.drawHorizontalLine ((int) area.getY(), area.getX(), area.getRight());
-    g.drawVerticalLine ((int) area.getX(), area.getY(), area.getBottom());
-
-    // Inner recessed dark gunmetal plate.
-    const auto inner = area.reduced (6.0f);
-    ColourGradient plate (Colour (0xff14171d), inner.getX(), inner.getY(),
-                          Colour (0xff0c0e12), inner.getX(), inner.getBottom(), false);
-    g.setGradientFill (plate);
+    const auto inner = area.reduced (4.0f);
+    g.setColour (Colour (0xff070b0f));
     g.fillRoundedRectangle (inner, 10.0f);
-    g.setColour (Colours::black.withAlpha (0.85f));
+    g.setColour (Colour (0xff2b3c4c));
     g.drawRoundedRectangle (inner, 10.0f, 1.2f);
-    g.setColour (Colours::white.withAlpha (0.07f));
-    g.drawRoundedRectangle (inner.reduced (1.0f), 9.0f, 1.0f);
-
-    // 4 Corner CNC recessed rivets (Grading Tools signature).
-    const float inset = 12.0f;
-    for (auto p : { Point<float> (area.getX() + inset, area.getY() + inset),
-                    Point<float> (area.getRight() - inset, area.getY() + inset),
-                    Point<float> (area.getX() + inset, area.getBottom() - inset),
-                    Point<float> (area.getRight() - inset, area.getBottom() - inset) })
-    {
-        const auto rv = Rectangle<float> (7.0f, 7.0f).withCentre (p);
-        g.setGradientFill (ColourGradient (Colour (0xff4a515e), rv.getX(), rv.getY(),
-                                           Colour (0xff0e1116), rv.getRight(), rv.getBottom(), true));
-        g.fillEllipse (rv);
-        g.setColour (Colours::black.withAlpha (0.85f));
-        g.drawEllipse (rv, 0.9f);
-    }
 }
 
 TTLookAndFeel::TTLookAndFeel()
@@ -274,22 +238,17 @@ void TTLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& butto
         return;
     }
 
-    // Grading Tools machined slab button.
-    ColourGradient grad (on ? Colour (0xff3a2f1e) : (highlighted ? Colour (0xff2d333e) : Colour (0xff252a33)),
-                         area.getX(), area.getY(),
-                         on ? Colour (0xff1f1910) : Colour (0xff161920),
-                         area.getX(), area.getBottom(), false);
+    // v5.1 Minimal-Pro flat Navy button (translucent cyan glass when ON)
+    Colour fill = on ? Colour (0xff133447) : (highlighted ? Colour (0xff192735) : Colour (0xff131e28));
     if (down)
-        grad = ColourGradient (Colour (0xff14171d), area.getX(), area.getY(),
-                               Colour (0xff1e222b), area.getX(), area.getBottom(), false);
-    g.setGradientFill (grad);
-    g.fillRoundedRectangle (area, 6.0f);
+        fill = fill.darker (0.16f);
+    if (! enabled)
+        fill = fill.withMultipliedAlpha (0.55f);
+    g.setColour (fill);
+    g.fillRoundedRectangle (area, 5.0f);
 
-    g.setColour (Colours::white.withAlpha (down ? 0.04f : 0.14f));
-    g.drawHorizontalLine ((int) area.getY() + 1, area.getX() + 5.0f, area.getRight() - 5.0f);
-
-    g.setColour (on ? colours::accent : (highlighted ? colours::brass.withAlpha (0.85f) : Colours::white.withAlpha (0.12f)));
-    g.drawRoundedRectangle (area, 6.0f, on ? 1.2f : 1.0f);
+    g.setColour (on ? colours::accent : (highlighted ? colours::accent.withAlpha (0.65f) : colours::outline));
+    g.drawRoundedRectangle (area, 5.0f, 1.0f);
 }
 
 juce::Font TTLookAndFeel::getTextButtonFont (juce::TextButton&, int buttonHeight)
