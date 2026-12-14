@@ -516,6 +516,53 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
     keyboardBtn.onClick = [this] { setKeyboardMidiMode (keyboardBtn.getToggleState()); };
     addAndMakeVisible (keyboardBtn);
 
+    auto wireTubeQuickKnob = [this] (ui::Knob& knob, const char* modKey, const char* onId, bool isSat)
+    {
+        auto activate = [this, modKey, onId, isSat]
+        {
+            const int idx = dsp::moduleIndexForKey (modKey);
+            if (idx < 0)
+                return;
+            auto chain = processor.getChain();
+            const bool wasMissing = (std::find (chain.begin(), chain.end(), idx) == chain.end());
+            if (wasMissing)
+            {
+                const int rank = dsp::rules::stageRank (modKey);
+                auto pos = std::find_if (chain.begin(), chain.end(), [rank] (int m) {
+                    return dsp::rules::stageRank (modules()[(size_t) m].key) > rank;
+                });
+                chain.insert (pos, idx);
+                processor.setChain (chain);
+                if (isSat)
+                {
+                    if (auto* pType = processor.getApvts().getParameter ("sat_type"))
+                        pType->setValueNotifyingHost (pType->convertTo0to1 (1.0f)); // Tube mode
+                    if (auto* pMix = processor.getApvts().getParameter ("sat_mix"))
+                        if (pMix->convertFrom0to1 (pMix->getValue()) < 20.0f)
+                            pMix->setValueNotifyingHost (pMix->convertTo0to1 (100.0f));
+                }
+            }
+            if (auto* pOn = processor.getApvts().getParameter (onId))
+            {
+                if (pOn->getValue() < 0.5f)
+                    pOn->setValueNotifyingHost (1.0f);
+            }
+            strip.refreshChain();
+            repaint (tubeBayBounds);
+        };
+        knob.getSlider().onDragStart = activate;
+        knob.getSlider().onValueChange = [this, &knob, activate]
+        {
+            if (knob.getSlider().isMouseOverOrDragging())
+                activate();
+            else
+                repaint (tubeBayBounds);
+        };
+    };
+    wireTubeQuickKnob (tubeDrive, "sat", "sat_on", true);
+    wireTubeQuickKnob (tubeAir, "air", "air_on", false);
+    wireTubeQuickKnob (tubeDeess, "deess", "deess_on", false);
+
     for (auto* c : std::initializer_list<juce::Component*> { &tubeDrive, &tubeAir, &tubeDeess })
         addAndMakeVisible (c);
 
