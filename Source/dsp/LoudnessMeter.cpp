@@ -65,6 +65,7 @@ void LoudnessMeter::resetState() noexcept
     recentPos = 0;
     recentCount = 0;
     gatedPowers.clear();
+    lraHist.fill (0u);
     truePeakLinear = 0.0f;
     if (oversampler != nullptr)
         oversampler->reset();
@@ -73,6 +74,7 @@ void LoudnessMeter::resetState() noexcept
     shortTerm.store (silenceLufs);
     integrated.store (silenceLufs);
     truePeak.store (silenceLufs);
+    lra.store (0.0f);
 }
 
 void LoudnessMeter::finishBlock() noexcept
@@ -95,8 +97,16 @@ void LoudnessMeter::finishBlock() noexcept
         return;
 
     const double mPower = meanOfLast (momentaryBlocks);
+    const double stLufs = powerToLufs (meanOfLast (recentCount));
     momentary.store ((float) powerToLufs (mPower));
-    shortTerm.store ((float) powerToLufs (meanOfLast (recentCount)));
+    shortTerm.store ((float) stLufs);
+
+    // Stage K3: EBU Tech 3342 Loudness Range (LRA) via zero-alloc 0.5-LU histogram of 3 s blocks.
+    if (recentCount == shortTermBlocks && stLufs > absoluteGateLufs)
+    {
+        const int bin = std::clamp ((int) std::floor ((stLufs + 70.0) * 2.0), 0, lraBins - 1);
+        ++lraHist[(size_t) bin];
+    }
 
     // Integrated loudness: 400 ms windows with 75 % overlap, absolute then relative gate.
     if (powerToLufs (mPower) > absoluteGateLufs && gatedPowers.size() < gatedPowers.capacity())
@@ -123,7 +133,31 @@ void LoudnessMeter::finishBlock() noexcept
     }
 
     if (gatedCount > 0)
-        integrated.store ((float) powerToLufs (gatedSum / (double) gatedCount));
+    {
+        const double intLufs = powerToLufs (gatedSum / (double) gatedCount);
+        integrated.store ((float) intLufs);
+
+        // Compute LRA (95th - 10th percentile of 3 s short-term blocks above relative gate intLufs - 20 LU).
+        const int minBin = std::clamp ((int) std::floor ((intLufs - 20.0 + 70.0) * 2.0), 0, lraBins - 1);
+        uint32_t total = 0;
+        for (int b = minBin; b < lraBins; ++b)
+            total += lraHist[(size_t) b];
+        if (total >= 2)
+        {
+            const uint32_t t10 = std::max<uint32_t> (1u, (total * 10u + 99u) / 100u);
+            const uint32_t t95 = std::max<uint32_t> (1u, (total * 95u + 99u) / 100u);
+            uint32_t acc = 0;
+            int b10 = minBin, b95 = minBin;
+            bool got10 = false;
+            for (int b = minBin; b < lraBins; ++b)
+            {
+                acc += lraHist[(size_t) b];
+                if (! got10 && acc >= t10) { b10 = b; got10 = true; }
+                if (acc >= t95) { b95 = b; break; }
+            }
+            lra.store (std::max (0.0f, (float) (b95 - b10) * 0.5f));
+        }
+    }
 }
 
 void LoudnessMeter::measureTruePeak (const float* const* channels, int numChannels, int numSamples) noexcept

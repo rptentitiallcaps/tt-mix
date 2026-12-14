@@ -166,6 +166,14 @@ void TTMixProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     zoneFilters[z].reset();
     zoneEnv[z] = 0.0f;
   }
+  for (int c = 0; c < 2; ++c) {
+    monHp[(size_t)c].set(dsp::BiquadCoeffs::highPass(sampleRate, 300.0, 0.707));
+    monLp[(size_t)c].set(dsp::BiquadCoeffs::lowPass(sampleRate, 3200.0, 0.707));
+    monSub[(size_t)c].set(dsp::BiquadCoeffs::lowPass(sampleRate, 120.0, 0.707));
+    monHp[(size_t)c].reset();
+    monLp[(size_t)c].reset();
+    monSub[(size_t)c].reset();
+  }
   linkCoef = dsp::onePoleCoef(sampleRate, 120.0);
 
   activeVersion = -1; // re-adopt the chain so latency and bypass delay match
@@ -710,6 +718,43 @@ void TTMixProcessor::processBlock(juce::AudioBuffer<float> &buffer,
     for (int i = 0; i < numSamples; ++i)
       if (!std::isfinite(channels[ch][i]))
         channels[ch][i] = 0.0f;
+
+  // Stage 3: Chain Parallel Dry/Wet blend (0..100%) when < 100%.
+  const float mixPct = chainMix.load(std::memory_order_relaxed);
+  if (mixPct < 99.9f && numSamples <= dryBuffer.getNumSamples()) {
+    const float w = mixPct * 0.01f;
+    const float d = 1.0f - w;
+    for (int ch = 0; ch < numChannels; ++ch) {
+      const float *dry = dryBuffer.getReadPointer(ch);
+      for (int i = 0; i < numSamples; ++i)
+        channels[ch][i] = channels[ch][i] * w + dry[i] * d;
+    }
+  }
+
+  // Stage 3: Mix-Check Monitor Matrix (0=Stereo, 1=Side, 2=Phone 300-3.2kHz, 3=Sub <120Hz).
+  // Safety invariant: strictly bypassed during offline DAW export (isNonRealtime() == true).
+  const int monMode = isNonRealtime() ? 0 : monitorMode.load(std::memory_order_relaxed);
+  if (monMode == 1 && numChannels >= 2) {
+    for (int i = 0; i < numSamples; ++i) {
+      const float s = 0.5f * (channels[0][i] - channels[1][i]);
+      channels[0][i] = s;
+      channels[1][i] = -s;
+    }
+  } else if (monMode == 2) {
+    for (int i = 0; i < numSamples; ++i) {
+      const float m = numChannels >= 2 ? 0.5f * (channels[0][i] + channels[1][i]) : channels[0][i];
+      const float y = monLp[0].process(monHp[0].process(m));
+      for (int ch = 0; ch < numChannels; ++ch)
+        channels[ch][i] = y;
+    }
+  } else if (monMode == 3) {
+    for (int i = 0; i < numSamples; ++i) {
+      const float m = numChannels >= 2 ? 0.5f * (channels[0][i] + channels[1][i]) : channels[0][i];
+      const float y = monSub[0].process(m);
+      for (int ch = 0; ch < numChannels; ++ch)
+        channels[ch][i] = y;
+    }
+  }
 
   // Safety Invariant S1: Mute speaker monitor during Standalone live ZAI DIEU capture (zero acoustic feedback loop).
   if (shouldMuteMonitorForCapture()) {
@@ -1922,6 +1967,18 @@ void TTMixProcessor::autoTuneModule(int moduleIndex) {
   } else if (key == "dither") {
     setP("dither_bits", 0.0f); // 0 = 24-bit mastering default (choices: 24|20|16|12|8)
     setP("dither_shaping", 1.0f);
+  }
+}
+
+void TTMixProcessor::setAllModulesEnabled(bool on) {
+  const auto chain = getChain();
+  const auto &infos = modules();
+  undoManager.beginNewTransaction();
+  for (int idx : chain) {
+    if (idx < 0 || idx >= (int)infos.size())
+      continue;
+    if (auto *p = apvts.getParameter(infos[(size_t)idx].onId))
+      p->setValueNotifyingHost(on ? 1.0f : 0.0f);
   }
 }
 

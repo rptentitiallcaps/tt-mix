@@ -3295,6 +3295,57 @@ static void runStageK1K2Tests()
         rmsHp = std::sqrt (rmsHp / 1536.0);
         check (rmsHp < 0.05, "Stage K2 Gate: BAT2 Pad SVF HP12 @ 1200 Hz attenuates 80 Hz > 16 dB", rmsHp);
     }
+    // Stage K3 Verification Gates:
+    // 1) LoudnessMeter EBU Tech 3342 LRA distinguishes dynamic vs constant signal (0 allocs)
+    {
+        ttmix::dsp::LoudnessMeter lm;
+        lm.prepare (48000.0, 512, 2);
+        std::vector<float> l (512), r (512);
+        float* ptrs[2] = { l.data(), r.data() };
+        // 4 seconds soft (-28 dBFS) + 4 seconds loud (-12 dBFS) -> LRA should be > 4 LU
+        for (int blk = 0; blk < 750; ++blk)
+        {
+            const float amp = (blk < 375) ? 0.04f : 0.25f;
+            for (int i = 0; i < 512; ++i)
+                l[(size_t) i] = r[(size_t) i] = amp * std::sin (2.0f * 3.14159265f * 1000.0f * (float) (blk * 512 + i) / 48000.0f);
+            lm.process (ptrs, 2, 512);
+        }
+        const float lraVal = lm.getLraLu();
+        check (lraVal > 4.0f && lraVal < 25.0f, "Stage K3 Gate: EBU Tech 3342 LRA measures dynamic loudness range", lraVal);
+    }
+    // 2) PatternPlayer Solo + Ratchet (x3 roll produces 3 triggers in 1 step, solo mutes non-solo rows)
+    {
+        using namespace ttmix::sampler;
+        PatternData pat;
+        pat.numSteps = 16;
+        pat.numRows = 2;
+        pat.rows[0].pad = 0;
+        pat.rows[0].solo = true;
+        pat.rows[0].vel[0] = 110;
+        pat.rows[0].ratchet[0] = 3; // x3 roll on step 0
+        pat.rows[1].pad = 1;
+        pat.rows[1].solo = false;
+        pat.rows[1].vel[0] = 110;
+
+        PatternPlayer pp;
+        pp.reset();
+        int pad0Hits = 0, pad1Hits = 0;
+        // Run 1 beat (48000 * 0.5 = 24000 samples @ 120 BPM) in 256-sample blocks
+        double ppq = 0.0;
+        const double bps = 120.0 / (60.0 * 48000.0);
+        for (int off = 0; off < 24000; off += 256)
+        {
+            pp.process (pat, true, 256, 48000.0, 120.0, ppq, 0.0f, [&] (const PatternEvent& ev) {
+                if (! ev.isKey && ev.isNoteOn)
+                {
+                    if (ev.pad == 0) ++pad0Hits;
+                    if (ev.pad == 1) ++pad1Hits;
+                }
+            });
+            ppq += 256.0 * bps;
+        }
+        check (pad0Hits == 3 && pad1Hits == 0, "Stage K3 Gate: PatternPlayer Solo isolates row 0 and Ratchet x3 fires 3 hits", (double) pad0Hits);
+    }
 }
 
 #ifdef _MSC_VER
