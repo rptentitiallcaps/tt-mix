@@ -3223,9 +3223,38 @@ DrawView::DrawView (SamplerEditor& e) : editor (e)
         addAndMakeVisible (b);
     }
 
-    juce::Component* controls[] = { &playBtn, &recBtn, &stepsBtn, &suggestBtn, &varyBtn, &addRowBtn, &clearBtn, &keepToGridBtn,
+    keyLaneLabel.setText (juce::String::fromUTF8 ("\xc4\x90\xc6\xaf\xe1\xbb\x9cNG N\xe1\xbb\x90T:"), juce::dontSendNotification);
+    keyLaneLabel.setFont (hudFont (10.0f, true));
+    keyLaneLabel.setColour (juce::Label::textColourId, colours::accent);
+    keyLaneLabel.setJustificationType (juce::Justification::centredLeft);
+
+    keyInstBox.setTooltip (juce::String::fromUTF8 ("Ch\xe1\xbb\x8dn nh\xe1\xba\xa1" "c c\xe1\xbb\xa5 / pad cho \xc4\x91\xc6\xb0\xe1\xbb\x9dng n\xe1\xbb\x91t"));
+    keyInstBox.onChange = [this] {
+        const int id = keyInstBox.getSelectedId();
+        if (id >= 1 && id <= numPads)
+        {
+            auto ks = editor.proc.kit.getKeys();
+            ks.sourcePad = id - 1;
+            editor.proc.kit.setKeys (ks);
+        }
+    };
+
+    slideBtn.setButtonText (juce::String::fromUTF8 ("L\xc6\xaf\xe1\xbb\x9aT"));
+    slideBtn.setClickingTogglesState (true);
+    slideBtn.setColour (juce::TextButton::buttonOnColourId, colours::accent.withAlpha (0.28f));
+    slideBtn.setColour (juce::TextButton::textColourOnId, colours::accent);
+    slideBtn.setTooltip (juce::String::fromUTF8 ("B\xe1\xba\xadt/t\xe1\xba\xaft l\xc6\xb0\xe1\xbb\x9bt n\xe1\xbb\x91t (Slide / Glide 65ms) cho 808 v\xc3\xa0 nh\xe1\xba\xa1" "c c\xe1\xbb\xa5"));
+    slideBtn.onClick = [this] {
+        auto ks = editor.proc.kit.getKeys();
+        ks.mode = slideBtn.getToggleState() ? 2 : 0;
+        ks.glideMs = slideBtn.getToggleState() ? 65.0f : 0.0f;
+        editor.proc.kit.setKeys (ks);
+    };
+
+    juce::Component* controls[] = { &playBtn, &recBtn, &stepsBtn, &suggestBtn, &varyBtn, &addRowBtn, &clearBtn, &keepToGridBtn, &slideBtn,
                                     &bpmDownBtn, &bpmUpBtn, &bpmHalfBtn, &bpmDblBtn, &tapBtn,
-                                    &swingBox, &densitySlider, &densityLabel, &bpmReadout, &dragAllBox, &dragRoleBox, &dragWavBox };
+                                    &swingBox, &keyInstBox, &densitySlider, &densityLabel, &bpmReadout, &keyLaneLabel,
+                                    &dragAllBox, &dragRoleBox, &dragWavBox };
     for (auto* c : controls)
         addAndMakeVisible (c);
     refresh();
@@ -3255,6 +3284,26 @@ void DrawView::refresh()
     const double host = editor.proc.getHostBpm();
     const double bpm = host > 0.0 ? host : editor.proc.kit.getSong().tempo;
     bpmReadout.setText (String (juce::roundToInt (bpm)) + (host > 0.0 ? " DAW" : " BPM"), juce::dontSendNotification);
+
+    // Sync DUONG NOT instrument picker + LUOT toggle with current bank pads & KeysSettings
+    const auto ks = editor.proc.kit.getKeys();
+    slideBtn.setToggleState (ks.mode == 2, juce::dontSendNotification);
+    keyInstBox.clear (juce::dontSendNotification);
+    const int bankBase = (juce::jlimit (0, numPads - 1, ks.sourcePad) / padsPerBank) * padsPerBank;
+    for (int i = 0; i < padsPerBank; ++i)
+    {
+        const int p = bankBase + i;
+        const auto nm = editor.proc.kit.getName (p);
+        const auto t = editor.proc.kit.getTag (p);
+        if (nm.isEmpty() && p != ks.sourcePad)
+            continue;
+        const String label = bankName (p / padsPerBank) + String (p % padsPerBank + 1) + " - "
+                             + (nm.isNotEmpty() ? nm : String::fromUTF8 (tagName (t)));
+        keyInstBox.addItem (label, p + 1);
+    }
+    if (keyInstBox.getNumItems() == 0)
+        keyInstBox.addItem ("A1 - Pad 1", 1);
+    keyInstBox.setSelectedId (ks.sourcePad + 1, juce::dontSendNotification);
     repaint();
 }
 
@@ -3282,7 +3331,7 @@ void DrawView::poll()
 
 juce::Rectangle<int> DrawView::gridArea() const
 {
-    return getLocalBounds().reduced (12).withTrimmedTop (104).withTrimmedBottom (126);
+    return getLocalBounds().reduced (12).withTrimmedTop (68).withTrimmedBottom (148);
 }
 
 juce::Rectangle<int> DrawView::keyLaneArea() const
@@ -3327,42 +3376,50 @@ int DrawView::rowHeight() const
 
 void DrawView::resized()
 {
-    auto top = getLocalBounds().reduced (12).removeFromTop (98);
+    auto full = getLocalBounds().reduced (12);
+    auto top = full.removeFromTop (62);
+
+    // Compact 2-Row Toolbar (62 px total — +36 px more breathing room for the step grid)
     auto r1 = top.removeFromTop (28);
-    playBtn.setBounds (r1.removeFromLeft (56).reduced (1));
-    recBtn.setBounds (r1.removeFromLeft (44).reduced (1));
-    stepsBtn.setBounds (r1.removeFromLeft (36).reduced (1));
+    playBtn.setBounds (r1.removeFromLeft (54).reduced (1));
+    recBtn.setBounds (r1.removeFromLeft (42).reduced (1));
+    stepsBtn.setBounds (r1.removeFromLeft (34).reduced (1));
     r1.removeFromLeft (4);
-    suggestBtn.setBounds (r1.removeFromLeft (60).reduced (1));
-    varyBtn.setBounds (r1.removeFromLeft (72).reduced (1));
+    suggestBtn.setBounds (r1.removeFromLeft (56).reduced (1));
+    varyBtn.setBounds (r1.removeFromLeft (68).reduced (1));
     r1.removeFromLeft (4);
-    densityLabel.setBounds (r1.removeFromLeft (44));
-    densitySlider.setBounds (r1.removeFromLeft (juce::jmin (84, r1.getWidth() - 80)));
-    swingBox.setBounds (r1.removeFromRight (78).reduced (1));
+    densityLabel.setBounds (r1.removeFromLeft (40));
+    densitySlider.setBounds (r1.removeFromLeft (juce::jmin (72, juce::jmax (36, r1.getWidth() - 200))));
+    r1.removeFromLeft (4);
+    for (auto* b : slotButtons)
+        b->setBounds (r1.removeFromLeft (24).reduced (1));
+    swingBox.setBounds (r1.removeFromRight (74).reduced (1));
 
     top.removeFromTop (5);
     auto r2 = top.removeFromTop (28);
-    bpmDownBtn.setBounds (r2.removeFromLeft (24).reduced (1));
-    bpmReadout.setBounds (r2.removeFromLeft (64));
-    bpmUpBtn.setBounds (r2.removeFromLeft (24).reduced (1));
-    bpmHalfBtn.setBounds (r2.removeFromLeft (28).reduced (1));
-    bpmDblBtn.setBounds (r2.removeFromLeft (28).reduced (1));
-    tapBtn.setBounds (r2.removeFromLeft (36).reduced (1));
-    r2.removeFromLeft (6);
-    addRowBtn.setBounds (r2.removeFromLeft (62).reduced (1));
-    clearBtn.setBounds (r2.removeFromLeft (44).reduced (1));
-    dragWavBox.setBounds (r2.removeFromRight (66).reduced (1));
+    bpmDownBtn.setBounds (r2.removeFromLeft (22).reduced (1));
+    bpmReadout.setBounds (r2.removeFromLeft (58));
+    bpmUpBtn.setBounds (r2.removeFromLeft (22).reduced (1));
+    bpmHalfBtn.setBounds (r2.removeFromLeft (26).reduced (1));
+    bpmDblBtn.setBounds (r2.removeFromLeft (26).reduced (1));
+    tapBtn.setBounds (r2.removeFromLeft (32).reduced (1));
+    r2.removeFromLeft (4);
+    addRowBtn.setBounds (r2.removeFromLeft (58).reduced (1));
+    clearBtn.setBounds (r2.removeFromLeft (40).reduced (1));
+    keepToGridBtn.setBounds (r2.removeFromLeft (86).reduced (1));
+    dragWavBox.setBounds (r2.removeFromRight (64).reduced (1));
     r2.removeFromRight (3);
-    dragRoleBox.setBounds (r2.removeFromRight (64).reduced (1));
+    dragRoleBox.setBounds (r2.removeFromRight (60).reduced (1));
     r2.removeFromRight (3);
-    dragAllBox.setBounds (r2.removeFromRight (68).reduced (1));
+    dragAllBox.setBounds (r2.removeFromRight (64).reduced (1));
 
-    top.removeFromTop (5);
-    auto r3 = top.removeFromTop (26);
-    for (auto* b : slotButtons)
-        b->setBounds (r3.removeFromLeft (28).reduced (1));
-    r3.removeFromLeft (8);
-    keepToGridBtn.setBounds (r3.removeFromLeft (118).reduced (1));
+    // DUONG NOT compact instrument selector + LUOT bar right above keyLaneArea
+    const auto ka = keyLaneArea();
+    auto klHdr = juce::Rectangle<int> (ka.getX(), ka.getY() - 24, ka.getWidth(), 22);
+    keyLaneLabel.setBounds (klHdr.removeFromLeft (78));
+    keyInstBox.setBounds (klHdr.removeFromLeft (180).reduced (1));
+    klHdr.removeFromLeft (4);
+    slideBtn.setBounds (klHdr.removeFromLeft (52).reduced (1));
 }
 
 void DrawView::paint (juce::Graphics& g)

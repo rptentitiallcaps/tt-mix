@@ -170,15 +170,25 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
         juce::PopupMenu m;
         m.addItem (1, "Vocal Lead");
         m.addItem (2, utf8 ("Vocal B\xc3\xa8"));
-        m.addItem (3, "Beat / Drum Bus");
-        m.addItem (4, "Bass / 808");
-        m.addItem (5, "Master");
+        m.addSeparator();
+        m.addItem (3, "Kick");
+        m.addItem (4, "808 / Bass");
+        m.addItem (5, "Piano / Keys");
+        m.addItem (6, "Guitar");
+        m.addItem (7, utf8 ("Nh\xe1\xba\xa1" "c c\xe1\xbb\xa5 D\xc3\xa2n gian"));
+        m.addSeparator();
+        m.addItem (8, utf8 ("Bus Tr\xe1\xbb\x91ng / Beat"));
+        m.addItem (9, "Master");
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addTrackBtn), [this] (int r) {
-            if (r == 1) roleBox.setSelectedId (roleIdBase + (int) Role::Vocal);
-            else if (r == 2) { roleBox.setSelectedId (roleIdBase + (int) Role::Vocal); processor.getPresetManager().loadDefaultForRole ((int) Role::Vocal, 0); }
-            else if (r == 3) roleBox.setSelectedId (roleIdBase + (int) Role::Bus);
-            else if (r == 4) roleBox.setSelectedId (instrumentIdBase + (int) dsp::rules::Instrument::Bass808);
-            else if (r == 5) roleBox.setSelectedId (roleIdBase + (int) Role::Master);
+            if (r == 1)      createLocalTrack ("Vocal Lead", (int) Role::Vocal, 0, 0xfff59e28u, false);
+            else if (r == 2) createLocalTrack (utf8 ("Vocal B\xc3\xa8"), (int) Role::Vocal, 0, 0xfff472b6u, true);
+            else if (r == 3) createLocalTrack ("Kick", (int) Role::Instrument, (int) dsp::rules::Instrument::Kick, 0xffef4444u);
+            else if (r == 4) createLocalTrack ("808 / Bass", (int) Role::Instrument, (int) dsp::rules::Instrument::Bass808, 0xff38bdf8u);
+            else if (r == 5) createLocalTrack ("Piano / Keys", (int) Role::Instrument, (int) dsp::rules::Instrument::Keys, 0xffa78bfau);
+            else if (r == 6) createLocalTrack ("Guitar", (int) Role::Instrument, (int) dsp::rules::Instrument::AcousticGuitar, 0xff34d399u);
+            else if (r == 7) createLocalTrack (utf8 ("D\xc3\xa2n gian"), (int) Role::Instrument, (int) dsp::rules::Instrument::Folk, 0xfffbbf24u);
+            else if (r == 8) createLocalTrack ("Bus Beat", (int) Role::Bus, 0, 0xfff97316u);
+            else if (r == 9) createLocalTrack ("Master", (int) Role::Master, 0, 0xff60a5fau);
         });
     };
 
@@ -290,7 +300,7 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
     addChildComponent (smartFixBtn);
 
     for (auto* c : std::initializer_list<juce::Component*> {
-             &easyModeBtn, &detailModeBtn, &trackColToggleBtn, &addTrackBtn, &allOnOffBtn,
+             &easyModeBtn, &detailModeBtn, &trackColToggleBtn, &addTrackBtn, &allOnOffBtn, &chainMixSlider,
              &tempoModeBtn, &bpmDownBtn, &bpmLabel, &bpmUpBtn, &bpmHalfBtn, &bpmDblBtn, &bpmTapBtn, &bpmDetectBtn,
              &tubeCollapseBtn, &monSideBtn, &monPhoneBtn, &monSubBtn })
     {
@@ -298,6 +308,16 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
         addAndMakeVisible (c);
     }
     genreQuickBox.setVisible (false); // Unified single preset flow in Header (no duplicate 2nd dropdown)
+
+    chainMixSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    chainMixSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 40, 18);
+    chainMixSlider.setRange (0.0, 100.0, 1.0);
+    chainMixSlider.setValue ((double) juce::roundToInt (processor.getChainMix() * 100.0f), juce::dontSendNotification);
+    chainMixSlider.setTextValueSuffix ("%");
+    chainMixSlider.setTooltip (utf8 ("Tr\xe1\xbb\x99n song song to\xc3\xa0n chu\xe1\xbb\x97i (0% = g\xe1\xbb\x91" "c, 100% = full FX)"));
+    chainMixSlider.onValueChange = [this] {
+        processor.setChainMix ((float) chainMixSlider.getValue() / 100.0f);
+    };
 
     allOnOffBtn.setButtonText (utf8 ("B\xe1\xba\xacT/T\xe1\xba\xaeT H\xe1\xba\xbeT"));
     allOnOffBtn.onClick = [this] {
@@ -416,6 +436,18 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
     addChildComponent (emptyHint);
     addChildComponent (overview);
 
+    mixViewBtn.setClickingTogglesState (false);
+    mixViewBtn.setWantsKeyboardFocus (false);
+    mixViewBtn.onClick = [this] {
+        if (overview.isVisible())      { overviewButton.setToggleState (false, juce::dontSendNotification); showOverview (false); }
+        if (frequencyMap.isVisible())  { frequencyButton.setToggleState (false, juce::dontSendNotification); showFrequencyMap (false); }
+        if (pitchViewOpen)             { pitchButton.setToggleState (false, juce::dontSendNotification); showPitchView (false); }
+        if (spaceViewOpen)             { spaceButton.setToggleState (false, juce::dontSendNotification); showSpaceView (false); }
+        updateNavPillVisuals();
+    };
+    addAndMakeVisible (mixViewBtn);
+
+    overviewButton.setButtonText (utf8 ("T\xe1\xbb\x94NG"));
     overviewButton.setClickingTogglesState (true);
     overviewButton.setTooltip (utf8 ("T\xe1\xbb\x95ng quan m\xe1\xbb\x8di k\xc3\xaanh B\xe1\xba\xbfp Anh Trung trong project"));
     overviewButton.onClick = [this] { showOverview (overviewButton.getToggleState()); };
@@ -428,9 +460,9 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
         showFrequencyMap (false);
         selectModule (m);
     };
-    frequencyButton.setButtonText (utf8 ("T\xe1\xba\xa6N S\xe1\xbb\x90"));
+    frequencyButton.setButtonText (utf8 ("PH\xe1\xbb\x94"));
     frequencyButton.setClickingTogglesState (true);
-    frequencyButton.setTooltip (utf8 ("B\xe1\xba\xa3n \xc4\x91\xe1\xbb\x93 t\xe1\xba\xa7n s\xe1\xbb\x91: v\xc3\xb9ng n\xc3\xa0o \xc4\x91" "ang th\xe1\xbb\xab" "a so v\xe1\xbb\x9bi vai tr\xc3\xb2 c\xe1\xbb\xa7" "a k\xc3\xaanh"));
+    frequencyButton.setTooltip (utf8 ("B\xe1\xba\xa3n \xc4\x91\xe1\xbb\x93 t\xe1\xba\xa7n s\xe1\xbb\x91"));
     frequencyButton.onClick = [this] { showFrequencyMap (frequencyButton.getToggleState()); };
     addAndMakeVisible (frequencyButton);
 
@@ -519,6 +551,8 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
         const auto chain = p.getChain();
         selectModule (chain.empty() ? -1 : chain.back());
     }
+    initLocalTracksIfNeeded();
+    updateNavPillVisuals();
     if (p.wrapperType == juce::AudioProcessor::wrapperType_Standalone
         && juce::SystemStats::getEnvironmentVariable ("TTMIX_DEV_OVERVIEW", {}).isNotEmpty())
     {
@@ -939,6 +973,7 @@ void TTMixEditor::showOverview (bool show)
     setEasyMode (easyMode);
     if (show)
         overview.refresh();
+    updateNavPillVisuals();
     repaint();
 }
 
@@ -993,6 +1028,7 @@ void TTMixEditor::showPitchView (bool show)
     setEasyMode (easyMode);
     if (show)
         strip.setVisible (true);
+    updateNavPillVisuals();
     repaint();
 }
 
@@ -1020,7 +1056,198 @@ void TTMixEditor::showSpaceView (bool show)
     setEasyMode (easyMode);
     if (show)
         strip.setVisible (true);
+    updateNavPillVisuals();
     repaint();
+}
+
+void TTMixEditor::updateNavPillVisuals()
+{
+    const bool inMix = ! overview.isVisible() && ! frequencyMap.isVisible() && ! pitchViewOpen && ! spaceViewOpen;
+    const auto activeBg = ui::colours::accent;
+    const auto activeTxt = juce::Colour (0xff0b0d11);
+    const auto idleBg = juce::Colour (0xff12161e);
+    const auto idleTxt = ui::colours::textDim;
+
+    auto styleBtn = [&] (juce::TextButton& b, bool on) {
+        b.setColour (juce::TextButton::buttonColourId, on ? activeBg : idleBg);
+        b.setColour (juce::TextButton::buttonOnColourId, activeBg);
+        b.setColour (juce::TextButton::textColourOffId, on ? activeTxt : idleTxt);
+        b.setColour (juce::TextButton::textColourOnId, activeTxt);
+    };
+    styleBtn (mixViewBtn, inMix);
+    styleBtn (frequencyButton, frequencyMap.isVisible());
+    styleBtn (overviewButton, overview.isVisible());
+    styleBtn (pitchButton, pitchViewOpen);
+    styleBtn (spaceButton, spaceViewOpen);
+}
+
+void TTMixEditor::initLocalTracksIfNeeded()
+{
+    if (! localTracks.empty())
+        return;
+    LocalTrack t;
+    t.role = processor.getRole();
+    t.instrument = processor.getInstrument();
+    t.colourArgb = processor.getTrackColourArgb();
+    t.name = processor.getTrackName().isNotEmpty()
+                 ? processor.getTrackName()
+                 : (t.role == (int) Role::Instrument && t.instrument > 0
+                        ? instrumentNames()[t.instrument]
+                        : roleNames()[juce::jlimit (0, 3, t.role)]);
+    processor.getStateInformation (t.state);
+    localTracks.push_back (std::move (t));
+    activeLocalTrack = 0;
+}
+
+void TTMixEditor::saveActiveLocalTrack()
+{
+    initLocalTracksIfNeeded();
+    if (! juce::isPositiveAndBelow (activeLocalTrack, (int) localTracks.size()))
+        return;
+    auto& tr = localTracks[(size_t) activeLocalTrack];
+    tr.role = processor.getRole();
+    tr.instrument = processor.getInstrument();
+    tr.state.reset();
+    processor.getStateInformation (tr.state);
+}
+
+void TTMixEditor::switchToLocalTrack (int index)
+{
+    initLocalTracksIfNeeded();
+    if (! juce::isPositiveAndBelow (index, (int) localTracks.size()) || index == activeLocalTrack)
+        return;
+    saveActiveLocalTrack();
+    activeLocalTrack = index;
+    const auto& tr = localTracks[(size_t) activeLocalTrack];
+    if (tr.state.getSize() > 0)
+        processor.setStateInformation (tr.state.getData(), (int) tr.state.getSize());
+    if (auto* sl = processor.getHubSlot())
+    {
+        sl->colourArgb.store (tr.colourArgb, std::memory_order_relaxed);
+        InstanceHub::get().setName (sl, tr.name);
+    }
+    showRole();
+    refreshPresetList();
+    shownChainVersion = processor.getChainVersion();
+    const auto chain = processor.getChain();
+    selectModule (chain.empty() ? -1 : chain.front());
+    chainMixSlider.setValue ((double) juce::roundToInt (processor.getChainMix() * 100.0f), juce::dontSendNotification);
+    updateFxToggleVisual();
+    updateContextualButtons();
+    strip.refreshChain();
+    repaint();
+}
+
+void TTMixEditor::createLocalTrack (const juce::String& baseName, int role, int instrument, uint32_t colourArgb, bool vocalBack)
+{
+    saveActiveLocalTrack();
+    int dup = 1;
+    juce::String uniqueName = baseName;
+    auto nameExists = [&] (const juce::String& n) {
+        for (const auto& t : localTracks)
+            if (t.name.equalsIgnoreCase (n))
+                return true;
+        return false;
+    };
+    while (nameExists (uniqueName))
+        uniqueName = baseName + " " + juce::String (++dup);
+
+    LocalTrack nt;
+    nt.name = uniqueName;
+    nt.role = role;
+    nt.instrument = instrument;
+    nt.colourArgb = colourArgb;
+    localTracks.push_back (nt);
+    activeLocalTrack = (int) localTracks.size() - 1;
+
+    const int targetBoxId = (role == (int) Role::Instrument && instrument > 0)
+                                ? (instrumentIdBase + instrument)
+                                : (roleIdBase + juce::jlimit (0, 3, role));
+    roleBox.setSelectedId (targetBoxId, juce::dontSendNotification);
+    applyRoleBox();
+    if (vocalBack)
+        processor.getPresetManager().loadDefaultForRole ((int) Role::Vocal, 0);
+    if (auto* sl = processor.getHubSlot())
+    {
+        sl->colourArgb.store (colourArgb, std::memory_order_relaxed);
+        InstanceHub::get().setName (sl, uniqueName);
+    }
+    saveActiveLocalTrack();
+    repaint();
+}
+
+void TTMixEditor::deleteLocalTrack (int index)
+{
+    if ((int) localTracks.size() <= 1 || ! juce::isPositiveAndBelow (index, (int) localTracks.size()))
+        return;
+    const bool deletingActive = (index == activeLocalTrack);
+    localTracks.erase (localTracks.begin() + index);
+    if (activeLocalTrack >= (int) localTracks.size())
+        activeLocalTrack = (int) localTracks.size() - 1;
+    else if (! deletingActive && index < activeLocalTrack)
+        --activeLocalTrack;
+
+    if (deletingActive)
+    {
+        const auto& tr = localTracks[(size_t) activeLocalTrack];
+        if (tr.state.getSize() > 0)
+            processor.setStateInformation (tr.state.getData(), (int) tr.state.getSize());
+        if (auto* sl = processor.getHubSlot())
+        {
+            sl->colourArgb.store (tr.colourArgb, std::memory_order_relaxed);
+            InstanceHub::get().setName (sl, tr.name);
+        }
+        showRole();
+        refreshPresetList();
+        shownChainVersion = processor.getChainVersion();
+        const auto chain = processor.getChain();
+        selectModule (chain.empty() ? -1 : chain.front());
+        updateFxToggleVisual();
+        strip.refreshChain();
+    }
+    repaint();
+}
+
+void TTMixEditor::mouseDown (const juce::MouseEvent& e)
+{
+    if (showTrackSidebar && trackSidebarBounds.contains (e.getPosition()))
+    {
+        initLocalTracksIfNeeded();
+        const auto ts = trackSidebarBounds.toFloat();
+        const float startY = ts.getY() + 28.0f;
+        const float maxY = ts.getBottom() - 34.0f;
+        const float py = (float) e.getPosition().y;
+        if (py >= startY && py < maxY)
+        {
+            const int rowIdx = (int) ((py - startY) / 28.0f);
+            if (juce::isPositiveAndBelow (rowIdx, (int) localTracks.size()))
+            {
+                if (e.mods.isRightButtonDown())
+                {
+                    juce::PopupMenu m;
+                    m.addItem (1, utf8 ("Nh\xc3\xa2n b\xe1\xba\xa3n track"));
+                    m.addItem (2, utf8 ("Xo\xc3\xa1 track"), localTracks.size() > 1);
+                    m.showMenuAsync (juce::PopupMenu::Options(), [this, rowIdx] (int r) {
+                        if (r == 1 && juce::isPositiveAndBelow (rowIdx, (int) localTracks.size()))
+                        {
+                            const auto src = localTracks[(size_t) rowIdx];
+                            createLocalTrack (src.name, src.role, src.instrument, src.colourArgb);
+                        }
+                        else if (r == 2)
+                        {
+                            deleteLocalTrack (rowIdx);
+                        }
+                    });
+                }
+                else
+                {
+                    switchToLocalTrack (rowIdx);
+                }
+                return;
+            }
+        }
+    }
+    juce::AudioProcessorEditor::mouseDown (e);
 }
 
 bool TTMixEditor::keyPressed (const juce::KeyPress& key)
@@ -1246,11 +1473,21 @@ void TTMixEditor::paint (juce::Graphics& g)
     g.setFont (hudFont (13.5f, true));
     g.drawText (utf8 ("B\xe1\xba\xbeP ANH TRUNG"), logo.withTrimmedLeft (24.0f), juce::Justification::centredLeft);
 
+    // Segmented Nav Pill capsule behind MIX | PHO | TONG | ZAI DIEU | 3D
+    if (! navPillBounds.isEmpty())
+    {
+        const auto np = navPillBounds.toFloat();
+        g.setColour (juce::Colour (0xff0c0f15));
+        g.fillRoundedRectangle (np, 7.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.14f));
+        g.drawRoundedRectangle (np, 7.0f, 1.0f);
+    }
+
     // Right I/O sidebar panels (.bay for IN/OUT + .slab for CÂN ÂM LƯỢNG)
     auto side = area.removeFromRight (sidebarWidth);
     drawHudPanel (g, side.reduced (4, 6).toFloat(), false, 10.0f);
 
-    // Stage I: Left Track/Bus Sidebar ("DANG MIX") showing live InstanceHub tracks
+    // Left Track/Bus Sidebar ("DANG MIX") with real interactive multi-track slots + live DAW InstanceHub slots
     if (showTrackSidebar && ! trackSidebarBounds.isEmpty())
     {
         const auto ts = trackSidebarBounds.toFloat();
@@ -1258,47 +1495,66 @@ void TTMixEditor::paint (juce::Graphics& g)
         auto hdr = ts.reduced (8.0f, 6.0f).removeFromTop (16.0f);
         g.setColour (colours::accent);
         g.setFont (hudFont (10.0f, true));
-        g.drawText (utf8 ("\xc4\x90" "ANG MIX"), hdr, juce::Justification::centredLeft);
+        g.drawText (utf8 ("\xc4\x90" "ANG MIX (") + juce::String ((int) localTracks.size()) + ")", hdr, juce::Justification::centredLeft);
 
-        auto& hub = InstanceHub::get();
-        float y = hdr.getBottom() + 6.0f;
-        const float maxY = ts.getBottom() - 36.0f;
-        const auto curName = processor.getTrackName().isNotEmpty()
-                                 ? processor.getTrackName()
-                                 : roleNames()[processor.getRole()];
-        bool drewAny = false;
-        for (int i = 0; i < InstanceHub::maxSlots && y + 26.0f <= maxY; ++i)
+        float y = ts.getY() + 28.0f;
+        const float maxY = ts.getBottom() - 34.0f;
+        const float peakDb = lastOutPeakVis > 1.0e-4f ? 20.0f * std::log10 (lastOutPeakVis) : -72.0f;
+
+        for (int i = 0; i < (int) localTracks.size() && y + 25.0f <= maxY; ++i)
         {
-            const auto& sl = hub.at (i);
-            if (! sl.used.load())
-                continue;
-            drewAny = true;
+            const auto& tr = localTracks[(size_t) i];
+            const bool isMe = (i == activeLocalTrack);
             const auto row = juce::Rectangle<float> (ts.getX() + 6.0f, y, ts.getWidth() - 12.0f, 24.0f);
-            const auto nm = hub.getName (i);
-            const auto label = nm.isNotEmpty() ? nm : roleNames()[juce::jlimit (0, 3, sl.role.load())];
-            const bool isMe = (label == curName);
-            g.setColour (isMe ? colours::accent.withAlpha (0.18f) : juce::Colour (0xff12161d));
+            g.setColour (isMe ? colours::accent.withAlpha (0.20f) : juce::Colour (0xff12161d));
             g.fillRoundedRectangle (row, 4.0f);
-            g.setColour (juce::Colour (sl.colourArgb.load()));
+            g.setColour (juce::Colour (tr.colourArgb));
             g.fillRoundedRectangle (row.withWidth (3.5f).reduced (0.0f, 2.0f), 1.5f);
             if (isMe)
             {
-                g.setColour (colours::accent.withAlpha (0.75f));
+                g.setColour (colours::accent.withAlpha (0.80f));
                 g.drawRoundedRectangle (row, 4.0f, 1.0f);
             }
             g.setColour (isMe ? colours::text : colours::textDim);
             g.setFont (hudFont (10.0f, isMe));
-            g.drawText (label, row.withTrimmedLeft (8.0f).withTrimmedRight (6.0f), juce::Justification::centredLeft, true);
+            g.drawText (tr.name, row.withTrimmedLeft (8.0f).withTrimmedRight (isMe && peakDb > -60.0f ? 32.0f : 6.0f),
+                        juce::Justification::centredLeft, true);
+            if (isMe && peakDb > -60.0f)
+            {
+                g.setColour (peakDb > -1.0f ? colours::hot : colours::accent);
+                g.setFont (hudFont (8.5f, true));
+                g.drawText (juce::String (peakDb, 0), row.withTrimmedRight (4.0f), juce::Justification::centredRight);
+            }
             y += 28.0f;
         }
-        if (! drewAny)
+
+        // Also show other live DAW instances from InstanceHub if present
+        auto& hub = InstanceHub::get();
+        const auto* mySlot = processor.getHubSlot();
+        bool drewDawSep = false;
+        for (int i = 0; i < InstanceHub::maxSlots && y + 25.0f <= maxY; ++i)
         {
-            const auto row = juce::Rectangle<float> (ts.getX() + 6.0f, y, ts.getWidth() - 12.0f, 24.0f);
-            g.setColour (colours::accent.withAlpha (0.18f));
+            const auto& sl = hub.at (i);
+            if (! sl.used.load() || &sl == mySlot)
+                continue;
+            if (! drewDawSep)
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.10f));
+                g.drawHorizontalLine ((int) y, ts.getX() + 8.0f, ts.getRight() - 8.0f);
+                y += 4.0f;
+                drewDawSep = true;
+            }
+            const auto row = juce::Rectangle<float> (ts.getX() + 6.0f, y, ts.getWidth() - 12.0f, 22.0f);
+            const auto nm = hub.getName (i);
+            const auto label = nm.isNotEmpty() ? nm : roleNames()[juce::jlimit (0, 3, sl.role.load())];
+            g.setColour (juce::Colour (0xff0f131a));
             g.fillRoundedRectangle (row, 4.0f);
-            g.setColour (colours::text);
-            g.setFont (hudFont (10.0f, true));
-            g.drawText (curName, row.withTrimmedLeft (8.0f), juce::Justification::centredLeft, true);
+            g.setColour (juce::Colour (sl.colourArgb.load()));
+            g.fillRoundedRectangle (row.withWidth (3.0f).reduced (0.0f, 2.0f), 1.5f);
+            g.setColour (colours::textDim);
+            g.setFont (hudFont (9.5f, false));
+            g.drawText (label, row.withTrimmedLeft (8.0f).withTrimmedRight (6.0f), juce::Justification::centredLeft, true);
+            y += 25.0f;
         }
     }
 
@@ -1401,6 +1657,16 @@ void TTMixEditor::paint (juce::Graphics& g)
         g.setColour (colours::brass.withAlpha (0.42f));
         g.drawRoundedRectangle (tb, 10.0f, 1.2f);
 
+        if (tubeCollapsed)
+        {
+            juce::Graphics::ScopedSaveState ss (g);
+            g.addTransform (juce::AffineTransform::rotation (-juce::MathConstants<float>::halfPi, tb.getCentreX(), tb.getCentreY() + 12.0f));
+            g.setColour (colours::accent.withAlpha (0.85f));
+            g.setFont (hudFont (10.5f, true));
+            g.drawText ("TUBE & AIR", juce::Rectangle<float> (tb.getCentreX() - 60.0f, tb.getCentreY() + 2.0f, 120.0f, 20.0f), juce::Justification::centred);
+        }
+        else
+        {
         auto topRow = tb.reduced (10.0f, 8.0f).removeFromTop (18.0f);
         g.setColour (colours::brass);
         g.fillEllipse (topRow.getX(), topRow.getCentreY() - 3.5f, 7.0f, 7.0f);
@@ -1409,7 +1675,7 @@ void TTMixEditor::paint (juce::Graphics& g)
         g.drawText ("TUBE & AIR", topRow.withTrimmedLeft (12.0f), juce::Justification::centredLeft);
         g.setColour (juce::Colour (0xff38bdf8));
         g.setFont (hudFont (10.0f, true));
-        g.drawText ("OS 4X", topRow, juce::Justification::centredRight);
+        g.drawText ("OS 4X", topRow.withTrimmedRight (24.0f), juce::Justification::centredRight);
 
         // Obsidian glass window with 2 glowing vacuum tubes + AIR dB Nixie
         auto glass = tb.reduced (10.0f, 8.0f).withTrimmedTop (24.0f).removeFromTop (tb.getHeight() * 0.42f);
@@ -1446,6 +1712,7 @@ void TTMixEditor::paint (juce::Graphics& g)
         g.setColour (colours::textDim);
         g.setFont (hudFont (9.5f, true));
         g.drawText ("AIR dB", glass.withTrimmedTop (glass.getHeight() * 0.56f), juce::Justification::centred);
+        }
     }
 
     // Minimalist single-line Bus / Sidechain reminder (only shown when relevant)
@@ -1500,28 +1767,32 @@ void TTMixEditor::resized()
     targetClubBtn.setBounds (masterCtx.removeFromLeft (44).reduced (1, 0));
     updateContextualButtons();
 
-    fxPowerBtn.setBounds (header.removeFromRight (66));
+    fxPowerBtn.setBounds (header.removeFromRight (64));
     bypass.setBounds (0, 0, 0, 0);
     header.removeFromRight (4);
-    fileMenuBtn.setBounds (header.removeFromRight (52));
+    fileMenuBtn.setBounds (header.removeFromRight (46));
     header.removeFromRight (4);
-    redoButton.setBounds (header.removeFromRight (26));
+    redoButton.setBounds (header.removeFromRight (24));
     header.removeFromRight (2);
-    undoButton.setBounds (header.removeFromRight (26));
-    header.removeFromRight (5);
-    spaceButton.setBounds (header.removeFromRight (32));
-    header.removeFromRight (3);
-    keyboardBtn.setBounds (header.removeFromRight (50));
-    header.removeFromRight (3);
-    pitchButton.setBounds (header.removeFromRight (66));
-    header.removeFromRight (3);
-    overviewButton.setBounds (header.removeFromRight (64));
-    header.removeFromRight (3);
-    frequencyButton.setBounds (header.removeFromRight (52));
+    undoButton.setBounds (header.removeFromRight (24));
     header.removeFromRight (4);
-    abB.setBounds (header.removeFromRight (24));
+    keyboardBtn.setBounds (header.removeFromRight (46));
+    header.removeFromRight (4);
+
+    // Unified Segmented Navigation Pill: MIX | PHO | TONG | ZAI DIEU | 3D
+    navPillBounds = header.removeFromRight (224);
+    {
+        auto np = navPillBounds.reduced (2, 1);
+        spaceButton.setBounds (np.removeFromRight (30).reduced (1));
+        pitchButton.setBounds (np.removeFromRight (64).reduced (1));
+        overviewButton.setBounds (np.removeFromRight (46).reduced (1));
+        frequencyButton.setBounds (np.removeFromRight (40).reduced (1));
+        mixViewBtn.setBounds (np.reduced (1));
+    }
+    header.removeFromRight (4);
+    abB.setBounds (header.removeFromRight (22));
     header.removeFromRight (2);
-    abA.setBounds (header.removeFromRight (24));
+    abA.setBounds (header.removeFromRight (22));
     if (isStandalone)
         stExportBtn.setBounds (0, 0, 0, 0); // now cleanly inside TEP menu
 
@@ -1574,7 +1845,9 @@ void TTMixEditor::resized()
         bpmDblBtn.setBounds (sb.removeFromLeft (26).reduced (1));
         bpmTapBtn.setBounds (sb.removeFromLeft (34).reduced (1));
         bpmDetectBtn.setBounds (sb.removeFromLeft (30).reduced (1));
-        allOnOffBtn.setBounds (sb.removeFromRight (82).reduced (1));
+        allOnOffBtn.setBounds (sb.removeFromRight (78).reduced (1));
+        sb.removeFromRight (4);
+        chainMixSlider.setBounds (sb.removeFromRight (108).reduced (1));
     }
 
     // Left Track/Bus Sidebar ("DANG MIX" + "+ TRACK")
@@ -1601,8 +1874,7 @@ void TTMixEditor::resized()
         stPlayBtn.setBounds (stBar.removeFromLeft (72).reduced (1));
         stBar.removeFromLeft (3);
         stLoopBtn.setBounds (stBar.removeFromLeft (44).reduced (1));
-        stBar.removeFromLeft (3);
-        stFxBypassBtn.setBounds (stBar.removeFromLeft (72).reduced (1));
+        stFxBypassBtn.setBounds (0, 0, 0, 0); // single unified FX ON/OFF button in Header
         stBar.removeFromLeft (6);
         stInfoLabel.setBounds (stBar.removeFromRight (150));
         stBar.removeFromRight (4);

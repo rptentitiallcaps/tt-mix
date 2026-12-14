@@ -159,7 +159,22 @@ void EqCurve::refresh()
         changed = s[b].on != shown[b].on || ! juce::exactlyEqual (s[b].freq, shown[b].freq)
                   || ! juce::exactlyEqual (s[b].gainDb, shown[b].gainDb) || ! juce::exactlyEqual (s[b].q, shown[b].q);
 
-    if (changed)
+    bool specChanged = false;
+    if (const auto* slot = processor.getHubSlot())
+    {
+        for (int z = 0; z < InstanceHub::numZoneBands; ++z)
+        {
+            const float raw = juce::jlimit (-72.0f, 6.0f, slot->zoneBands[(size_t) z].load (std::memory_order_relaxed));
+            const float prev = specSmooth[(size_t) z];
+            const float alpha = raw > prev ? 0.45f : 0.16f;
+            const float next = prev + alpha * (raw - prev);
+            if (std::abs (next - prev) > 0.25f)
+                specChanged = true;
+            specSmooth[(size_t) z] = next;
+        }
+    }
+
+    if (changed || specChanged)
     {
         shown = s;
         eqOn = on;
@@ -193,6 +208,39 @@ void EqCurve::paint (juce::Graphics& g)
         g.drawHorizontalLine ((int) yForDb (db), 0.0f, w);
         g.setColour (colours::textDim);
         g.drawText ((db > 0 ? "+" : "") + String ((int) db), 6, (int) yForDb (db) - 12, 30, 12, Justification::left);
+    }
+
+    // Live real-time psychoacoustic spectrum overlay behind the EQ curve
+    {
+        Path specPath;
+        bool hasSignal = false;
+        for (int z = 0; z < InstanceHub::numZoneBands; ++z)
+            if (specSmooth[(size_t) z] > -68.0f)
+                hasSignal = true;
+        if (hasSignal)
+        {
+            const float baseY = h - 18.0f;
+            auto specY = [&] (float db) {
+                return jmap (jlimit (-66.0f, -2.0f, db), -66.0f, -2.0f, baseY, 14.0f);
+            };
+            specPath.startNewSubPath (0.0f, baseY);
+            for (int z = 0; z < InstanceHub::numZoneBands; ++z)
+            {
+                const float sx = xForFreq ((double) InstanceHub::zoneCentres[z], w);
+                const float sy = specY (specSmooth[(size_t) z]);
+                if (z == 0)
+                    specPath.lineTo (0.0f, sy);
+                specPath.lineTo (sx, sy);
+            }
+            specPath.lineTo (w, specY (specSmooth[InstanceHub::numZoneBands - 1] - 6.0f));
+            specPath.lineTo (w, baseY);
+            specPath.closeSubPath();
+            g.setGradientFill (ColourGradient (Colour (0xff38bdf8).withAlpha (0.20f), 0.0f, 14.0f,
+                                               Colour (0xff38bdf8).withAlpha (0.01f), 0.0f, baseY, false));
+            g.fillPath (specPath);
+            g.setColour (Colour (0xff38bdf8).withAlpha (0.38f));
+            g.strokePath (specPath, PathStrokeType (1.1f));
+        }
     }
 
     const double sr = processor.getSampleRate() > 0.0 ? processor.getSampleRate() : 48000.0;

@@ -41,6 +41,7 @@ private:
     bool firstPaint = true;
     int dragBand = -1;
     int hoverBand = -1;
+    std::array<float, InstanceHub::numZoneBands> specSmooth { -72.0f, -72.0f, -72.0f, -72.0f, -72.0f, -72.0f, -72.0f, -72.0f };
 };
 
 class EqPanel : public ModulePanel
