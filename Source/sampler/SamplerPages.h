@@ -527,8 +527,8 @@ private:
     class PatternDragBox : public juce::Component, public juce::SettableTooltipClient
     {
     public:
-        PatternDragBox (DrawView& o, const juce::String& label, bool byRole)
-            : owner (o), caption (label), roleOnly (byRole) {}
+        PatternDragBox (DrawView& o, const juce::String& label, bool byRole, bool asWav = false)
+            : owner (o), caption (label), roleOnly (byRole), wavMode (asWav) {}
         void paint (juce::Graphics&) override;
         void mouseDrag (const juce::MouseEvent&) override;
         void mouseUp (const juce::MouseEvent&) override { dragging = false; }
@@ -536,7 +536,7 @@ private:
     private:
         DrawView& owner;
         juce::String caption;
-        bool roleOnly = false, dragging = false;
+        bool roleOnly = false, wavMode = false, dragging = false;
     };
 
     juce::Rectangle<int> gridArea() const;
@@ -558,8 +558,9 @@ private:
     juce::ComboBox swingBox;
     juce::Slider densitySlider;
     juce::Label densityLabel, bpmReadout;
-    PatternDragBox dragAllBox { *this, juce::String::fromUTF8 ("K\xc3\x89O T\xe1\xba\xa4T C\xe1\xba\xa2"), false };
-    PatternDragBox dragRoleBox { *this, "THEO VAI", true };
+    PatternDragBox dragAllBox { *this, juce::String::fromUTF8 ("K\xc3\x89O MIDI"), false, false };
+    PatternDragBox dragRoleBox { *this, "THEO VAI", true, false };
+    PatternDragBox dragWavBox { *this, juce::String::fromUTF8 ("K\xc3\x89O WAV"), false, true };
 
     int suggestIdx = 0;
     uint32_t varySeed = 1;

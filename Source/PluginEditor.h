@@ -84,12 +84,14 @@ private:
     ui::Switch bypass;
 
     // Stage I: Sub-bar (GON|CHI TIET, Left Track Sidebar toggle, Free Tempo DAW/TAY + DO, Genre)
-    juce::TextButton easyModeBtn, detailModeBtn, trackColToggleBtn, addTrackBtn;
+    juce::TextButton easyModeBtn, detailModeBtn, trackColToggleBtn, addTrackBtn, allOnOffBtn;
     juce::TextButton tempoModeBtn, bpmDownBtn, bpmUpBtn, bpmHalfBtn, bpmDblBtn, bpmTapBtn, bpmDetectBtn;
     juce::Label bpmLabel;
     juce::ComboBox genreQuickBox;
     bool easyMode = false;
     bool showTrackSidebar = true;
+    bool tubeCollapsed = false;
+    bool allModulesOn = true;
     double lastTapMs = 0.0;
     juce::Rectangle<int> trackSidebarBounds, easyCardBounds;
 
@@ -118,8 +120,9 @@ private:
     int selectedModule = -1;
     int shownChainVersion = -1;
 
-    // Pinned Bay 2: TUBE & AIR hardware quick bay (linked to APVTS by fixed IDs)
+    // Pinned Bay 2: TUBE & AIR hardware quick bay (collapsible to expand EQ/active module)
     ui::Knob tubeDrive, tubeAir, tubeDeess;
+    juce::TextButton tubeCollapseBtn { ">" };
     juce::Rectangle<int> miniSpecBounds, tubeBayBounds, ioBayBounds, matchSlabBounds;
     float lastOutPeakVis = 0.0f;
 
@@ -131,6 +134,7 @@ private:
     bool linkingGain = false;
     double lastInGain = 0.0, lastOutGain = 0.0;
     ui::Switch phase, mono;
+    juce::TextButton monSideBtn { "SIDE" }, monPhoneBtn { juce::String::fromUTF8 ("\xc4\x90T") }, monSubBtn { "SUB" };
     ui::InputLight inputLight;
     ui::LevelMatchControl levelMatch;
 

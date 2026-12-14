@@ -108,14 +108,14 @@ class LoudnessDisplay : public juce::Component
 {
 public:
     LoudnessDisplay();
-    void setValues (float momentary, float shortTerm, float integrated, float truePeak);
+    void setValues (float momentary, float shortTerm, float integrated, float truePeak, float lra = 0.0f);
     void paint (juce::Graphics&) override;
     void resized() override;
 
     std::function<void()> onReset;
 
 private:
-    float values[4] { -100.0f, -100.0f, -100.0f, -100.0f };
+    float values[5] { -100.0f, -100.0f, -100.0f, -100.0f, 0.0f };
     juce::TextButton resetButton { "Reset" };
 };
 } // namespace ttmix::ui
