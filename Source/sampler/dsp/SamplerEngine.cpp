@@ -789,10 +789,11 @@ void SamplerEngine::renderChunk (float* const* outs, int numPairs, int numSample
         const float releaseCoef = coefFor (sampleRate, std::max (5.0f, pad.releaseMs));
         const float sustain = clampf (pad.sustain, 0.0f, 1.0f);
 
-        // State-variable low-pass (TPT), smoothed cutoff per block (+ coupled Folk Expression brightness).
+        // State-variable multi-mode filter (TPT Cytomic SVF: 0=LP12, 1=LP24, 2=HP12, 3=BP12).
+        const int fMode = std::clamp (pad.filterMode, 0, 3);
         const float targetCut = clampf (pad.cutoffHz * folkExprGain * std::exp2 (mods[(int) ModTarget::Cutoff] * modCutoffRange), 40.0f, 20000.0f);
         v.cutoff += 0.5f * (targetCut - v.cutoff);
-        const bool filterOn = v.cutoff < 19500.0f;
+        const bool filterOn = (fMode >= 2) ? (v.cutoff > 45.0f) : (v.cutoff < 19500.0f);
         const float g = (float) std::tan (3.14159265 * std::min ((double) v.cutoff, sampleRate * 0.45) / sampleRate);
         const float k = 2.0f - 1.9f * clampf (pad.resonance + v.resonanceMod, 0.0f, 1.0f);
         const float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
@@ -910,12 +911,35 @@ void SamplerEngine::renderChunk (float* const* outs, int numPairs, int numSample
                 float* in[2] = { &l, &r };
                 for (int c = 0; c < 2; ++c)
                 {
-                    const float v3 = *in[c] - v.ic2[c];
+                    const float x0 = *in[c];
+                    const float v3 = x0 - v.ic2[c];
                     const float v1 = a1 * v.ic1[c] + a2 * v3;
                     const float v2 = v.ic2[c] + a2 * v.ic1[c] + a3 * v3;
                     v.ic1[c] = 2.0f * v1 - v.ic1[c];
                     v.ic2[c] = 2.0f * v2 - v.ic2[c];
-                    *in[c] = v2;
+
+                    if (fMode == 0)
+                    {
+                        *in[c] = v2; // LP12
+                    }
+                    else if (fMode == 1)
+                    {
+                        // LP24: 2nd cascaded TPT SVF stage (zero latency, steeper 24 dB/oct rolloff)
+                        const float v3b = v2 - v.ic2b[c];
+                        const float v1b = a1 * v.ic1b[c] + a2 * v3b;
+                        const float v2b = v.ic2b[c] + a2 * v.ic1b[c] + a3 * v3b;
+                        v.ic1b[c] = 2.0f * v1b - v.ic1b[c];
+                        v.ic2b[c] = 2.0f * v2b - v.ic2b[c];
+                        *in[c] = v2b;
+                    }
+                    else if (fMode == 2)
+                    {
+                        *in[c] = x0 - k * v1 - v2; // HP12 (cleans up muddy chops & percussion)
+                    }
+                    else
+                    {
+                        *in[c] = v1; // BP12
+                    }
                 }
             }
 

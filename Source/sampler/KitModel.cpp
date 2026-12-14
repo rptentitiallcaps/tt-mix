@@ -28,6 +28,7 @@ namespace
         t.setProperty ("release", p.releaseMs, nullptr);
         t.setProperty ("cutoff", p.cutoffHz, nullptr);
         t.setProperty ("reso", p.resonance, nullptr);
+        t.setProperty ("fmode", p.filterMode, nullptr);
         t.setProperty ("velvol", p.velToVol, nullptr);
         t.setProperty ("choke", p.choke, nullptr);
         t.setProperty ("mono", p.mono, nullptr);
@@ -146,6 +147,7 @@ namespace
         p.releaseMs = f ("release", d.releaseMs, 5.0f, 5000.0f);
         p.cutoffHz = f ("cutoff", d.cutoffHz, 40.0f, 20000.0f);
         p.resonance = f ("reso", d.resonance, 0.0f, 1.0f);
+        p.filterMode = juce::jlimit (0, 3, (int) t.getProperty ("fmode", d.filterMode));
         p.velToVol = f ("velvol", d.velToVol, 0.0f, 1.0f);
         p.choke = juce::jlimit (0, numChokeGroups, (int) t.getProperty ("choke", d.choke));
         p.mono = (bool) t.getProperty ("mono", d.mono);
@@ -1151,6 +1153,7 @@ juce::ValueTree KitModel::toTree() const
     sg.setProperty ("tempo", song.tempo, nullptr);
     sg.setProperty ("key", song.key, nullptr);
     sg.setProperty ("minor", song.minor, nullptr);
+    sg.setProperty ("genre", song.genreIndex, nullptr);
     kit.appendChild (sg, nullptr);
 
     for (int i = 0; i < numSends; ++i)
@@ -1319,6 +1322,7 @@ void KitModel::fromTree (const juce::ValueTree& kit)
     song.tempo = juce::jlimit (40.0, 240.0, (double) sg.getProperty ("tempo", sd.tempo));
     song.key = juce::jlimit (-1, 11, (int) sg.getProperty ("key", sd.key));
     song.minor = (bool) sg.getProperty ("minor", sd.minor);
+    song.genreIndex = std::max (0, (int) sg.getProperty ("genre", sd.genreIndex));
     genreSlug = kit.getProperty ("genre", "").toString();
     splitOutputs = (bool) kit.getProperty ("splitOut", true);
 

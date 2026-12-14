@@ -100,7 +100,8 @@ private:
         float velocity = 1.0f, env = 0.0f;
         float gainL = 0.0f, gainR = 0.0f;   // smoothed per sample
         float cutoff = 20000.0f;            // smoothed per block
-        float ic1[2] {}, ic2[2] {};         // SVF state
+        float ic1[2] {}, ic2[2] {};         // SVF stage 1 state
+        float ic1b[2] {}, ic2b[2] {};       // SVF stage 2 state (LP24)
         uint32_t age = 0;
         int pendingSlot = -1;               // note waiting for this voice to finish its fade
         float pendingVelocity = 0.0f;

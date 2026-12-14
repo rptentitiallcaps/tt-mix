@@ -274,6 +274,9 @@ if(TTMIX_BUILD_TESTS)
         PUBLIC
             juce::juce_recommended_config_flags
             juce::juce_recommended_warning_flags)
+    if(MSVC)
+        target_link_options(TTMixTests PRIVATE /STACK:4194304)
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------

@@ -3219,6 +3219,89 @@ __declspec(noinline)
 #else
 __attribute__((noinline))
 #endif
+static void runStageK1K2Tests()
+{
+    {
+        const int rDerev = ttmix::dsp::rules::stageRank ("dereverb");
+        const int rComp = ttmix::dsp::rules::stageRank ("comp");
+        const auto warns = ttmix::dsp::rules::checkChain ({ "comp", "dereverb" });
+        check (rDerev < rComp && ! warns.empty(),
+               "Stage K1 Gate: dereverb ranks before comp and post-comp placement is flagged", rDerev);
+    }
+    {
+        const auto& z = ttmix::dsp::rules::zones();
+        const bool hasHop = (ttmix::dsp::rules::numZones == 8)
+            && std::abs (z[3].lo - 500.0f) < 1.0f && std::abs (z[3].hi - 1000.0f) < 1.0f;
+        check (hasHop, "Stage K1 Gate: 8 psychoacoustic zones include 500-1000 Hz Hop band", (double) ttmix::dsp::rules::numZones);
+    }
+    {
+        constexpr double srIn = 44100.0, srOut = 48000.0, freq = 12000.0;
+        constexpr int nIn = 4410, nOut = 4800;
+        std::vector<float> in ((size_t) nIn), out ((size_t) nOut);
+        for (int i = 0; i < nIn; ++i)
+            in[(size_t) i] = (float) std::sin (2.0 * 3.14159265358979323846 * freq * (double) i / srIn);
+        ttmix::dsp::kaiser_resampler::resampleKaiserSinc (in.data(), nIn, srIn, out.data(), nOut, srOut);
+        double rmsIn = 0.0, rmsOut = 0.0;
+        for (int i = 200; i < nIn - 200; ++i) rmsIn += (double) in[(size_t) i] * in[(size_t) i];
+        for (int i = 200; i < nOut - 200; ++i) rmsOut += (double) out[(size_t) i] * out[(size_t) i];
+        rmsIn = std::sqrt (rmsIn / (double) (nIn - 400));
+        rmsOut = std::sqrt (rmsOut / (double) (nOut - 400));
+        const double errDb = std::abs (20.0 * std::log10 ((rmsOut + 1e-12) / (rmsIn + 1e-12)));
+        check (errDb < 0.25, "Stage K1 Gate: Kaiser-Sinc 44.1->48 kHz preserves 12 kHz within 0.25 dB", errDb);
+    }
+    {
+        const int dIdx = ttmix::dsp::moduleIndexForKey ("dither");
+        auto dMod = ttmix::dsp::moduleRegistry()[(size_t) dIdx].create();
+        dMod->prepare (48000.0, 512, 2);
+        std::vector<float> dl (2048), dr (2048);
+        for (int i = 0; i < 2048; ++i)
+            dl[(size_t) i] = dr[(size_t) i] = 0.1f * std::sin (2.0f * 3.14159265f * 1000.0f * (float) i / 48000.0f);
+        const float params[2] = { 2.0f, 1.0f };
+        ttmix::dsp::ProcessContext ctx {};
+        for (int off = 0; off < 2048; off += 512)
+        {
+            float* ptrs[2] = { dl.data() + off, dr.data() + off };
+            dMod->process (params, ctx, ptrs, 2, 512);
+        }
+        bool finiteOk = true;
+        for (float s : dl) if (! std::isfinite (s) || std::abs (s) > 1.0f) finiteOk = false;
+        check (finiteOk, "Stage K1 Gate: 3rd-order psychoacoustic Dither finite & bounded at 16-bit", finiteOk ? 1.0 : 0.0);
+    }
+    {
+        const auto& genres = ttmix::sampler::genrePresets();
+        bool allValid = (genres.size() == (size_t) ttmix::sampler::numGenres && genres.size() >= 16);
+        for (const auto& g : genres)
+            if (g.patterns.empty() || g.bpm < 50 || g.bpm > 200)
+                allValid = false;
+        check (allValid, "Stage K2 Gate: BAT2 16 GenrePresets (incl. Vinahouse/Drill/R&B/Ballad/Phonk/Bolero) valid", (double) genres.size());
+    }
+    {
+        auto eng = std::make_unique<ttmix::sampler::SamplerEngine>();
+        eng->prepare (48000.0);
+        auto snap = std::make_unique<ttmix::sampler::KitSnapshot>();
+        auto smp = makeSample (sineData (48000.0, 80.0, 0.2), 48000.0);
+        snap->samples[0] = smp.get();
+        snap->pads[0].cutoffHz = 1200.0f;
+        snap->pads[0].filterMode = 2; // HP12
+        snap->pads[0].oneShot = true;
+        snap->pads[0].attackMs = 0.0f;
+        eng->setSnapshot (snap.get());
+        eng->noteOn (0, 1.0f);
+        std::vector<float> oL (2048, 0.0f), oR (2048, 0.0f);
+        float* outPtrs[2] = { oL.data(), oR.data() };
+        eng->render (outPtrs, 1, 2048);
+        double rmsHp = 0.0;
+        for (int i = 512; i < 2048; ++i) rmsHp += (double) oL[(size_t) i] * oL[(size_t) i];
+        rmsHp = std::sqrt (rmsHp / 1536.0);
+        check (rmsHp < 0.05, "Stage K2 Gate: BAT2 Pad SVF HP12 @ 1200 Hz attenuates 80 Hz > 16 dB", rmsHp);
+    }
+}
+
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
 static void runStageJ4SanitizerTests()
 {
     // ==== STAGE J4 GATE: Audio-Thread Zero-Allocation Sanitizer (All 35 BAT1 Modules + J1-J3 DSP + BAT2 Engine) ====
@@ -4016,8 +4099,8 @@ int main (int argc, char** argv)
             {
                 using namespace ttmix::sampler;
                 const auto& all = genrePresets();
-                check ((int) all.size() == 10 && numGenres == 10,
-                       "GenrePresets: exact 10 genres defined (incl. POP)", (double) all.size());
+                check ((int) all.size() == 16 && numGenres == 16,
+                       "GenrePresets: exact 16 genres defined (incl. Vinahouse/Drill/R&B/Ballad/Phonk/Bolero)", (double) all.size());
 
                 const bool rageAndCineSplit = findGenreBySlug ("rage") != nullptr
                                               && findGenreBySlug ("cinematic") != nullptr
@@ -5160,57 +5243,7 @@ int main (int argc, char** argv)
                 {
                     {
                         runStageJ4SanitizerTests();
-                    }
-                    // Stage K1 Verification Gates:
-                    // 1) dereverb rank before comp + checkChain warning
-                    {
-                        const int rDerev = ttmix::dsp::rules::stageRank ("dereverb");
-                        const int rComp = ttmix::dsp::rules::stageRank ("comp");
-                        const auto warns = ttmix::dsp::rules::checkChain ({ "comp", "dereverb" });
-                        check (rDerev < rComp && ! warns.empty(),
-                               "Stage K1 Gate: dereverb ranks before comp and post-comp placement is flagged", rDerev);
-                    }
-                    // 2) 8-zone MixRules covers 500-1000 Hz ("Hop") with zero blind gap
-                    {
-                        const auto& z = ttmix::dsp::rules::zones();
-                        const bool hasHop = (ttmix::dsp::rules::numZones == 8)
-                            && std::abs (z[3].lo - 500.0f) < 1.0f && std::abs (z[3].hi - 1000.0f) < 1.0f;
-                        check (hasHop, "Stage K1 Gate: 8 psychoacoustic zones include 500-1000 Hz Hop band", (double) ttmix::dsp::rules::numZones);
-                    }
-                    // 3) Kaiser-Sinc Resampler (44.1 kHz -> 48 kHz @ 12 kHz sine) preserves HF within 0.25 dB
-                    {
-                        constexpr double srIn = 44100.0, srOut = 48000.0, freq = 12000.0;
-                        constexpr int nIn = 4410, nOut = 4800;
-                        std::vector<float> in ((size_t) nIn), out ((size_t) nOut);
-                        for (int i = 0; i < nIn; ++i)
-                            in[(size_t) i] = std::sin (2.0 * 3.14159265358979323846 * freq * (double) i / srIn);
-                        ttmix::dsp::kaiser_resampler::resampleKaiserSinc (in.data(), nIn, srIn, out.data(), nOut, srOut);
-                        double rmsIn = 0.0, rmsOut = 0.0;
-                        for (int i = 200; i < nIn - 200; ++i) rmsIn += (double) in[(size_t) i] * in[(size_t) i];
-                        for (int i = 200; i < nOut - 200; ++i) rmsOut += (double) out[(size_t) i] * out[(size_t) i];
-                        rmsIn = std::sqrt (rmsIn / (double) (nIn - 400));
-                        rmsOut = std::sqrt (rmsOut / (double) (nOut - 400));
-                        const double errDb = std::abs (20.0 * std::log10 ((rmsOut + 1e-12) / (rmsIn + 1e-12)));
-                        check (errDb < 0.25, "Stage K1 Gate: Kaiser-Sinc 44.1->48 kHz preserves 12 kHz within 0.25 dB", errDb);
-                    }
-                    // 4) 3rd-order Lipshitz Psychoacoustic Dither stays finite & bounded on 16-bit grid
-                    {
-                        const int dIdx = ttmix::dsp::moduleIndexForKey ("dither");
-                        auto dMod = ttmix::dsp::moduleRegistry()[(size_t) dIdx].create();
-                        dMod->prepare (48000.0, 512, 2);
-                        std::vector<float> dl (2048), dr (2048);
-                        for (int i = 0; i < 2048; ++i)
-                            dl[(size_t) i] = dr[(size_t) i] = 0.1f * std::sin (2.0f * 3.14159265f * 1000.0f * (float) i / 48000.0f);
-                        const float params[2] = { 2.0f, 1.0f }; // 16-bit + 3rd-order psychoacoustic shaping
-                        ttmix::dsp::ProcessContext ctx {};
-                        for (int off = 0; off < 2048; off += 512)
-                        {
-                            float* ptrs[2] = { dl.data() + off, dr.data() + off };
-                            dMod->process (params, ctx, ptrs, 2, 512);
-                        }
-                        bool finiteOk = true;
-                        for (float s : dl) if (! std::isfinite (s) || std::abs (s) > 1.0f) finiteOk = false;
-                        check (finiteOk, "Stage K1 Gate: 3rd-order psychoacoustic Dither finite & bounded at 16-bit", finiteOk ? 1.0 : 0.0);
+                        runStageK1K2Tests();
                     }
                 }
             }

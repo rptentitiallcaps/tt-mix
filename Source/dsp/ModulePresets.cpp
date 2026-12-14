@@ -17,22 +17,24 @@ const std::vector<ModulePresetSpec>& modulePresets()
                                  { "eq6_freq", 5000 }, { "eq6_gain", 2 } } },
         { "eq", "Guitar g\xe1\xbb\x8dn", { { "eq1_on", 1 }, { "eq1_freq", 90 }, { "eq3_freq", 250 }, { "eq3_gain", -2 }, { "eq5_freq", 3000 }, { "eq5_gain", 1.5f },
                                  { "eq8_on", 1 }, { "eq8_freq", 12000 } } },
-        { "eq", "Master nh\xe1\xba\xb9", { { "eq1_on", 1 }, { "eq1_freq", 25 }, { "eq2_gain", 0.8f }, { "eq7_freq", 12000 }, { "eq7_gain", 1.5f } } },
+        { "eq", "Master nh\xe1\xba\xb9", { { "eq1_on", 1 }, { "eq1_freq", 25 }, { "eq2_gain", 0.8f }, { "eq7_freq", 12000 }, { "eq7_gain", 1.5f }, { "eq_phase", 1 } } },
+        { "eq", "Master tuy\xe1\xba\xbfn t\xc3\xadnh (Linear)", { { "eq1_on", 1 }, { "eq1_freq", 28 }, { "eq_hpf_slope", 1 }, { "eq7_freq", 11000 }, { "eq7_gain", 1.2f }, { "eq_phase", 1 } } },
+        { "eq", "Master M/S m\xe1\xbb\x9f c\xc3\xa1nh", { { "eq1_on", 1 }, { "eq1_freq", 120 }, { "eq7_freq", 10000 }, { "eq7_gain", 1.8f }, { "eq_ms_mode", 2 }, { "eq_phase", 1 } } },
 
-        // ---- Compressor ----
-        { "comp", "Vocal rap ch\xe1\xba\xaf" "c", { { "comp_threshold", -20 }, { "comp_ratio", 4 }, { "comp_attack", 5 }, { "comp_release", 80 }, { "comp_knee", 6 }, { "comp_makeup", 4 } } },
-        { "comp", "Vocal m\xe1\xbb\x81m", { { "comp_threshold", -24 }, { "comp_ratio", 2.5f }, { "comp_attack", 15 }, { "comp_release", 150 }, { "comp_knee", 10 }, { "comp_makeup", 3 } } },
-        { "comp", "Vocal \xc4\x91\xe1\xbb\x81u (n\xc3\xa9n s\xc3\xa2u)", { { "comp_threshold", -30 }, { "comp_ratio", 6 }, { "comp_attack", 3 }, { "comp_release", 60 }, { "comp_knee", 6 }, { "comp_makeup", 8 } } },
-        { "comp", "Tr\xe1\xbb\x91ng \xc4\x91\xe1\xba\xadp", { { "comp_threshold", -18 }, { "comp_ratio", 4 }, { "comp_attack", 25 }, { "comp_release", 100 }, { "comp_knee", 3 }, { "comp_makeup", 3 } } },
-        { "comp", "Bass gi\xe1\xbb\xaf \xc4\x91\xe1\xbb\x81u", { { "comp_threshold", -20 }, { "comp_ratio", 4 }, { "comp_attack", 20 }, { "comp_release", 150 }, { "comp_makeup", 3 } } },
-        { "comp", "N\xc3\xa9n song song", { { "comp_threshold", -30 }, { "comp_ratio", 8 }, { "comp_attack", 1 }, { "comp_release", 80 }, { "comp_knee", 0 }, { "comp_makeup", 10 }, { "comp_mix", 50 } } },
-        { "comp", "Bus nh\xe1\xba\xb9", { { "comp_threshold", -14 }, { "comp_ratio", 2 }, { "comp_attack", 30 }, { "comp_release", 200 }, { "comp_knee", 12 }, { "comp_makeup", 1.5f } } },
+        // ---- Compressor (comp_mode: 0=Classic, 1=FET 1176, 2=Opto LA-2A, 3=Vari-Mu) ----
+        { "comp", "Vocal rap ch\xe1\xba\xaf" "c (FET)", { { "comp_mode", 1 }, { "comp_threshold", -20 }, { "comp_ratio", 4 }, { "comp_attack", 2 }, { "comp_release", 65 }, { "comp_knee", 4 }, { "comp_makeup", 4 } } },
+        { "comp", "Vocal m\xe1\xbb\x81m (Opto)", { { "comp_mode", 2 }, { "comp_threshold", -22 }, { "comp_ratio", 2.5f }, { "comp_attack", 12 }, { "comp_release", 140 }, { "comp_knee", 10 }, { "comp_makeup", 3 } } },
+        { "comp", "Vocal \xc4\x91\xe1\xbb\x81u (n\xc3\xa9n s\xc3\xa2u)", { { "comp_mode", 1 }, { "comp_threshold", -28 }, { "comp_ratio", 6 }, { "comp_attack", 1.5f }, { "comp_release", 60 }, { "comp_knee", 5 }, { "comp_makeup", 7 } } },
+        { "comp", "Tr\xe1\xbb\x91ng \xc4\x91\xe1\xba\xadp (FET Punch)", { { "comp_mode", 1 }, { "comp_threshold", -18 }, { "comp_ratio", 4 }, { "comp_attack", 18 }, { "comp_release", 90 }, { "comp_knee", 3 }, { "comp_makeup", 3 } } },
+        { "comp", "Bass gi\xe1\xbb\xaf \xc4\x91\xe1\xbb\x81u", { { "comp_mode", 0 }, { "comp_threshold", -20 }, { "comp_ratio", 4 }, { "comp_attack", 18 }, { "comp_release", 140 }, { "comp_makeup", 3 } } },
+        { "comp", "N\xc3\xa9n song song (FET)", { { "comp_mode", 1 }, { "comp_threshold", -30 }, { "comp_ratio", 8 }, { "comp_attack", 0.8f }, { "comp_release", 75 }, { "comp_knee", 0 }, { "comp_makeup", 10 }, { "comp_mix", 50 } } },
+        { "comp", "Bus / Master \xe1\xba\xa5m (Vari-Mu)", { { "comp_mode", 3 }, { "comp_threshold", -14 }, { "comp_ratio", 2 }, { "comp_attack", 25 }, { "comp_release", 180 }, { "comp_knee", 12 }, { "comp_makeup", 1.5f } } },
 
-        // ---- Limiter ----
-        { "lim", "An to\xc3\xa0n", { { "lim_input", 0 }, { "lim_ceiling", -1 }, { "lim_release", 50 } } },
-        { "lim", "Streaming", { { "lim_input", 4 }, { "lim_ceiling", -1 }, { "lim_release", 80 } } },
-        { "lim", "L\xe1\xbb\x9bn (club)", { { "lim_input", 8 }, { "lim_ceiling", -0.3f }, { "lim_release", 30 } } },
-        { "lim", "Ch\xe1\xba\xb7n \xc4\x91\xe1\xbb\x89nh vocal", { { "lim_input", 2 }, { "lim_ceiling", -1 }, { "lim_release", 20 } } },
+        // ---- Limiter (lim_style: 0=Trong, 1=Punchy, 2=Modern Loud) ----
+        { "lim", "An to\xc3\xa0n (Trong)", { { "lim_style", 0 }, { "lim_input", 0 }, { "lim_ceiling", -1 }, { "lim_release", 50 } } },
+        { "lim", "Streaming (Punchy)", { { "lim_style", 1 }, { "lim_input", 4 }, { "lim_ceiling", -1 }, { "lim_release", 80 } } },
+        { "lim", "L\xe1\xbb\x9bn (Club / Modern)", { { "lim_style", 2 }, { "lim_input", 8 }, { "lim_ceiling", -1.0f }, { "lim_release", 30 } } },
+        { "lim", "Ch\xe1\xba\xb7n \xc4\x91\xe1\xbb\x89nh vocal", { { "lim_style", 0 }, { "lim_input", 2 }, { "lim_ceiling", -1 }, { "lim_release", 20 } } },
 
         // ---- Gate ----
         { "gate", "Vocal ph\xc3\xb2ng \xe1\xbb\x93n", { { "gate_threshold", -50 }, { "gate_range", 20 }, { "gate_attack", 1 }, { "gate_hold", 50 }, { "gate_release", 150 } } },
@@ -74,17 +76,17 @@ const std::vector<ModulePresetSpec>& modulePresets()
                                       { "delay_lowcut", 300 }, { "delay_highcut", 3000 }, { "delay_duck", 40 } } },
         { "delay", "Tape 1/2 ch\xe1\xba\xa5m", { { "delay_division", 2 }, { "delay_feedback", 65 }, { "delay_wet", 18 }, { "delay_highcut", 4000 } } },
 
-        // ---- Reverb ----
-        { "reverb", "Ph\xc3\xb2ng nh\xe1\xbb\x8f", { { "reverb_predelay", 10 }, { "reverb_size", 25 }, { "reverb_decay", 0.6f }, { "reverb_damping", 8000 },
-                                   { "reverb_lowcut", 200 }, { "reverb_width", 80 }, { "reverb_wet", 15 } } },
-        { "reverb", "Plate vocal", { { "reverb_predelay", 25 }, { "reverb_size", 50 }, { "reverb_decay", 1.6f }, { "reverb_damping", 9000 },
-                                     { "reverb_lowcut", 250 }, { "reverb_wet", 18 } } },
-        { "reverb", "Hall l\xe1\xbb\x9bn", { { "reverb_predelay", 40 }, { "reverb_size", 85 }, { "reverb_decay", 3.5f }, { "reverb_damping", 6000 },
-                                  { "reverb_lowcut", 200 }, { "reverb_wet", 22 } } },
-        { "reverb", "Kh\xc3\xb4ng gian m\xe1\xbb\x9d", { { "reverb_predelay", 60 }, { "reverb_size", 100 }, { "reverb_decay", 8 }, { "reverb_damping", 4000 },
-                                       { "reverb_lowcut", 300 }, { "reverb_wet", 30 } } },
-        { "reverb", "Ph\xc3\xb2ng cho tr\xe1\xbb\x91ng", { { "reverb_predelay", 0 }, { "reverb_size", 35 }, { "reverb_decay", 0.8f }, { "reverb_damping", 7000 },
-                                         { "reverb_lowcut", 150 }, { "reverb_wet", 15 } } },
+        // ---- Reverb (reverb_engine: 0=FDN, 1=IR Plate, 2=IR Hall, 3=IR Room) ----
+        { "reverb", "Ph\xc3\xb2ng nh\xe1\xbb\x8f (IR Room)", { { "reverb_engine", 3 }, { "reverb_predelay", 10 }, { "reverb_size", 28 }, { "reverb_decay", 0.65f }, { "reverb_damping", 8000 },
+                                    { "reverb_lowcut", 200 }, { "reverb_width", 85 }, { "reverb_wet", 15 } } },
+        { "reverb", "Plate vocal (IR Plate)", { { "reverb_engine", 1 }, { "reverb_predelay", 28 }, { "reverb_size", 52 }, { "reverb_decay", 1.6f }, { "reverb_damping", 9000 },
+                                      { "reverb_lowcut", 230 }, { "reverb_wet", 18 } } },
+        { "reverb", "Hall Ballad (IR Hall)", { { "reverb_engine", 2 }, { "reverb_predelay", 38 }, { "reverb_size", 82 }, { "reverb_decay", 2.6f }, { "reverb_damping", 6500 },
+                                   { "reverb_lowcut", 200 }, { "reverb_wet", 20 } } },
+        { "reverb", "Kh\xc3\xb4ng gian m\xe1\xbb\x9d (FDN)", { { "reverb_engine", 0 }, { "reverb_predelay", 60 }, { "reverb_size", 100 }, { "reverb_decay", 8 }, { "reverb_damping", 4000 },
+                                        { "reverb_lowcut", 300 }, { "reverb_wet", 30 } } },
+        { "reverb", "Ph\xc3\xb2ng tr\xe1\xbb\x91ng (IR Room)", { { "reverb_engine", 3 }, { "reverb_predelay", 0 }, { "reverb_size", 35 }, { "reverb_decay", 0.75f }, { "reverb_damping", 7000 },
+                                          { "reverb_lowcut", 150 }, { "reverb_wet", 14 } } },
 
         // ---- Ducking ----
         { "duck", "Pump 1/4", { { "duck_source", 0 }, { "duck_division", 4 }, { "duck_depth", 70 }, { "duck_release", 60 }, { "duck_curve", 50 } } },
