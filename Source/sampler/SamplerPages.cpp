@@ -803,16 +803,36 @@ void ChopView::sendToDraw (int bank)
     pourIntoBank (bank);
     const int base = juce::jlimit (0, (numPads / padsPerBank) - 1, bank) * padsPerBank;
     const int nSlices = juce::jlimit (1, juce::jmin (maxPatternRows, (int) slices.size()), (int) slices.size());
+    const int flipSel = flipBox.getSelectedId() - 1;
     PatternData pat;
     pat.numSteps = 16;
     pat.numRows = juce::jmin (8, nSlices);
-    const int stepSpacing = juce::jmax (1, pat.numSteps / pat.numRows);
     for (int r = 0; r < pat.numRows; ++r)
     {
         pat.rows[(size_t) r].pad = base + r;
         pat.rows[(size_t) r].vel.fill (0);
-        const int st = (r * stepSpacing) % pat.numSteps;
-        pat.rows[(size_t) r].vel[(size_t) st] = 108;
+    }
+
+    if (flipSel > 0)
+    {
+        const int baseNote = defaultNoteForPad (base);
+        const auto notes = generateFlipGroove ((int) slices.size(), sliceRoles, baseNote, (FlipStyle) flipSel, smartSeed);
+        for (const auto& sn : notes)
+        {
+            const int sliceIdx = sn.note - baseNote;
+            const int stepIdx = juce::jlimit (0, pat.numSteps - 1, (int) std::lround (sn.startBeat * 4.0)) % pat.numSteps;
+            if (sliceIdx >= 0 && sliceIdx < pat.numRows)
+                pat.rows[(size_t) sliceIdx].vel[(size_t) stepIdx] = 108;
+        }
+    }
+    else
+    {
+        const int stepSpacing = juce::jmax (1, pat.numSteps / pat.numRows);
+        for (int r = 0; r < pat.numRows; ++r)
+        {
+            const int st = (r * stepSpacing) % pat.numSteps;
+            pat.rows[(size_t) r].vel[(size_t) st] = 108;
+        }
     }
     editor.proc.kit.setPattern (pat);
     editor.setTab (5);
@@ -3091,8 +3111,9 @@ DrawView::DrawView (SamplerEditor& e) : editor (e)
     suggestBtn.setTooltip (juce::String::fromUTF8 ("N\xe1\xba\xa1p nh\xe1\xbb\x8bp m\xe1\xba\xabu theo th\xe1\xbb\x83 lo\xe1\xba\xa1i"));
     suggestBtn.onClick = [this] {
         const auto& all = genrePresets();
-        const auto& g = all[(size_t) (suggestIdx / 2) % all.size()];
-        const auto pat = patternFromGenre (g, suggestIdx % (int) g.patterns.size(), editor.getBank() * padsPerBank);
+        const int gIdx = juce::jlimit (0, (int) all.size() - 1, editor.proc.kit.getSong().genreIndex);
+        const auto& g = all[(size_t) gIdx];
+        const auto pat = patternFromGenre (g, suggestIdx % juce::jmax (1, (int) g.patterns.size()), editor.getBank() * padsPerBank);
         ++suggestIdx;
         editor.proc.kit.setPattern (pat);
         editor.proc.setPatternSwing (g.swing);

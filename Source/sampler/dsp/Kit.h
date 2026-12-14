@@ -192,6 +192,7 @@ struct SongSettings
     double tempo = 120.0;     // 40..240
     int key = -1;             // pitch class, -1 = none
     bool minor = true;
+    int genreIndex = 0;       // active GenrePreset index for GỢI Ý locking
 };
 
 // How a slot plays its sample in the snapshot (worked out on the message thread).

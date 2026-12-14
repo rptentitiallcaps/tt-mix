@@ -1307,11 +1307,15 @@ void TTMixEditor::paint (juce::Graphics& g)
         auto rightNixie = sr.reduced (8.0f).removeFromRight (138.0f);
         auto leftZones = sr.reduced (10.0f).withTrimmedRight (146.0f);
 
-        // Real 7-Zone Spectrum wired directly to InstanceHub real band energies (zero fake sin animation)
-        static const char* zNames[7] = { "TR\xe1\xba\xa6M", "\xe1\xba\xa4M", "\xc4\x90\xe1\xbb\xa4" "C", "R\xc3\x95", "CH\xc3\x93I", "X\xc3\x8c", "S\xc3\x81NG" };
-        const float zw = leftZones.getWidth() / 7.0f;
+        // Real 8-Zone Psychoacoustic Spectrum wired directly to InstanceHub zoneBands[0..7]
+        // (includes 500-1000 Hz "HOP" and true 9-16 kHz "SANG").
+        static const char* zNames[8] = {
+            "TR\xe1\xba\xa6M", "\xe1\xba\xa4M", "\xc4\x90\xe1\xbb\xa4" "C", "H\xe1\xbb\x98P",
+            "R\xc3\x95", "CH\xc3\x93I", "X\xc3\x8c", "S\xc3\x81NG"
+        };
+        const float zw = leftZones.getWidth() / 8.0f;
         const auto* slot = processor.getHubSlot();
-        for (int z = 0; z < 7; ++z)
+        for (int z = 0; z < 8; ++z)
         {
             auto cell = juce::Rectangle<float> (leftZones.getX() + zw * z, leftZones.getY(), zw - 4.0f, leftZones.getHeight());
             auto barArea = cell.withTrimmedBottom (16.0f);
@@ -1319,17 +1323,16 @@ void TTMixEditor::paint (juce::Graphics& g)
             g.fillRoundedRectangle (barArea, 4.0f);
             float db = -72.0f;
             if (slot != nullptr)
-                db = slot->bands[(size_t) juce::jmin (z, 5)].load (std::memory_order_relaxed);
-            if (z == 6 && slot != nullptr)
-                db = 0.5f * (slot->bands[4].load (std::memory_order_relaxed) + slot->bands[5].load (std::memory_order_relaxed)) - 2.0f;
+                db = slot->zoneBands[(size_t) z].load (std::memory_order_relaxed);
             const float hFrac = juce::jlimit (0.06f, 0.96f, (db + 64.0f) / 56.0f);
             auto fill = barArea.removeFromBottom (barArea.getHeight() * hFrac).reduced (2.0f, 1.0f);
-            const bool warnHot = (z == 2 || z == 4) && hFrac > 0.72f;
+            const bool warnHot = (z == 2 || z == 3 || z == 5) && hFrac > 0.72f;
             g.setColour (warnHot ? colours::accent.withAlpha (0.85f)
-                                 : (z == 4 || z == 5 ? colours::accent.withAlpha (0.58f) : juce::Colour (0xff38bdf8).withAlpha (0.62f)));
+                                 : (z == 3 ? juce::Colour (0xffc89b53).withAlpha (0.72f)
+                                           : (z == 5 || z == 6 ? colours::accent.withAlpha (0.58f) : juce::Colour (0xff38bdf8).withAlpha (0.62f))));
             g.fillRoundedRectangle (fill, 3.0f);
             g.setColour (colours::textDim);
-            g.setFont (hudFont (9.5f, true));
+            g.setFont (hudFont (9.0f, true));
             g.drawText (utf8 (zNames[z]), cell.removeFromBottom (14.0f), juce::Justification::centred);
         }
 

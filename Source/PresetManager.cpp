@@ -92,7 +92,7 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
             { "delay_division", 4 }, { "delay_wet", 12 }, { "delay_feedback", 26 }, { "delay_duck", 65 },
             { "reverb_wet", 15 }, { "reverb_decay", 1.6f },
             { limCeiling, -1 }, { "lim_auto", 1 } },
-          "tune,rider,eq,comp,opto,deess,air,sat,doubler,delay,reverb,lim" },
+          "tune,rider,eq,comp,opto,deess,air,sat,doubler,lim,delay,reverb" },
 
         { utf8 ("Vocal - Pop s\xc3\xa1ng hi\xe1\xbb\x87n \xc4\x91\xe1\xba\xa1i"), vocal,
           { { "rider_target", -17 }, { "rider_range", 5 },
@@ -107,7 +107,7 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
             { "delay_wet", 9 }, { "delay_feedback", 18 }, { "delay_duck", 65 },
             { "reverb_wet", 13 }, { "reverb_decay", 1.5f },
             { limCeiling, -1 }, { "lim_auto", 1 } },
-          "tune,rider,eq,comp,opto,deess,air,sat,delay,reverb,lim" },
+          "tune,rider,eq,comp,opto,deess,air,sat,lim,delay,reverb" },
 
         // ---- Vocal Be (5 studio backing vocal scenarios) ----
         { utf8 ("Vocal B\xc3\xa8 - R\xe1\xbb\x99ng L/R"), vocal,
@@ -118,7 +118,7 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
             { "doubler_amount", 68 }, { "doubler_width", 95 },
             { "reverb_wet", 18 }, { "reverb_decay", 1.5f },
             { limCeiling, -1 }, { "lim_auto", 1 } },
-          "tune,eq,comp,deess,doubler,reverb,lim" },
+          "tune,eq,comp,deess,doubler,lim,reverb" },
 
         { utf8 ("Vocal B\xc3\xa8 - H\xc3\xb2" "a \xc3\xa2m"), vocal,
           { { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 140 }, { "eq_hpf_slope", 1 },
@@ -126,7 +126,7 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
             { compThreshold, -20 }, { compRatio, 4.0f }, { compAttack, 8 }, { compRelease, 80 }, { compMakeup, 2.5f },
             { "reverb_wet", 22 }, { "reverb_decay", 1.8f },
             { limCeiling, -1 }, { "lim_auto", 1 } },
-          "tune,harmony,formant,eq,comp,reverb,lim" },
+          "tune,harmony,formant,eq,comp,lim,reverb" },
 
         { utf8 ("Vocal B\xc3\xa8 - Adlib Radio"), vocal,
           { { eqBand (0, "on"), 1 }, { eqBand (0, "freq"), 220 }, { "eq_hpf_slope", 1 },
@@ -171,7 +171,7 @@ std::vector<PresetManager::FactoryPreset> PresetManager::makeFactoryPresets()
             { "delay_division", 8 }, { "delay_wet", 14 }, { "delay_feedback", 30 }, { "delay_pingpong", 1 }, { "delay_duck", 60 },
             { "reverb_wet", 17 }, { "reverb_decay", 2.2f }, { "reverb_size", 68 },
             { limCeiling, -1 }, { "lim_auto", 1 } },
-          "tune,rider,eq,comp,opto,deess,air,sat,delay,reverb,lim" },
+          "tune,rider,eq,comp,opto,deess,air,sat,lim,delay,reverb" },
 
         { utf8 ("Vocal - D\xc3\xa2n gian / C\xe1\xbb\x95 phong"), vocal,
           { { "tune_mode", 2 }, { "tune_scale", 3 }, { "tune_speed", 80 }, { "tune_humanize", 60 },
@@ -689,7 +689,7 @@ bool PresetManager::loadDefaultForRole (int role, int instrument)
     return false;
 }
 
-void PresetManager::applyFactory (const FactoryPreset& preset)
+void PresetManager::applyFactory (const FactoryPreset& preset, bool activateChain)
 {
     auto& apvts = processor.getApvts();
 
@@ -708,13 +708,24 @@ void PresetManager::applyFactory (const FactoryPreset& preset)
         if (auto* param = apvts.getParameter (id))
             param->setValueNotifyingHost (param->convertTo0to1 (value));
 
-    // Start every module OFFLINE in factory/default presets so the user can mix step-by-step.
-    for (const auto& m : dsp::moduleRegistry())
-        if (m.onId != nullptr && m.onId[0] != '\0')
-            if (auto* pOn = apvts.getParameter (m.onId))
-                pOn->setValueNotifyingHost (0.0f);
+    const auto chainIds = TTMixProcessor::parseChain (preset.order);
 
-    processor.setChain (TTMixProcessor::parseChain (preset.order));
+    // Role defaults start OFFLINE (clean blank slate); selecting a named Preset (Method A)
+    // auto-activates the preset's core modules (leaving Pitch Tune standby so key isn't forced)
+    // so users immediately hear the preset when auditioning.
+    const auto& reg = dsp::moduleRegistry();
+    for (int idx = 0; idx < (int) reg.size(); ++idx)
+    {
+        const auto& m = reg[(size_t) idx];
+        if (m.onId == nullptr || m.onId[0] == '\0')
+            continue;
+        const bool inChain = std::find (chainIds.begin(), chainIds.end(), idx) != chainIds.end();
+        const bool shouldEnable = activateChain && inChain && std::string (m.key) != "tune";
+        if (auto* pOn = apvts.getParameter (m.onId))
+            pOn->setValueNotifyingHost (shouldEnable ? 1.0f : 0.0f);
+    }
+
+    processor.setChain (chainIds);
 }
 
 bool PresetManager::load (const Entry& entry)
@@ -725,7 +736,7 @@ bool PresetManager::load (const Entry& entry)
     {
         if (! juce::isPositiveAndBelow (entry.factoryIndex, (int) factory.size()))
             return false;
-        applyFactory (factory[(size_t) entry.factoryIndex]);
+        applyFactory (factory[(size_t) entry.factoryIndex], true);
     }
     else
     {

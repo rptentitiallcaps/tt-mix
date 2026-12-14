@@ -930,6 +930,7 @@ CookOverlay::CookOverlay (SamplerEditor& e) : editor (e)
         sg.tempo = (double) g.bpm;
         sg.key = g.defaultTonic;
         sg.minor = g.isMinor;
+        sg.genreIndex = juce::jlimit (0, (int) all.size() - 1, recipe);
         editor.proc.kit.setSong (sg);
 
         editor.proc.setRepeatStep (g.repeatStep);

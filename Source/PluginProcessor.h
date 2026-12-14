@@ -318,6 +318,9 @@ private:
   float wetStep = 0.001f;
   int preparedBlock = 0;
   int tuneSlotIndex = -1;
+  int clipperSlotIndex = -1;
+  int limSlotIndex = -1;
+  int ditherSlotIndex = -1;
   std::array<bool, 128> heldNotes{};
   std::array<std::atomic<bool>, 128> uiHeldNotes{};
   std::array<bool, 128> effectiveHeldNotes{};
@@ -331,6 +334,8 @@ private:
   std::array<dsp::Biquad, 6> linkBands;
   std::array<float, 6> linkEnv{};
   std::array<float, 6> linkedVocal{};
+  std::array<dsp::Biquad, InstanceHub::numZoneBands> zoneFilters;
+  std::array<float, InstanceHub::numZoneBands> zoneEnv{};
 
   // ZAI DIEU live capture & audition playback buffers (pre-allocated in
   // prepareToPlay).

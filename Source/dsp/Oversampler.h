@@ -142,4 +142,62 @@ private:
     AllpassChain<3> d2a { kS2A }, d2b { kS2B };
     AllpassChain<6> d1a { kS1A }, d1b { kS1B };
 };
+
+// Stage K1: Windowed Kaiser-Bessel Sinc Resampler (beta = 8.6, 32-tap kernel, >90 dB stopband).
+// Replaces 2-point linear interpolation in Standalone / offline resampling for pristine HF preservation.
+namespace kaiser_resampler
+{
+inline double besselI0 (double x) noexcept
+{
+    double sum = 1.0, term = 1.0;
+    const double halfX = 0.5 * x;
+    for (int k = 1; k <= 20; ++k)
+    {
+        term *= (halfX / (double) k);
+        const double t2 = term * term;
+        sum += t2;
+        if (t2 < 1.0e-15 * sum)
+            break;
+    }
+    return sum;
+}
+
+inline void resampleKaiserSinc (const float* src, int srcLen, double srcSr,
+                                float* dst, int dstLen, double dstSr) noexcept
+{
+    if (src == nullptr || dst == nullptr || srcLen <= 0 || dstLen <= 0 || srcSr <= 0.0 || dstSr <= 0.0)
+        return;
+
+    constexpr int halfWidth = 16;
+    constexpr double beta = 8.6;
+    constexpr double pi = 3.14159265358979323846;
+    const double invI0Beta = 1.0 / besselI0 (beta);
+    const double ratio = dstSr / srcSr;
+    const double cutoff = ratio < 1.0 ? ratio * 0.96 : 0.96;
+
+    for (int i = 0; i < dstLen; ++i)
+    {
+        const double center = (double) i / ratio;
+        const int cIdx = (int) std::floor (center);
+        double acc = 0.0;
+        double wSum = 0.0;
+        for (int k = cIdx - halfWidth + 1; k <= cIdx + halfWidth; ++k)
+        {
+            if (k < 0 || k >= srcLen)
+                continue;
+            const double dx = center - (double) k;
+            const double u = dx / (double) halfWidth;
+            if (std::abs (u) >= 1.0)
+                continue;
+            const double win = besselI0 (beta * std::sqrt (1.0 - u * u)) * invI0Beta;
+            const double arg = pi * cutoff * dx;
+            const double sinc = std::abs (arg) < 1.0e-9 ? cutoff : (std::sin (arg) / (pi * dx));
+            const double w = sinc * win;
+            acc += (double) src[k] * w;
+            wSum += w;
+        }
+        dst[i] = wSum > 1.0e-9 ? (float) (acc / wSum) : 0.0f;
+    }
+}
+} // namespace kaiser_resampler
 } // namespace ttmix::dsp

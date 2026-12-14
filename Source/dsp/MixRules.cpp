@@ -12,7 +12,7 @@ const std::map<std::string, int>& ranks()
 {
     static const std::map<std::string, int> r {
         // Repair: clean before anything makes the noise louder.
-        { "denoise", 0 }, { "gate", 1 }, { "breath", 2 },
+        { "denoise", 0 }, { "gate", 1 }, { "breath", 2 }, { "dereverb", 3 },
         // Pitch: correct on the dry voice, then build voices from it.
         { "tune", 10 }, { "formant", 11 }, { "harmony", 12 }, { "vocoder", 13 },
         // Auto level ride before EQ & compression.
@@ -122,7 +122,7 @@ std::vector<ChainWarning> checkChain (const std::vector<std::string>& keys)
                 out.push_back ({ keys[(size_t) i], "\xc4\x90\xe1\xbb\xa9ng tr\xc6\xb0\xe1\xbb\x9b" "c Comp n\xc3\xaan \xc4\x91u\xc3\xb4i vang b\xe1\xbb\x8b n\xc3\xa9n b\xe1\xba\xb9p. Th\xc6\xb0\xe1\xbb\x9dng \xc4\x91\xe1\xba\xb7t sau Comp." });
 
         for (int i = firstComp + 1; i < n; ++i)
-            if (isOneOf (keys[(size_t) i], { "denoise", "gate", "breath" }))
+            if (isOneOf (keys[(size_t) i], { "denoise", "dereverb", "gate", "breath" }))
                 out.push_back ({ keys[(size_t) i], "N\xc3\xaan \xc4\x91\xe1\xbb\xa9ng tr\xc6\xb0\xe1\xbb\x9b" "c Comp, v\xc3\xac Comp l\xc3\xa0m ti\xe1\xba\xbfng \xe1\xbb\x93n to l\xc3\xaan." });
     }
 
@@ -163,6 +163,7 @@ const std::array<Zone, numZones>& zones()
         { "Tr\xe1\xba\xa7m", 30.0f, 120.0f },
         { "\xe1\xba\xa4m", 120.0f, 250.0f },
         { "\xc4\x90\xe1\xbb\xa5" "c", 250.0f, 500.0f },
+        { "H\xe1\xbb\x99p", 500.0f, 1000.0f },
         { "R\xc3\xb5 l\xe1\xbb\x9di", 1000.0f, 2500.0f },
         { "Ch\xc3\xb3i", 2500.0f, 5000.0f },
         { "X\xc3\xac", 5000.0f, 9000.0f },
@@ -194,37 +195,35 @@ const std::array<float, numZones>& zoneTargets (int role, int instrument, int ge
     // Finished masters, dB per octave. Measured long-term balance of released songs: roughly
     // flat from 120 Hz to 2.5 kHz, then falling about 5 dB per octave; the low end depends on
     // the genre (trap and EDM sit on their subs, rock and ballads keep them back).
+    // 8 zones: low 30-120, warmth 120-250, mud 250-500, boxy 500-1k, clarity 1k-2.5k, harsh 2.5k-5k, sss 5k-9k, air 9k-16k.
     static const std::array<std::array<float, numZones>, numGenres> master { {
-        { -3.0f, 0.0f, -1.0f, -2.0f, -4.0f, -9.0f, -12.0f },  // pop / general
-        { -4.0f, 0.0f, -1.0f, -1.5f, -3.5f, -9.5f, -12.0f },  // cinematic, orchestral hybrid
-        { 0.0f, -2.0f, -4.0f, -4.0f, -6.0f, -10.0f, -13.0f }, // hip-hop / trap
-        { 0.0f, -2.0f, -3.0f, -3.0f, -5.0f, -8.0f, -11.0f },  // EDM / house
-        { -5.0f, -1.0f, 0.0f, -1.0f, -3.0f, -8.0f, -12.0f },  // rock / metal
-        { -7.0f, -1.0f, -1.0f, -2.0f, -4.0f, -9.0f, -12.0f }, // ballad / acoustic
+        { -3.0f, 0.0f, -1.0f, -1.5f, -2.0f, -4.0f, -9.0f, -12.0f },  // pop / general
+        { -4.0f, 0.0f, -1.0f, -1.2f, -1.5f, -3.5f, -9.5f, -12.0f },  // cinematic, orchestral hybrid
+        { 0.0f, -2.0f, -4.0f, -4.0f, -4.0f, -6.0f, -10.0f, -13.0f }, // hip-hop / trap
+        { 0.0f, -2.0f, -3.0f, -3.0f, -3.0f, -5.0f, -8.0f, -11.0f },  // EDM / house
+        { -5.0f, -1.0f, 0.0f, -0.5f, -1.0f, -3.0f, -8.0f, -12.0f },  // rock / metal
+        { -7.0f, -1.0f, -1.0f, -1.5f, -2.0f, -4.0f, -9.0f, -12.0f }, // ballad / acoustic
     } };
-    // dB per octave. Typical finished mixes fall about 3 dB per octave above the low end;
-    // a lead vocal has little real content under 120 Hz.
-    // Zones: low 30-120, warmth 120-250, mud 250-500, clarity 1k-2.5k, harsh 2.5k-5k, sss 5k-9k, air 9k-16k.
-    static const std::array<float, numZones> vocal { -18.0f, 0.0f, -1.0f, -6.0f, -9.0f, -14.0f, -20.0f };
-    static const std::array<float, numZones> mix { 0.0f, -2.0f, -4.0f, -9.0f, -12.0f, -15.0f, -20.0f };
+    static const std::array<float, numZones> vocal { -18.0f, 0.0f, -1.0f, -3.5f, -6.0f, -9.0f, -14.0f, -20.0f };
+    static const std::array<float, numZones> mix { 0.0f, -2.0f, -4.0f, -6.5f, -9.0f, -12.0f, -15.0f, -20.0f };
     static const std::array<std::array<float, numZones>, numInstruments> inst { {
-        { 0.0f, -3.0f, -5.0f, -9.0f, -12.0f, -15.0f, -20.0f },     // general
-        { 0.0f, -4.0f, -10.0f, -14.0f, -13.0f, -17.0f, -24.0f },   // kick: body low, scooped mids, click
-        { -16.0f, -2.0f, -3.0f, -7.0f, -8.0f, -11.0f, -18.0f },    // snare / clap
-        { -30.0f, -26.0f, -20.0f, -12.0f, -6.0f, -3.0f, -5.0f },   // hi-hat / cymbal
-        { -8.0f, -5.0f, -6.0f, -8.0f, -9.0f, -10.0f, -13.0f },     // percussion (shakers to toms and taiko)
-        { 0.0f, -4.0f, -14.0f, -26.0f, -34.0f, -40.0f, -46.0f },   // 808
-        { 0.0f, -3.0f, -12.0f, -22.0f, -30.0f, -38.0f, -44.0f },   // bass
-        { -12.0f, -3.0f, -2.0f, -4.0f, -7.0f, -12.0f, -18.0f },    // electric guitar
-        { -14.0f, -3.0f, -3.0f, -6.0f, -8.0f, -11.0f, -16.0f },    // acoustic guitar
-        { -8.0f, -2.0f, -3.0f, -7.0f, -10.0f, -14.0f, -20.0f },    // piano / keys
-        { -18.0f, -6.0f, -3.0f, -4.0f, -6.0f, -10.0f, -16.0f },    // synth lead
-        { -6.0f, -2.0f, -2.0f, -6.0f, -10.0f, -14.0f, -18.0f },    // pad
-        { -6.0f, -2.0f, -2.0f, -5.0f, -8.0f, -12.0f, -18.0f },     // strings (cello and double bass included)
-        { -14.0f, -4.0f, -2.0f, -2.0f, -5.0f, -10.0f, -18.0f },    // brass (trombone and tuba included)
-        { -16.0f, -8.0f, -4.0f, -2.0f, -5.0f, -9.0f, -15.0f },     // woodwinds (flute to bassoon)
-        { -22.0f, -6.0f, -3.0f, -3.0f, -5.0f, -9.0f, -15.0f },     // Vietnamese folk (dan tranh, dan bau...)
-        { 0.0f, -3.0f, -5.0f, -9.0f, -12.0f, -15.0f, -20.0f },     // sample / fx
+        { 0.0f, -3.0f, -5.0f, -7.0f, -9.0f, -12.0f, -15.0f, -20.0f },     // general
+        { 0.0f, -4.0f, -10.0f, -13.0f, -14.0f, -13.0f, -17.0f, -24.0f },  // kick: body low, scooped mids, click
+        { -16.0f, -2.0f, -3.0f, -5.0f, -7.0f, -8.0f, -11.0f, -18.0f },    // snare / clap
+        { -30.0f, -26.0f, -20.0f, -16.0f, -12.0f, -6.0f, -3.0f, -5.0f },  // hi-hat / cymbal
+        { -8.0f, -5.0f, -6.0f, -7.0f, -8.0f, -9.0f, -10.0f, -13.0f },     // percussion
+        { 0.0f, -4.0f, -14.0f, -20.0f, -26.0f, -34.0f, -40.0f, -46.0f },  // 808
+        { 0.0f, -3.0f, -12.0f, -17.0f, -22.0f, -30.0f, -38.0f, -44.0f },  // bass
+        { -12.0f, -3.0f, -2.0f, -3.0f, -4.0f, -7.0f, -12.0f, -18.0f },    // electric guitar
+        { -14.0f, -3.0f, -3.0f, -4.5f, -6.0f, -8.0f, -11.0f, -16.0f },    // acoustic guitar
+        { -8.0f, -2.0f, -3.0f, -5.0f, -7.0f, -10.0f, -14.0f, -20.0f },    // piano / keys
+        { -18.0f, -6.0f, -3.0f, -3.5f, -4.0f, -6.0f, -10.0f, -16.0f },    // synth lead
+        { -6.0f, -2.0f, -2.0f, -4.0f, -6.0f, -10.0f, -14.0f, -18.0f },    // pad
+        { -6.0f, -2.0f, -2.0f, -3.5f, -5.0f, -8.0f, -12.0f, -18.0f },     // strings
+        { -14.0f, -4.0f, -2.0f, -2.0f, -2.0f, -5.0f, -10.0f, -18.0f },    // brass
+        { -16.0f, -8.0f, -4.0f, -3.0f, -2.0f, -5.0f, -9.0f, -15.0f },     // woodwinds
+        { -22.0f, -6.0f, -3.0f, -3.0f, -3.0f, -5.0f, -9.0f, -15.0f },     // Vietnamese folk
+        { 0.0f, -3.0f, -5.0f, -7.0f, -9.0f, -12.0f, -15.0f, -20.0f },     // sample / fx
     } };
     switch (role)
     {
