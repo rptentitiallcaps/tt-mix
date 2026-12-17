@@ -171,6 +171,15 @@ public:
         state->instances[slot].trackName[sizeof (state->instances[slot].trackName) - 1] = '\0';
     }
 
+    // Heartbeat only (message thread), so an instance whose host is not
+    // processing audio keeps its slot and stays visible to the MCP server.
+    void touch (int slot) noexcept
+    {
+        if (state == nullptr || slot < 0 || slot >= kMaxInstances)
+            return;
+        state->instances[slot].heartbeatMs.store (nowMs(), std::memory_order_release);
+    }
+
     void updateTelemetry (int slot, int role, int busGroup, float lufs, float peakDb,
                           bool spaceOn, float sx, float sy, float sz, float bpm, bool playing) noexcept
     {
