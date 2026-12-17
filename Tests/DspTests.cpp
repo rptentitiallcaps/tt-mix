@@ -3491,8 +3491,338 @@ static void runStageJ4SanitizerTests()
     }
 }
 
+#if defined(_MSC_VER)
+__declspec(noinline)
+#endif
+static void runBenchAndChaosTests (bool runBench, bool runChaos)
+{
+    using namespace ttmix::dsp;
+    using namespace ttmix::sampler;
+    using Clock = std::chrono::steady_clock;
+    constexpr double fs = 48000.0;
+    constexpr int blk = 256;
+    constexpr double rtBudgetUs = (double) blk * 1.0e6 / fs; // 5333.33 us
+
+    auto makeToneBuf = [] (int n, float hz = 220.0f) {
+        std::vector<float> buf ((size_t) n);
+        for (int i = 0; i < n; ++i)
+            buf[(size_t) i] = 0.45f * std::sin (6.2831853f * hz * (float) i / 48000.0f)
+                            + 0.20f * std::sin (6.2831853f * hz * 3.0f * (float) i / 48000.0f);
+        return buf;
+    };
+
+    if (runBench)
+    {
+        std::printf ("=== REAL DSP BENCHMARK (48 kHz, block=%d, RT budget=%.1f us/blk) ===\n", blk, rtBudgetUs);
+
+        // B1: BAT2 SamplerEngine 16 stereo voices pitched +7 semitones (sinc16 hot path!)
+        {
+            auto wave = makeToneBuf (96000, 110.0f);
+            auto smp = makeSample (wave, fs);
+            auto eng = std::make_unique<SamplerEngine>();
+            eng->prepare (fs);
+            auto snap = std::make_unique<KitSnapshot>();
+            for (int p = 0; p < 16; ++p)
+            {
+                snap->samples[(size_t) p] = smp.get();
+                snap->pads[(size_t) p].oneShot = true;
+                snap->pads[(size_t) p].tune = 7.0f;
+                snap->pads[(size_t) p].cutoffHz = 12000.0f;
+                snap->pads[(size_t) p].resonance = 0.25f;
+            }
+            eng->setSnapshot (snap.get());
+            std::vector<float> outL (blk, 0.0f), outR (blk, 0.0f);
+            float* outPtrs[2] = { outL.data(), outR.data() };
+            for (int p = 0; p < 16; ++p) eng->noteOn (p, 0.85f);
+            // warmup
+            eng->render (outPtrs, 1, blk);
+            const int iters = 200;
+            const auto t0 = Clock::now();
+            for (int it = 0; it < iters; ++it)
+                eng->render (outPtrs, 1, blk);
+            const double us = std::chrono::duration<double, std::micro> (Clock::now() - t0).count() / (double) iters;
+            std::printf ("[BENCH B1] BAT2 SamplerEngine (16 voices +7st sinc + SVF): %.1f us/blk (RTF=%.2f%%)\n", us, 100.0 * us / rtBudgetUs);
+        }
+
+        // B2: BAT1 PitchDetector (pYIN) on 2s vocal sweep
+        {
+            PitchDetector pd;
+            pd.prepare (fs);
+            auto sig = makeToneBuf (96000, 220.0f);
+            const auto t0 = Clock::now();
+            for (int i = 0; i < (int) sig.size(); ++i)
+                pd.push (sig[(size_t) i]);
+            const double totalMs = std::chrono::duration<double, std::milli> (Clock::now() - t0).count();
+            const double usPerBlk = totalMs * 1000.0 / (96000.0 / (double) blk);
+            std::printf ("[BENCH B2] BAT1 PitchDetector (pYIN 2.0s audio): %.2f ms total (%.1f us/blk, RTF=%.2f%%)\n", totalMs, usPerBlk, 100.0 * usPerBlk / rtBudgetUs);
+        }
+
+        // B3: BAT1 Saturation Tube ADAA2 4x OS
+        {
+            const int idx = moduleIndexForKey ("sat");
+            auto mod = moduleRegistry()[(size_t) idx].create();
+            mod->prepare (fs, blk, 2);
+            std::array<float, maxFxParams> v {};
+            const auto& ps = moduleRegistry()[(size_t) idx].params;
+            for (size_t j = 0; j < ps.size(); ++j) v[j] = ps[j].def;
+            v[0] = 14.0f; // drive
+            v[1] = 1.0f;  // Tube
+            auto inL = makeToneBuf (blk, 220.0f), inR = makeToneBuf (blk, 330.0f);
+            std::vector<float> wl (blk), wr (blk);
+            ProcessContext ctx;
+            const int iters = 400;
+            const auto t0 = Clock::now();
+            for (int it = 0; it < iters; ++it)
+            {
+                std::memcpy (wl.data(), inL.data(), blk * sizeof (float));
+                std::memcpy (wr.data(), inR.data(), blk * sizeof (float));
+                float* chs[2] = { wl.data(), wr.data() };
+                mod->process (v.data(), ctx, chs, 2, blk);
+            }
+            const double us = std::chrono::duration<double, std::micro> (Clock::now() - t0).count() / (double) iters;
+            std::printf ("[BENCH B3] BAT1 Saturation (Tube ADAA2 4xOS): %.1f us/blk (RTF=%.2f%%)\n", us, 100.0 * us / rtBudgetUs);
+        }
+
+        // B4: BAT1 EqModule Linear-Phase 2048-tap
+        {
+            EqModule eq;
+            eq.prepare (fs);
+            EqModule::Settings s {};
+            for (int b = 0; b < EqModule::numBands; ++b)
+                s[(size_t) b] = { true, 100.0f * (float) (b + 1), (b % 2 == 0 ? 3.0f : -2.5f), 1.2f };
+            eq.setTarget (s);
+            eq.setExtra (0, 0.0f, 0.0f, true); // linearPhase = true
+            auto inL = makeToneBuf (blk, 220.0f), inR = makeToneBuf (blk, 330.0f);
+            std::vector<float> wl (blk), wr (blk);
+            float* warm[2] = { wl.data(), wr.data() };
+            eq.process (warm, 2, blk);
+            const int iters = 300;
+            const auto t0 = Clock::now();
+            for (int it = 0; it < iters; ++it)
+            {
+                std::memcpy (wl.data(), inL.data(), blk * sizeof (float));
+                std::memcpy (wr.data(), inR.data(), blk * sizeof (float));
+                float* chs[2] = { wl.data(), wr.data() };
+                eq.process (chs, 2, blk);
+            }
+            const double us = std::chrono::duration<double, std::micro> (Clock::now() - t0).count() / (double) iters;
+            std::printf ("[BENCH B4] BAT1 EqModule (Linear-Phase 2048-tap): %.1f us/blk (RTF=%.2f%%)\n", us, 100.0 * us / rtBudgetUs);
+        }
+
+        // B5: BAT1 Compressor + Limiter 4xOS
+        {
+            Compressor comp;
+            comp.prepare (fs);
+            Compressor::Params cp;
+            cp.thresholdDb = -18.0f; cp.ratio = 4.0f; cp.circuit = Compressor::Circuit::VariMu;
+            comp.setParams (cp);
+            Limiter lim;
+            lim.prepare (fs, 2);
+            Limiter::Params lp;
+            lp.enabled = true; lp.inputGainDb = 6.0f; lp.ceilingDb = -1.0f;
+            lim.setParams (lp);
+            auto inL = makeToneBuf (blk, 220.0f), inR = makeToneBuf (blk, 330.0f);
+            std::vector<float> wl (blk), wr (blk);
+            const int iters = 400;
+            const auto t0 = Clock::now();
+            for (int it = 0; it < iters; ++it)
+            {
+                std::memcpy (wl.data(), inL.data(), blk * sizeof (float));
+                std::memcpy (wr.data(), inR.data(), blk * sizeof (float));
+                float* chs[2] = { wl.data(), wr.data() };
+                comp.process (chs, 2, blk);
+                lim.process (chs, 2, blk);
+            }
+            const double us = std::chrono::duration<double, std::micro> (Clock::now() - t0).count() / (double) iters;
+            std::printf ("[BENCH B5] BAT1 Compressor + Limiter 4xOS: %.1f us/blk (RTF=%.2f%%)\n", us, 100.0 * us / rtBudgetUs);
+        }
+    }
+
+    if (runChaos)
+    {
+        std::printf ("=== CHAOS ENGINEERING SUITE (C1-C8) ===\n");
+
+        // C1: Audio Poisoning (NaN, +Inf, -Inf, subnormal, +-1e6) across all 35 BAT1 modules
+        {
+            const auto& reg = moduleRegistry();
+            int poisonedLeaks = 0;
+            for (size_t i = 0; i < reg.size(); ++i)
+            {
+                auto mod = reg[i].create();
+                mod->prepare (fs, blk, 2);
+                std::array<float, maxFxParams> v {};
+                for (size_t j = 0; j < reg[i].params.size(); ++j) v[j] = reg[i].params[j].def;
+                std::vector<float> bl (blk, 0.0f), br (blk, 0.0f);
+                bl[0] = std::numeric_limits<float>::quiet_NaN();
+                br[1] = std::numeric_limits<float>::infinity();
+                bl[2] = -std::numeric_limits<float>::infinity();
+                br[3] = 1.0e-40f;
+                bl[4] = 1.0e6f;
+                br[5] = -1.0e6f;
+                for (int k = 6; k < blk; ++k) { bl[(size_t) k] = 0.25f; br[(size_t) k] = -0.25f; }
+                float* chs[2] = { bl.data(), br.data() };
+                ProcessContext ctx;
+                mod->process (v.data(), ctx, chs, 2, blk);
+                // Follow with 4 clean blocks to check self-recovery
+                for (int c = 0; c < 4; ++c)
+                {
+                    std::fill (bl.begin(), bl.end(), 0.1f);
+                    std::fill (br.begin(), br.end(), 0.1f);
+                    mod->process (v.data(), ctx, chs, 2, blk);
+                }
+                if (! bufferIsFinite (chs, 2, blk))
+                {
+                    ++poisonedLeaks;
+                    std::printf ("  [CHAOS C1 LEAK] module=%s remained non-finite after poison\n", reg[i].key);
+                }
+            }
+            std::printf ("[CHAOS C1] Audio Poisoning across %zu BAT1 modules: leaks=%d\n", reg.size(), poisonedLeaks);
+            check (poisonedLeaks == 0, "Chaos C1 Gate: All 35 BAT1 modules recover cleanly from NaN/Inf/+-1e6 poison", (double) poisonedLeaks);
+        }
+
+        // C2: Buffer-size jitter (1, 3, 7, 16, 63, 127, 256, 513) & SR switches
+        {
+            const int sizes[8] = { 1, 3, 7, 16, 63, 127, 256, 513 };
+            const double srs[3] = { 44100.0, 96000.0, 48000.0 };
+            EqModule eq;
+            Compressor comp;
+            Limiter lim;
+            bool ok = true;
+            for (double sr : srs)
+            {
+                eq.prepare (sr);
+                comp.prepare (sr);
+                lim.prepare (sr, 2);
+                for (int sz : sizes)
+                {
+                    std::vector<float> bl ((size_t) sz, 0.3f), br ((size_t) sz, -0.3f);
+                    float* chs[2] = { bl.data(), br.data() };
+                    eq.process (chs, 2, sz);
+                    comp.process (chs, 2, sz);
+                    lim.process (chs, 2, sz);
+                    if (! bufferIsFinite (chs, 2, sz)) ok = false;
+                }
+            }
+            check (ok, "Chaos C2 Gate: Buffer-size jitter (1..513) & SR switches stay finite", ok ? 1.0 : 0.0);
+        }
+
+        // C4: Hostile DAW Clock / PPQ Chaos on PatternPlayer
+        {
+            PatternPlayer pp;
+            PatternBank bank;
+            bank.slots[0].numSteps = 16; bank.slots[0].numRows = 4;
+            for (int r = 0; r < 4; ++r)
+                for (int s = 0; s < 16; ++s)
+                    bank.slots[0].rows[(size_t) r].vel[(size_t) s] = (uint8_t) ((s % 2 == 0) ? 100 : 0);
+            int totalHits = 0;
+            const double badPpqs[5] = { -10.0, 8.5, 0.0, 0.0, 100000.0 };
+            const double badBpms[5] = { 20.0, 999.0, 120.0, 0.0, 400.0 };
+            for (int k = 0; k < 5; ++k)
+            {
+                pp.processBank (bank, 0, true, blk, fs, badBpms[k], badPpqs[k], 0.0f,
+                                [&] (const PatternEvent&) { ++totalHits; });
+            }
+            check (totalHits >= 0 && totalHits < 500, "Chaos C4 Gate: PatternPlayer bounded under hostile PPQ/BPM", (double) totalHits);
+        }
+
+        // C5: 64-voice Polyphony Torture on BAT2 SamplerEngine (0 heap alloc, finite)
+        {
+            auto wave = makeToneBuf (48000, 140.0f);
+            auto smp = makeSample (wave, fs);
+            auto eng = std::make_unique<SamplerEngine>();
+            eng->prepare (fs);
+            auto snap = std::make_unique<KitSnapshot>();
+            for (int p = 0; p < 16; ++p)
+            {
+                snap->samples[(size_t) p] = smp.get();
+                snap->pads[(size_t) p].oneShot = true;
+                snap->pads[(size_t) p].tune = 12.0f;
+                snap->pads[(size_t) p].cutoffHz = 8000.0f;
+            }
+            eng->setSnapshot (snap.get());
+            std::vector<float> outL (blk, 0.0f), outR (blk, 0.0f);
+            float* outPtrs[2] = { outL.data(), outR.data() };
+            size_t allocs = 0;
+            bool finite = true;
+            const auto t0 = Clock::now();
+            {
+                ScopedAudioAllocGuard guard;
+                for (int v = 0; v < 64; ++v) eng->noteOn (v % 16, 0.8f);
+                for (int b = 0; b < 16; ++b)
+                {
+                    eng->render (outPtrs, 1, blk);
+                    if (! bufferIsFinite (outPtrs, 2, blk)) finite = false;
+                }
+                allocs = gAudioAllocCount;
+            }
+            const double us = std::chrono::duration<double, std::micro> (Clock::now() - t0).count() / 16.0;
+            std::printf ("[CHAOS C5] BAT2 64-voice +12st torture: %.1f us/blk (RTF=%.2f%%), allocs=%zu, finite=%d\n",
+                         us, 100.0 * us / rtBudgetUs, allocs, finite ? 1 : 0);
+            check (finite && allocs == 0, "Chaos C5 Gate: BAT2 64-voice +12st torture finite with 0 allocs", (double) allocs);
+        }
+
+        // C3: Extreme Parameter Thrashing (min <-> max every block across key BAT1 modules)
+        {
+            const char* keys[5] = { "sat", "reverb", "deess", "comp", "air" };
+            bool allOk = true;
+            uint32_t rng = 0x9E3779B9u;
+            auto nextF = [&] { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return (float) (rng & 0xFFFFu) / 65535.0f; };
+            for (const char* k : keys)
+            {
+                const int idx = moduleIndexForKey (k);
+                if (idx < 0) continue;
+                auto mod = moduleRegistry()[(size_t) idx].create();
+                mod->prepare (fs, blk, 2);
+                const auto& ps = moduleRegistry()[(size_t) idx].params;
+                std::array<float, maxFxParams> v {};
+                std::vector<float> bl (blk), br (blk);
+                ProcessContext ctx;
+                for (int it = 0; it < 60; ++it)
+                {
+                    for (size_t j = 0; j < ps.size(); ++j)
+                        v[j] = (nextF() > 0.5f) ? ps[j].max : ps[j].min;
+                    for (int i = 0; i < blk; ++i) { bl[(size_t) i] = 0.4f * std::sin (0.1f * (float) i); br[(size_t) i] = -bl[(size_t) i]; }
+                    float* chs[2] = { bl.data(), br.data() };
+                    mod->process (v.data(), ctx, chs, 2, blk);
+                    if (! bufferIsFinite (chs, 2, blk)) allOk = false;
+                }
+            }
+            check (allOk, "Chaos C3 Gate: Extreme min/max parameter thrashing stays finite", allOk ? 1.0 : 0.0);
+        }
+
+        // C8 + Differential Accuracy Gate: FastMath max error < 0.002 dB
+        {
+            double maxDbErr = 0.0;
+            for (int i = -960; i <= 240; ++i)
+            {
+                const float db = (float) i * 0.1f;
+                const float refG = std::pow (10.0f, db * 0.05f);
+                const float fastG = fastDbToGain (db);
+                const double errDb = std::abs (20.0 * std::log10 (std::max (1.0e-12, (double) fastG / (double) refG)));
+                maxDbErr = std::max (maxDbErr, errDb);
+                const float backDb = fastGainToDb (refG);
+                if (db >= -90.0f)
+                    maxDbErr = std::max (maxDbErr, std::abs ((double) backDb - (double) db));
+            }
+            std::printf ("[DIFF ACCURACY] FastMath fastDbToGain/fastGainToDb max error = %.5f dB (gate < 0.002 dB)\n", maxDbErr);
+            check (maxDbErr < 0.002, "Differential Gate: FastMath dB accuracy < 0.002 dB across -90..+24 dB", maxDbErr);
+        }
+    }
+}
+
 int main (int argc, char** argv)
 {
+    if (argc > 1 && (std::strcmp (argv[1], "--bench") == 0 || std::strcmp (argv[1], "--chaos") == 0))
+    {
+        bool doBench = false, doChaos = false;
+        for (int i = 1; i < argc; ++i)
+        {
+            if (std::strcmp (argv[i], "--bench") == 0) doBench = true;
+            if (std::strcmp (argv[i], "--chaos") == 0) doChaos = true;
+        }
+        runBenchAndChaosTests (doBench, doChaos);
+        return failures == 0 ? 0 : 1;
+    }
     if (argc > 1 && std::strcmp (argv[1], "--dump") == 0)
     {
         for (const auto& m : ttmix::dsp::moduleRegistry())

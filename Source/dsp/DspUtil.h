@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Biquad.h"
+#include "FastMath.h"
 #include "ModuleApi.h"
 
 #include <algorithm>
@@ -13,8 +14,8 @@ namespace ttmix::dsp
 constexpr float kPi = 3.14159265358979f;
 constexpr float kTwoPi = 6.28318530717959f;
 
-inline float dbToGain (float db) noexcept { return std::pow (10.0f, db * 0.05f); }
-inline float gainToDb (float g, float floor = -120.0f) noexcept { return g > 1.0e-6f ? 20.0f * std::log10 (g) : floor; }
+inline float dbToGain (float db) noexcept { return fastDbToGain (db); }
+inline float gainToDb (float g, float floor = -120.0f) noexcept { return g > 1.0e-6f ? fastGainToDb (g) : floor; }
 inline float clampf (float v, float lo, float hi) noexcept { return std::min (hi, std::max (lo, v)); }
 inline bool isOn (float v) noexcept { return v > 0.5f; }
 inline int choiceIndex (float v, int count) noexcept { return std::clamp ((int) std::lround (v), 0, std::max (0, count - 1)); }
@@ -55,9 +56,10 @@ struct EnvFollower
     }
     float process (float x) noexcept
     {
-        const float a = std::abs (x);
+        if (! std::isfinite (x)) x = 0.0f;
+        const float a = std::min (64.0f, std::abs (x));
         env += (a > env ? att : rel) * (a - env);
-        if (env < 1.0e-18f) env = 0.0f;
+        if (! std::isfinite (env) || env < 1.0e-18f) env = 0.0f;
         return env;
     }
 };
@@ -75,9 +77,15 @@ struct Biquad
     void reset() noexcept { s1 = s2 = 0.0f; }
     float process (float x) noexcept
     {
+        if (! std::isfinite (x)) x = 0.0f;
         const float y = b0 * x + s1;
         s1 = b1 * x - a1 * y + s2;
         s2 = b2 * x - a2 * y;
+        if (! std::isfinite (s1) || ! std::isfinite (s2))
+        {
+            s1 = s2 = 0.0f;
+            return 0.0f;
+        }
         if (std::abs (s1) < 1.0e-18f) s1 = 0.0f;
         if (std::abs (s2) < 1.0e-18f) s2 = 0.0f;
         return y;
@@ -103,11 +111,17 @@ struct Svf
     void reset() noexcept { ic1 = ic2 = 0.0f; }
     void process (float x) noexcept
     {
+        if (! std::isfinite (x)) x = 0.0f;
         const float v3 = x - ic2;
         const float v1 = a1 * ic1 + a2 * v3;
         const float v2 = ic2 + a2 * ic1 + a3 * v3;
         ic1 = 2.0f * v1 - ic1;
         ic2 = 2.0f * v2 - ic2;
+        if (! std::isfinite (ic1) || ! std::isfinite (ic2))
+        {
+            ic1 = ic2 = lp = bp = hp = 0.0f;
+            return;
+        }
         if (std::abs (ic1) < 1.0e-18f) ic1 = 0.0f;
         if (std::abs (ic2) < 1.0e-18f) ic2 = 0.0f;
         lp = v2;
@@ -124,9 +138,10 @@ struct DcBlocker
     void reset() noexcept { x1 = y1 = 0.0f; }
     float process (float x) noexcept
     {
+        if (! std::isfinite (x)) x = 0.0f;
         const float y = x - x1 + r * y1;
         x1 = x;
-        y1 = std::abs (y) < 1.0e-18f ? 0.0f : y;
+        y1 = (! std::isfinite (y) || std::abs (y) < 1.0e-18f) ? 0.0f : y;
         return y1;
     }
 };
@@ -145,7 +160,7 @@ public:
         write = 0;
     }
     void reset() noexcept { std::fill (buffer.begin(), buffer.end(), 0.0f); write = 0; }
-    void push (float x) noexcept { buffer[(size_t) write] = x; write = (write + 1) & mask; }
+    void push (float x) noexcept { buffer[(size_t) write] = std::isfinite (x) ? std::clamp (x, -64.0f, 64.0f) : 0.0f; write = (write + 1) & mask; }
     int maxDelay() const noexcept { return mask - 3; }
 
     // Delay of 0 returns the sample pushed last.

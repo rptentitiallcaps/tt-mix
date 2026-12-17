@@ -395,6 +395,7 @@ public:
     }
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
+        sanitizeBuffer (ch, nch, n);
         const int engMode = choiceIndex (v[engine], 4); // 0=FDN 16, 1=IR Plate, 2=IR Hall, 3=IR WoodRoom
         if (engMode > 0)
         {

@@ -21,7 +21,80 @@ void PitchDetector::prepare (double sr, bool lowLatency)
     mask = s - 1;
     frame.assign ((size_t) (window + tauMax + 2), 0.0f);
     diff.assign ((size_t) (tauMax + 2), 0.0f);
+
+    // Pre-allocate O(N log N) FFT YIN buffers & twiddle LUT (0 heap alloc on audio thread).
+    fftN = s;
+    prefixSq.assign ((size_t) (window + tauMax + 3), 0.0);
+    fftRe.assign ((size_t) fftN, 0.0f);
+    fftIm.assign ((size_t) fftN, 0.0f);
+    fftOutRe.assign ((size_t) fftN, 0.0f);
+    fftOutIm.assign ((size_t) fftN, 0.0f);
+    twRe.assign ((size_t) (fftN / 2), 0.0f);
+    twIm.assign ((size_t) (fftN / 2), 0.0f);
+    bitRev.assign ((size_t) fftN, 0);
+    int logN = 0;
+    for (int t = fftN; t > 1; t >>= 1) ++logN;
+    for (int i = 0; i < fftN; ++i)
+    {
+        int r = 0;
+        for (int b = 0; b < logN; ++b)
+            if (i & (1 << b)) r |= 1 << (logN - 1 - b);
+        bitRev[(size_t) i] = r;
+    }
+    constexpr double twoPi = 6.283185307179586476925;
+    for (int k = 0; k < fftN / 2; ++k)
+    {
+        const double ang = -twoPi * (double) k / (double) fftN;
+        twRe[(size_t) k] = (float) std::cos (ang);
+        twIm[(size_t) k] = (float) std::sin (ang);
+    }
     reset();
+}
+
+void PitchDetector::fftRadix2 (float* re, float* im, bool inverse) const noexcept
+{
+    const int n = fftN;
+    for (int i = 0; i < n; ++i)
+    {
+        const int j = bitRev[(size_t) i];
+        if (i < j)
+        {
+            std::swap (re[i], re[j]);
+            std::swap (im[i], im[j]);
+        }
+    }
+    const float invSign = inverse ? -1.0f : 1.0f;
+    for (int len = 2; len <= n; len <<= 1)
+    {
+        const int half = len >> 1;
+        const int step = n / len;
+        for (int i = 0; i < n; i += len)
+        {
+            for (int j = 0; j < half; ++j)
+            {
+                const int twIdx = j * step;
+                const float wr = twRe[(size_t) twIdx];
+                const float wi = invSign * twIm[(size_t) twIdx];
+                const int u = i + j;
+                const int v = u + half;
+                const float tr = re[v] * wr - im[v] * wi;
+                const float ti = re[v] * wi + im[v] * wr;
+                re[v] = re[u] - tr;
+                im[v] = im[u] - ti;
+                re[u] += tr;
+                im[u] += ti;
+            }
+        }
+    }
+    if (inverse)
+    {
+        const float invN = 1.0f / (float) n;
+        for (int i = 0; i < n; ++i)
+        {
+            re[i] *= invN;
+            im[i] *= invN;
+        }
+    }
 }
 
 void PitchDetector::reset() noexcept
@@ -94,19 +167,43 @@ void PitchDetector::analyse() noexcept
         return;
     }
 
-    // Difference function and cumulative mean normalised difference (YIN).
+    // O(N log N) exact YIN difference function: d(tau) = E0 + E(tau) - 2 * r(tau)
+    // Packs a[0..window-1] in Re and b[0..len-1] in Im of a SINGLE forward FFT, then 1 IFFT!
+    prefixSq[0] = 0.0;
+    for (int i = 0; i < len; ++i)
+        prefixSq[(size_t) (i + 1)] = prefixSq[(size_t) i] + (double) frame[(size_t) i] * (double) frame[(size_t) i];
+
+    std::fill (fftRe.begin(), fftRe.end(), 0.0f);
+    std::fill (fftIm.begin(), fftIm.end(), 0.0f);
+    for (int i = 0; i < window; ++i) fftRe[(size_t) i] = frame[(size_t) i];
+    for (int i = 0; i < len; ++i)    fftIm[(size_t) i] = frame[(size_t) i];
+
+    fftRadix2 (fftRe.data(), fftIm.data(), false);
+
+    // Unpack A[k] and B[k] from Z[k] = FFT(a + j*b), compute conj(A[k]) * B[k] -> cross-correlation r(tau).
+    const int n = fftN;
+    for (int k = 0; k < n; ++k)
+    {
+        const int nk = (n - k) & (n - 1);
+        const float zr = fftRe[(size_t) k],  zi = fftIm[(size_t) k];
+        const float nr = fftRe[(size_t) nk], ni = fftIm[(size_t) nk];
+        const float ar = 0.5f * (zr + nr);
+        const float ai = 0.5f * (zi - ni);
+        const float br = 0.5f * (zi + ni);
+        const float bi = 0.5f * (nr - zr);
+        // conj(A) * B = (ar - j*ai) * (br + j*bi)
+        fftOutRe[(size_t) k] = ar * br + ai * bi;
+        fftOutIm[(size_t) k] = ar * bi - ai * br;
+    }
+    fftRadix2 (fftOutRe.data(), fftOutIm.data(), true);
+
+    const double e0 = prefixSq[(size_t) window];
     diff[0] = 1.0f;
     double running = 0.0;
     for (int tau = 1; tau <= tauMax; ++tau)
     {
-        double d = 0.0;
-        const float* a = frame.data();
-        const float* b = frame.data() + tau;
-        for (int j = 0; j < window; ++j)
-        {
-            const float e = a[j] - b[j];
-            d += (double) e * e;
-        }
+        const double eTau = prefixSq[(size_t) (tau + window)] - prefixSq[(size_t) tau];
+        const double d = std::max (0.0, e0 + eTau - 2.0 * (double) fftOutRe[(size_t) tau]);
         running += d;
         diff[(size_t) tau] = running > 0.0 ? (float) (d * tau / running) : 1.0f;
     }

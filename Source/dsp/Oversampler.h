@@ -74,6 +74,12 @@ public:
     template <typename Fn>
     double processSample (double x, Fn&& fn) noexcept
     {
+        if (! std::isfinite (x))
+            x = 0.0;
+        else if (x > 64.0)
+            x = 64.0;
+        else if (x < -64.0)
+            x = -64.0;
         // 1x -> 2x
         const double m0 = u1a.process (x);
         const double m1 = u1b.process (x);
@@ -89,7 +95,13 @@ public:
         const double r1 = 0.5 * (d2b.process (s2) + d2a.process (s3));
 
         // 2x -> 1x
-        return 0.5 * (d1b.process (r0) + d1a.process (r1));
+        const double out = 0.5 * (d1b.process (r0) + d1a.process (r1));
+        if (! std::isfinite (out))
+        {
+            reset();
+            return 0.0;
+        }
+        return out;
     }
 
 private:

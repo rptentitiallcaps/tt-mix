@@ -50,6 +50,29 @@ double EqModule::magnitudeDb (const Settings& s, double sr, double freq) noexcep
 
 void EqModule::fftInPlace (std::complex<double>* data, int n, bool inverse) noexcept
 {
+    // Precomputed twiddle table up to 4096 (zero runtime std::cos/std::sin inside butterfly!).
+    struct TwiddleCache
+    {
+        enum { kMaxN = 4096 };
+        double cosT[kMaxN / 2] {};
+        double sinT[kMaxN / 2] {};
+        TwiddleCache() noexcept
+        {
+            constexpr double twoPi = 6.283185307179586476925;
+            for (int k = 0; k < kMaxN / 2; ++k)
+            {
+                const double ang = twoPi * (double) k / (double) kMaxN;
+                cosT[k] = std::cos (ang);
+                sinT[k] = std::sin (ang);
+            }
+        }
+        static const TwiddleCache& get() noexcept
+        {
+            static const TwiddleCache c;
+            return c;
+        }
+    };
+
     for (int i = 1, j = 0; i < n; ++i)
     {
         int bit = n >> 1;
@@ -60,22 +83,44 @@ void EqModule::fftInPlace (std::complex<double>* data, int n, bool inverse) noex
             std::swap (data[i], data[j]);
     }
 
-    constexpr double twoPi = 6.283185307179586476925;
+    const auto& tw = TwiddleCache::get();
+    const double sign = inverse ? 1.0 : -1.0;
+    const bool useCache = (n <= TwiddleCache::kMaxN);
     for (int len = 2; len <= n; len <<= 1)
     {
-        const double ang = (inverse ? twoPi : -twoPi) / (double) len;
-        const std::complex<double> wlen (std::cos (ang), std::sin (ang));
-        for (int i = 0; i < n; i += len)
+        const int half = len >> 1;
+        if (useCache)
         {
-            std::complex<double> w (1.0, 0.0);
-            const int half = len >> 1;
-            for (int j = 0; j < half; ++j)
+            const int stride = TwiddleCache::kMaxN / len;
+            for (int i = 0; i < n; i += len)
             {
-                const auto u = data[i + j];
-                const auto v = data[i + j + half] * w;
-                data[i + j] = u + v;
-                data[i + j + half] = u - v;
-                w *= wlen;
+                for (int j = 0; j < half; ++j)
+                {
+                    const int idx = j * stride;
+                    const std::complex<double> w (tw.cosT[idx], sign * tw.sinT[idx]);
+                    const auto u = data[i + j];
+                    const auto v = data[i + j + half] * w;
+                    data[i + j] = u + v;
+                    data[i + j + half] = u - v;
+                }
+            }
+        }
+        else
+        {
+            constexpr double twoPi = 6.283185307179586476925;
+            const double ang = (inverse ? twoPi : -twoPi) / (double) len;
+            const std::complex<double> wlen (std::cos (ang), std::sin (ang));
+            for (int i = 0; i < n; i += len)
+            {
+                std::complex<double> w (1.0, 0.0);
+                for (int j = 0; j < half; ++j)
+                {
+                    const auto u = data[i + j];
+                    const auto v = data[i + j + half] * w;
+                    data[i + j] = u + v;
+                    data[i + j + half] = u - v;
+                    w *= wlen;
+                }
             }
         }
     }
