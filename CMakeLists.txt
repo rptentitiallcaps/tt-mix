@@ -33,6 +33,8 @@ else()
 endif()
 
 set(TTMIX_DSP_SOURCES
+    Source/dsp/FastMath.h
+    Source/dsp/SimdKernels.h
     Source/dsp/Biquad.h
     Source/dsp/EqModule.h
     Source/dsp/EqModule.cpp

@@ -8,52 +8,98 @@ namespace ttmix::dsp
 {
 namespace
 {
-double logCosh (double x) noexcept
+// Precomputed 1024-entry Cubic Hermite LUT for tanh / logCosh (F1) / tanhF2 (F2) on [0, 6].
+// Because F1' = tanh and F2' = F1 are known analytically, Cubic Hermite error is O(h^4) < 1e-11
+// (<-220 dB) with ZERO runtime std::log / std::exp / 28-term dilog loops on the 4x OS hot path!
+struct TanhAdaaLut
 {
-    const double a = std::abs (x);
-    if (a < 0.05)
-    {
-        const double x2 = a * a;
-        return x2 * (0.5 + x2 * (-1.0 / 12.0 + x2 * (1.0 / 45.0 - x2 * (17.0 / 2520.0))));
-    }
-    return a + std::log1p (std::exp (-2.0 * a)) - 0.6931471805599453;
-}
+    static constexpr int kN = 1024;
+    static constexpr double kMaxX = 6.0;
+    static constexpr double kH = kMaxX / (double) kN;
+    static constexpr double kInvH = (double) kN / kMaxX;
+    static constexpr double kLn2 = 0.693147180559945309417;
+    static constexpr double kPi2Over24 = 0.411233516712056609118;
 
-// Dilogarithm Li_2(z) for z in [-1, 0) to full IEEE-754 double precision via
-// Landen identity: Li_2(z) = -Li_2(-z / (1 - z)) - 0.5 * ln(1 - z)^2.
-double dilogNeg (double z) noexcept
-{
-    if (z >= 0.0)
-        return 0.0;
-    const double omz = 1.0 - z;
-    const double w = -z / omz; // in (0, 0.5]
-    double sum = 0.0;
-    double p = w;
-    for (int k = 1; k <= 28; ++k)
+    double f0[kN + 1] {}; // tanh(x)
+    double f1[kN + 1] {}; // log(cosh(x))
+    double f2[kN + 1] {}; // int_0^x log(cosh(t)) dt
+
+    static double exactDilogNeg (double z) noexcept
     {
-        sum += p / (double) (k * k);
-        p *= w;
+        if (z >= 0.0) return 0.0;
+        const double omz = 1.0 - z;
+        const double w = -z / omz;
+        double sum = 0.0, p = w;
+        for (int k = 1; k <= 28; ++k) { sum += p / (double) (k * k); p *= w; }
+        const double lnOmz = std::log (omz);
+        return -sum - 0.5 * lnOmz * lnOmz;
     }
-    const double lnOmz = std::log (omz);
-    return -sum - 0.5 * lnOmz * lnOmz;
+
+    TanhAdaaLut() noexcept
+    {
+        for (int i = 0; i <= kN; ++i)
+        {
+            const double x = (double) i * kH;
+            f0[i] = std::tanh (x);
+            f1[i] = x < 0.05
+                        ? x * x * (0.5 + x * x * (-1.0 / 12.0 + x * x * (1.0 / 45.0)))
+                        : (x + std::log1p (std::exp (-2.0 * x)) - kLn2);
+            f2[i] = x < 0.05
+                        ? x * x * x * (1.0 / 6.0 + x * x * (-1.0 / 60.0 + x * x * (1.0 / 315.0)))
+                        : (0.5 * x * x - x * kLn2 + 0.5 * exactDilogNeg (-std::exp (-2.0 * x)) + kPi2Over24);
+        }
+    }
+
+    static const TanhAdaaLut& get() noexcept
+    {
+        static const TanhAdaaLut lut;
+        return lut;
+    }
+};
+
+inline double logCosh (double x) noexcept
+{
+    if (! std::isfinite (x))
+        return 0.0;
+    const double a = std::abs (x);
+    if (! (a < TanhAdaaLut::kMaxX))
+        return a - TanhAdaaLut::kLn2;
+    const auto& l = TanhAdaaLut::get();
+    const double u = a * TanhAdaaLut::kInvH;
+    const int i = std::clamp ((int) u, 0, TanhAdaaLut::kN - 1);
+    const double t = u - (double) i;
+    const double t2 = t * t, t3 = t2 * t;
+    const double h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+    const double h10 = t3 - 2.0 * t2 + t;
+    const double h01 = -2.0 * t3 + 3.0 * t2;
+    const double h11 = t3 - t2;
+    return h00 * l.f1[i] + h10 * TanhAdaaLut::kH * l.f0[i]
+         + h01 * l.f1[i + 1] + h11 * TanhAdaaLut::kH * l.f0[i + 1];
 }
 
 // Second antiderivative of tanh(x): F2(x) = int_0^x ln(cosh(t)) dt.
-double tanhF2 (double x) noexcept
+inline double tanhF2 (double x) noexcept
 {
+    if (! std::isfinite (x))
+        return 0.0;
     const double a = std::abs (x);
-    if (a < 0.05)
-    {
-        const double x2 = x * x;
-        return x * x2 * (1.0 / 6.0 + x2 * (-1.0 / 60.0 + x2 * (1.0 / 315.0 - x2 * (17.0 / 22680.0))));
-    }
     const double sgn = x >= 0.0 ? 1.0 : -1.0;
-    const double e = std::exp (-2.0 * a);
-    static constexpr double kLn2 = 0.693147180559945309417;
-    static constexpr double kPi2Over24 = 0.411233516712056609118;
-    const double val = 0.5 * a * a - a * kLn2 + 0.5 * dilogNeg (-e) + kPi2Over24;
-    return sgn * val;
+    if (! (a < TanhAdaaLut::kMaxX))
+        return sgn * (0.5 * a * a - a * TanhAdaaLut::kLn2 + TanhAdaaLut::kPi2Over24);
+    const auto& l = TanhAdaaLut::get();
+    const double u = a * TanhAdaaLut::kInvH;
+    const int i = std::clamp ((int) u, 0, TanhAdaaLut::kN - 1);
+    const double t = u - (double) i;
+    const double t2 = t * t, t3 = t2 * t;
+    const double h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+    const double h10 = t3 - 2.0 * t2 + t;
+    const double h01 = -2.0 * t3 + 3.0 * t2;
+    const double h11 = t3 - t2;
+    return sgn * (h00 * l.f2[i] + h10 * TanhAdaaLut::kH * l.f1[i]
+                + h01 * l.f2[i + 1] + h11 * TanhAdaaLut::kH * l.f1[i + 1]);
 }
+
+static constexpr double kTanh025 = 0.24491866240370913;
 
 // Waveshapers with 1st and 2nd antiderivatives for second-order anti-aliasing (ADAA2).
 enum class Shape { Tape, Tube, Hard, Fuzz };
@@ -63,7 +109,7 @@ double shapeF (Shape s, double x) noexcept
     switch (s)
     {
         case Shape::Tape: return std::tanh (x);
-        case Shape::Tube: return std::tanh (x + 0.25) - std::tanh (0.25);
+        case Shape::Tube: return std::tanh (x + 0.25) - kTanh025;
         case Shape::Hard: return std::clamp (x, -1.0, 1.0);
         case Shape::Fuzz:
         default:
@@ -80,7 +126,7 @@ double shapeAF1 (Shape s, double x) noexcept
     switch (s)
     {
         case Shape::Tape: return logCosh (x);
-        case Shape::Tube: return logCosh (x + 0.25) - x * std::tanh (0.25);
+        case Shape::Tube: return logCosh (x + 0.25) - x * kTanh025;
         case Shape::Hard: return std::abs (x) <= 1.0 ? 0.5 * x * x : std::abs (x) - 0.5;
         case Shape::Fuzz:
         default:
@@ -96,7 +142,7 @@ double shapeAF2 (Shape s, double x) noexcept
     switch (s)
     {
         case Shape::Tape: return tanhF2 (x);
-        case Shape::Tube: return tanhF2 (x + 0.25) - 0.5 * x * x * std::tanh (0.25);
+        case Shape::Tube: return tanhF2 (x + 0.25) - 0.5 * x * x * kTanh025;
         case Shape::Hard:
         {
             const double a = std::abs (x);

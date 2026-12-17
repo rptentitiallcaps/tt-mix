@@ -74,6 +74,7 @@ public:
 
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
+        sanitizeBuffer (ch, nch, n);
         const int nc = std::min (nch, channels);
         for (int i = 0; i < n; ++i)
         {
@@ -260,6 +261,7 @@ public:
 
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
+        sanitizeBuffer (ch, nch, n);
         const int nc = std::min (nch, channels);
         for (int i = 0; i < n; ++i)
         {

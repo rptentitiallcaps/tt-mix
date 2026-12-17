@@ -29,12 +29,18 @@ public:
 
 private:
     void analyse() noexcept;
+    void fftRadix2 (float* re, float* im, bool inverse) const noexcept;
 
     double sampleRate = 44100.0;
     int hop = 256;
     int tauMin = 2, tauMax = 300, window = 300;
+    int fftN = 0;
     std::vector<float> ring;
     std::vector<float> frame, diff;
+    std::vector<double> prefixSq;
+    std::vector<float> fftRe, fftIm, fftOutRe, fftOutIm;
+    std::vector<float> twRe, twIm;
+    std::vector<int> bitRev;
     int ringPos = 0, mask = 0;
     int counter = 0;
     float decimAcc = 0.0f;

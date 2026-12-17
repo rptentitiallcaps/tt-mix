@@ -1,4 +1,5 @@
 #include "Compressor.h"
+#include "FastMath.h"
 
 #include <algorithm>
 #include <cmath>
@@ -7,8 +8,8 @@ namespace ttmix::dsp
 {
 namespace
 {
-    inline float dbToGain (float db) noexcept { return std::pow (10.0f, db / 20.0f); }
-    inline float gainToDb (float g) noexcept { return 20.0f * std::log10 (std::max (g, 1.0e-9f)); }
+    inline float dbToGain (float db) noexcept { return fastDbToGain (db); }
+    inline float gainToDb (float g) noexcept { return fastGainToDb (g); }
 
     inline float timeCoef (double sampleRate, float ms) noexcept
     {
@@ -120,6 +121,7 @@ void Compressor::setParams (const Params& p) noexcept
 
 void Compressor::process (float* const* channels, int numChannels, int numSamples) noexcept
 {
+    sanitizeBuffer (channels, numChannels, numSamples);
     float maxGr = 0.0f;
     const Circuit mode = effectiveCircuit (params);
     const int nc = std::min (numChannels, 2);
