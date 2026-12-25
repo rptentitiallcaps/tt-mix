@@ -270,6 +270,7 @@ private:
     SamplerEditor& editor;
     juce::Slider tempo;
     juce::ComboBox keyBox;
+    juce::TextButton relKeyBtn;
     double shownHost = -1.0;
     bool updating = false;
 
@@ -552,6 +553,7 @@ private:
 
     juce::Rectangle<int> gridArea() const;
     juce::Rectangle<int> keyLaneArea() const;
+    juce::Rectangle<int> chordStripArea() const;
     juce::Rectangle<int> miniKeyArea() const;
     int hitTestMiniKey (juce::Point<int> pt) const;
     int rowHeight() const;
@@ -561,10 +563,15 @@ private:
     void setCell (int row, int step, uint8_t vel);
     void toggleKeyCell (int laneRow, int step, bool removeOnly);
     void changeTempo (double bpm);
+    void updateDrawChords();
+    void triggerDrawChord (int degIndex);
+    void releaseDrawChord();
 
     SamplerEditor& editor;
     juce::TextButton playBtn, recBtn, stepsBtn, suggestBtn, varyBtn, addRowBtn, clearBtn, keepToGridBtn, slideBtn;
     juce::TextButton bpmDownBtn, bpmUpBtn, bpmHalfBtn, bpmDblBtn, tapBtn;
+    juce::TextButton chordTypeBtn, chordInvBtn;
+    std::array<juce::TextButton, 7> chordBtns;
     juce::OwnedArray<juce::TextButton> slotButtons;
     juce::ComboBox swingBox, keyInstBox;
     juce::Slider densitySlider;
@@ -577,6 +584,8 @@ private:
     uint32_t varySeed = 1;
     int lastStep = -1, lastPlayingSlot = -1, lastPendingSlot = -1;
     int heldMiniNote = -1;
+    int chordType = 3, chordInv = 0, activeChordIdx = -1, activeChordCount = 0;
+    std::array<int, 5> activeChordNotes {};
     bool painting = false;
     uint8_t paintVal = 104;
     double lastTapMs = 0.0;

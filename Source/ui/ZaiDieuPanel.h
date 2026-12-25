@@ -88,7 +88,7 @@ private:
     // Top bar
     juce::Label keyTag;
     juce::ComboBox scaleBox;
-    juce::TextButton relKeyBtn, brushBtn, brushDeltaBtn, brushClearBtn;
+    juce::TextButton relKeyBtn, brushBtn, brushModeBtn, brushDeltaBtn, brushClearBtn;
     juce::TextButton autoPitchBtn, lockScaleBtn, gridSnapBtn, splitBtn, joinBtn, resetBtn, zoomOutBtn, zoomInBtn, hostSyncBtn, toMixBtn, recBtn, playBtn, loadBtn, unloadBtn, exportBtn;
 
     // Bottom bar: 3 style presets + 6 sliders + Melodyne 5 Leveling Macro (Lift Quiet / Tame Loud)
@@ -96,6 +96,7 @@ private:
     juce::Slider slCenter, slDrift, slVib, slGain, slFormant, slTrans, slLiftQuiet, slTameLoud;
     juce::Label lbCenter, lbDrift, lbVib, lbGain, lbFormant, lbTrans, lbLiftQuiet, lbTameLoud;
     bool brushMode = false;
+    int brushActionMode = 0; // 0 = GIAM -18dB, 1 = NOI SUY HEAL, 2 = TANG +6dB
     void updateRelativeKeyBadge();
     void applyLevelingFromSliders();
 

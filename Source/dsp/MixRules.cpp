@@ -12,7 +12,7 @@ const std::map<std::string, int>& ranks()
 {
     static const std::map<std::string, int> r {
         // Repair: clean before anything makes the noise louder.
-        { "denoise", 0 }, { "gate", 1 }, { "breath", 2 }, { "dereverb", 3 },
+        { "denoise", 0 }, { "deplosive", 1 }, { "gate", 2 }, { "breath", 3 }, { "dereverb", 4 },
         // Pitch: correct on the dry voice, then build voices from it.
         { "tune", 10 }, { "formant", 11 }, { "harmony", 12 }, { "vocoder", 13 },
         // Auto level ride before EQ & compression.

@@ -17,14 +17,27 @@ juce::String utf8 (const char* s) { return juce::String::fromUTF8 (s); }
 
 // ---- EqCurve ------------------------------------------------------------------------
 
-float EqCurve::xForFreq (double f, float width)
+float EqCurve::xForFreq (double f, float width) const
 {
+    if (barkAxis)
+    {
+        auto hzToBark = [] (double hz) { return 6.0 * std::asinh (hz / 600.0); };
+        const double bMin = hzToBark (minFreq), bMax = hzToBark (maxFreq);
+        return (float) ((hzToBark (std::clamp (f, minFreq, maxFreq)) - bMin) / (bMax - bMin)) * width;
+    }
     return (float) (std::log (f / minFreq) / std::log (maxFreq / minFreq)) * width;
 }
 
-double EqCurve::freqForX (float x, float width)
+double EqCurve::freqForX (float x, float width) const
 {
     const double norm = juce::jlimit (0.0, 1.0, (double) x / std::max (1.0, (double) width));
+    if (barkAxis)
+    {
+        auto hzToBark = [] (double hz) { return 6.0 * std::asinh (hz / 600.0); };
+        const double bMin = hzToBark (minFreq), bMax = hzToBark (maxFreq);
+        const double b = bMin + norm * (bMax - bMin);
+        return std::clamp (600.0 * std::sinh (b / 6.0), minFreq, maxFreq);
+    }
     return minFreq * std::pow (maxFreq / minFreq, norm);
 }
 
@@ -153,8 +166,17 @@ void EqCurve::refresh()
 {
     const auto s = readEqSettings (processor.getApvts());
     const bool on = processor.getApvts().getRawParameterValue (ids::eqOn)->load() > 0.5f;
+    const bool aHpf = processor.getApvts().getRawParameterValue ("eq_auto_hpf") != nullptr
+                      && processor.getApvts().getRawParameterValue ("eq_auto_hpf")->load() > 0.5f;
+    float liveHpf = autoHpfHz;
+    if (aHpf)
+    {
+        const int eqIdx = dsp::moduleIndexForKey ("eq");
+        if (auto* d = processor.getModuleDsp (eqIdx))
+            d->getExtraData (&liveHpf, 1);
+    }
 
-    bool changed = firstPaint || on != eqOn;
+    bool changed = firstPaint || on != eqOn || aHpf != autoHpfOn || std::abs (liveHpf - autoHpfHz) > 1.0f;
     for (size_t b = 0; b < s.size() && ! changed; ++b)
         changed = s[b].on != shown[b].on || ! juce::exactlyEqual (s[b].freq, shown[b].freq)
                   || ! juce::exactlyEqual (s[b].gainDb, shown[b].gainDb) || ! juce::exactlyEqual (s[b].q, shown[b].q);
@@ -178,6 +200,8 @@ void EqCurve::refresh()
     {
         shown = s;
         eqOn = on;
+        autoHpfOn = aHpf;
+        autoHpfHz = liveHpf;
         firstPaint = false;
         repaint();
     }
@@ -244,12 +268,23 @@ void EqCurve::paint (juce::Graphics& g)
     }
 
     const double sr = processor.getSampleRate() > 0.0 ? processor.getSampleRate() : 48000.0;
+    if (autoHpfOn && autoHpfHz >= 25.0f)
+    {
+        const float fx = xForFreq ((double) autoHpfHz, w);
+        g.setColour (colours::good.withAlpha (0.55f));
+        for (float y = 6.0f; y < h - 18.0f; y += 6.0f)
+            g.drawVerticalLine ((int) fx, y, y + 3.0f);
+        g.setFont (hudFont (9.0f, true));
+        g.setColour (colours::good);
+        g.drawText ("AUTO HPF " + String ((int) std::lround (autoHpfHz)) + "Hz",
+                    (int) fx + 4, 6, 98, 12, Justification::centredLeft);
+    }
     Path curve;
     const int points = jmax (2, (int) w / 2);
     for (int i = 0; i < points; ++i)
     {
         const float x = (float) i / (float) (points - 1) * w;
-        const double f = minFreq * std::pow (maxFreq / minFreq, (double) i / (double) (points - 1));
+        const double f = freqForX (x, w);
         const double db = eqOn ? dsp::EqModule::magnitudeDb (shown, sr, f) : 0.0;
         const float y = yForDb (jlimit (-curveRangeDb * 1.5, curveRangeDb * 1.5, db));
         if (i == 0)
@@ -340,12 +375,22 @@ EqPanel::EqPanel (TTMixProcessor& p) : processor (p), curve (p)
     phaseBox = std::make_unique<ChoiceBox> (state, "eq_phase", "PHASE");
     msModeBox = std::make_unique<ChoiceBox> (state, "eq_ms_mode", utf8 ("K\xc3\x8aNH"));
     autoHpfSwitch = std::make_unique<Switch> (state, "eq_auto_hpf", "AUTO HPF");
+    axisBtn.setButtonText ("BARK");
+    axisBtn.setClickingTogglesState (true);
+    axisBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff133447));
+    axisBtn.setColour (juce::TextButton::textColourOnId, colours::accent);
+    axisBtn.setWantsKeyboardFocus (false);
+    axisBtn.onClick = [this] {
+        curve.setBarkAxis (axisBtn.getToggleState());
+        axisBtn.setButtonText (axisBtn.getToggleState() ? "BARK" : "LOG");
+    };
     dyn1 = std::make_unique<Knob> (state, "eq_dyn1", "DYN 250");
     dyn2 = std::make_unique<Knob> (state, "eq_dyn2", "DYN 3K");
     addAndMakeVisible (*hpfSlope);
     addAndMakeVisible (*phaseBox);
     addAndMakeVisible (*msModeBox);
     addAndMakeVisible (*autoHpfSwitch);
+    addAndMakeVisible (axisBtn);
     addAndMakeVisible (*dyn1);
     addAndMakeVisible (*dyn2);
 
@@ -395,7 +440,8 @@ void EqPanel::resized()
     if (msModeBox != nullptr)
         msModeBox->setBounds (topBar.removeFromLeft (86).reduced (2, 1));
     if (autoHpfSwitch != nullptr)
-        autoHpfSwitch->setBounds (topBar.removeFromLeft (92).reduced (2, 2));
+        autoHpfSwitch->setBounds (topBar.removeFromLeft (90).reduced (2, 2));
+    axisBtn.setBounds (topBar.removeFromLeft (46).reduced (2, 4));
     autoBtn.setBounds (topBar.removeFromRight (56).reduced (2, 4));
     lockBtn.setBounds (topBar.removeFromRight (56).reduced (2, 4));
 
@@ -680,6 +726,227 @@ void GenericPanel::resized()
     }
 }
 
+void GenericPanel::setGenericControlsVisible (bool visible)
+{
+    for (auto& c : owned)
+        c->setVisible (visible);
+    for (auto& l : groupLabels)
+        l->setVisible (visible && l->getText().isNotEmpty());
+    if (screen != nullptr)
+        screen->setVisible (visible);
+    if (meter != nullptr)
+        meter->setVisible (visible);
+}
+
+// ---- PitchPanel (12-Note Interactive Scale Strip + Relative Key) --------------------
+
+PitchPanel::PitchPanel (TTMixProcessor& p, int index) : GenericPanel (p, index)
+{
+    static const char* noteNames[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    for (int i = 0; i < 12; ++i)
+    {
+        auto& b = noteBtns[(size_t) i];
+        b.setButtonText (noteNames[i]);
+        b.setWantsKeyboardFocus (false);
+        b.setTooltip (utf8 ("Click \xc4\x91\xe1\xbb\x83 \xc4\x91\xe1\xbb\x95i: Xanh = Ch\xe1\xbb\x8dn | V\xc3\xa0ng = B\xe1\xbb\x8f qua | T\xe1\xbb\x91i = Xo\xc3\xa1 n\xe1\xbb\x91t"));
+        b.onClick = [this, i] {
+            noteStates[(size_t) i] = noteStates[(size_t) i] == 1 ? 2 : (noteStates[(size_t) i] == 2 ? 0 : 1);
+            pushNoteStatesToDsp();
+            updateNoteButtons();
+        };
+        addAndMakeVisible (b);
+    }
+
+    relKeyBtn.setWantsKeyboardFocus (false);
+    relKeyBtn.setColour (juce::TextButton::textColourOffId, colours::brass);
+    relKeyBtn.setTooltip (utf8 ("Chuy\xe1\xbb\x83n nhanh sang \xc3\xa2m giai song song (Relative Key)"));
+    relKeyBtn.onClick = [this] {
+        auto& apvts = processor.getApvts();
+        const int curK = apvts.getRawParameterValue ("tune_key") != nullptr ? (int) std::lround (apvts.getRawParameterValue ("tune_key")->load()) : 0;
+        const int curS = apvts.getRawParameterValue ("tune_scale") != nullptr ? (int) std::lround (apvts.getRawParameterValue ("tune_scale")->load()) : 0;
+        int rk = 0, rs = 0;
+        if (dsp::relativeKeyScale (curK, curS, rk, rs))
+        {
+            if (auto* pK = apvts.getParameter ("tune_key")) pK->setValueNotifyingHost (pK->convertTo0to1 ((float) rk));
+            if (auto* pS = apvts.getParameter ("tune_scale")) pS->setValueNotifyingHost (pS->convertTo0to1 ((float) rs));
+            syncFromScaleIfNeeded();
+        }
+    };
+    addAndMakeVisible (relKeyBtn);
+    syncFromScaleIfNeeded();
+}
+
+void PitchPanel::syncFromScaleIfNeeded()
+{
+    auto& apvts = processor.getApvts();
+    const int k = apvts.getRawParameterValue ("tune_key") != nullptr ? (int) std::lround (apvts.getRawParameterValue ("tune_key")->load()) : 0;
+    const int sc = apvts.getRawParameterValue ("tune_scale") != nullptr ? (int) std::lround (apvts.getRawParameterValue ("tune_scale")->load()) : 0;
+    if (k == lastKey && sc == lastScale)
+        return;
+    lastKey = k;
+    lastScale = sc;
+
+    const int mask = dsp::scaleMask (sc);
+    for (int i = 0; i < 12; ++i)
+        noteStates[(size_t) i] = dsp::noteInScale (i, k, mask) ? 1 : 0;
+
+    static const char* names[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    int rk = 0, rs = 0;
+    if (dsp::relativeKeyScale (k, sc, rk, rs))
+    {
+        relKeyBtn.setVisible (true);
+        relKeyBtn.setButtonText (utf8 ("\xe2\x86\x94 ") + juce::String (names[rk]) + (rs == 1 ? " Maj" : " Min"));
+    }
+    else
+    {
+        relKeyBtn.setVisible (false);
+    }
+    updateNoteButtons();
+}
+
+void PitchPanel::pushNoteStatesToDsp()
+{
+    float data[12] {};
+    for (int i = 0; i < 12; ++i)
+        data[i] = (float) noteStates[(size_t) i];
+    if (auto* d = processor.getModuleDsp (moduleIndex))
+        d->setExtraData (data, 12);
+}
+
+void PitchPanel::updateNoteButtons()
+{
+    for (int i = 0; i < 12; ++i)
+    {
+        const int st = noteStates[(size_t) i];
+        auto& b = noteBtns[(size_t) i];
+        b.setColour (juce::TextButton::buttonColourId,
+                     st == 1 ? juce::Colour (0xff143347) : (st == 2 ? colours::warn.withAlpha (0.24f) : juce::Colour (0xff090d11)));
+        b.setColour (juce::TextButton::textColourOffId,
+                     st == 1 ? colours::accent : (st == 2 ? colours::warn : juce::Colour (0xff475a6b)));
+    }
+}
+
+void PitchPanel::refresh()
+{
+    GenericPanel::refresh();
+    syncFromScaleIfNeeded();
+}
+
+void PitchPanel::paint (juce::Graphics& g)
+{
+    GenericPanel::paint (g);
+}
+
+void PitchPanel::layoutExtra (juce::Rectangle<int> area)
+{
+    auto top = area.removeFromTop (20);
+    if (relKeyBtn.isVisible())
+        relKeyBtn.setBounds (top.removeFromRight (74).reduced (1));
+    area.removeFromTop (4);
+    const int bw = area.getWidth() / 12;
+    for (int i = 0; i < 12; ++i)
+        noteBtns[(size_t) i].setBounds (area.removeFromLeft (bw).reduced (1, 0));
+}
+
+// ---- CompPanel (R-Vox 3-Slider Easy Mode + Detail Mode) -----------------------------
+
+CompPanel::CompPanel (TTMixProcessor& p, int index) : GenericPanel (p, index)
+{
+    auto& state = p.getApvts();
+    rvoxModeBtn.setButtonText (utf8 ("1 N\xc3\x9aM (R-VOX)"));
+    rvoxModeBtn.setClickingTogglesState (true);
+    rvoxModeBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff133447));
+    rvoxModeBtn.setColour (juce::TextButton::textColourOnId, colours::accent);
+    rvoxModeBtn.setWantsKeyboardFocus (false);
+    rvoxModeBtn.onClick = [this] {
+        if (auto* param = processor.getApvts().getParameter ("comp_rvox"))
+        {
+            param->beginChangeGesture();
+            param->setValueNotifyingHost (rvoxModeBtn.getToggleState() ? 1.0f : 0.0f);
+            param->endChangeGesture();
+        }
+        syncRvoxLayout();
+    };
+    addAndMakeVisible (rvoxModeBtn);
+
+    auto initV = [this] (juce::Slider& s, juce::Label& l, const juce::String& name, juce::Colour accentCol) {
+        s.setSliderStyle (juce::Slider::LinearVertical);
+        s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 64, 18);
+        s.setColour (juce::Slider::trackColourId, accentCol);
+        s.setColour (juce::Slider::thumbColourId, accentCol);
+        addChildComponent (s);
+        l.setText (name, juce::dontSendNotification);
+        l.setJustificationType (juce::Justification::centred);
+        l.setFont (hudFont (10.5f, true));
+        l.setColour (juce::Label::textColourId, accentCol);
+        addChildComponent (l);
+    };
+    initV (rvGate, rvGateLbl, utf8 ("GATE (M\xe1\xbb\x80M)"), juce::Colour (0xff14b8a6));
+    initV (rvComp, rvCompLbl, "COMP (AUTO)", colours::warn);
+    initV (rvCeil, rvCeilLbl, utf8 ("TR\xe1\xba\xa6N RA / GAIN"), colours::accent);
+
+    rvGateAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (state, "comp_rvox_gate", rvGate);
+    rvCompAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (state, ids::compThreshold, rvComp);
+    rvCeilAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (state, ids::compMakeup, rvCeil);
+    syncRvoxLayout();
+}
+
+void CompPanel::syncRvoxLayout()
+{
+    const bool on = processor.getApvts().getRawParameterValue ("comp_rvox") != nullptr
+                    && processor.getApvts().getRawParameterValue ("comp_rvox")->load() > 0.5f;
+    rvoxActive = on;
+    rvoxModeBtn.setToggleState (on, juce::dontSendNotification);
+    setGenericControlsVisible (! on);
+    for (auto* c : std::initializer_list<juce::Component*> { &rvGate, &rvComp, &rvCeil, &rvGateLbl, &rvCompLbl, &rvCeilLbl })
+        c->setVisible (on);
+    repaint();
+}
+
+void CompPanel::refresh()
+{
+    GenericPanel::refresh();
+    const bool on = processor.getApvts().getRawParameterValue ("comp_rvox") != nullptr
+                    && processor.getApvts().getRawParameterValue ("comp_rvox")->load() > 0.5f;
+    if (on != rvoxActive)
+        syncRvoxLayout();
+}
+
+void CompPanel::paint (juce::Graphics& g)
+{
+    GenericPanel::paint (g);
+    if (rvoxActive && ! rvoxArea.isEmpty())
+    {
+        const int cw = rvoxArea.getWidth() / 3;
+        for (int i = 0; i < 3; ++i)
+        {
+            const auto card = juce::Rectangle<float> ((float) (rvoxArea.getX() + i * cw), (float) rvoxArea.getY(),
+                                                      (float) cw, (float) rvoxArea.getHeight()).reduced (10.0f, 4.0f);
+            g.setColour (juce::Colour (0xff0a1016));
+            g.fillRoundedRectangle (card, 8.0f);
+            g.setColour (i == 1 ? colours::accent.withAlpha (0.75f) : colours::grid);
+            g.drawRoundedRectangle (card, 8.0f, 1.0f);
+        }
+    }
+}
+
+void CompPanel::resized()
+{
+    GenericPanel::resized();
+    rvoxModeBtn.setBounds (getWidth() - 318, 11, 102, 22);
+    rvoxArea = getLocalBounds().reduced (28, 16).withTrimmedTop (36);
+    const int cw = rvoxArea.getWidth() / 3;
+    auto placeCol = [&] (juce::Slider& s, juce::Label& l, int i) {
+        auto col = juce::Rectangle<int> (rvoxArea.getX() + i * cw, rvoxArea.getY(), cw, rvoxArea.getHeight()).reduced (18, 12);
+        l.setBounds (col.removeFromTop (20));
+        col.removeFromTop (6);
+        s.setBounds (col);
+    };
+    placeCol (rvGate, rvGateLbl, 0);
+    placeCol (rvComp, rvCompLbl, 1);
+    placeCol (rvCeil, rvCeilLbl, 2);
+}
+
 std::unique_ptr<ModulePanel> createPanel (TTMixProcessor& p, int index)
 {
     if (! juce::isPositiveAndBelow (index, numModules()))
@@ -689,6 +956,10 @@ std::unique_ptr<ModulePanel> createPanel (TTMixProcessor& p, int index)
         return std::make_unique<EqPanel> (p);
     if (key == "refmatch")
         return std::make_unique<RefMatchPanel> (p, index);
+    if (key == "tune")
+        return std::make_unique<PitchPanel> (p, index);
+    if (key == "comp")
+        return std::make_unique<CompPanel> (p, index);
     return std::make_unique<GenericPanel> (p, index);
 }
 
@@ -1155,7 +1426,7 @@ void ModuleStrip::resized()
     for (auto& s : slots)
     {
         const int textW = (int) std::ceil (font.getStringWidthFloat (moduleName (s->getModuleIndex())));
-        const int w = juce::jlimit (54, 114, textW + 28);
+        const int w = juce::jlimit (54, 146, textW + 28);
         s->setBounds (x, pillY, w, pillH);
         x += w + 5;
     }

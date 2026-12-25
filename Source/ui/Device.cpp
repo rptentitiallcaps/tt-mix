@@ -221,6 +221,10 @@ DeviceScreen::DeviceScreen (TTMixProcessor& p, int index)
         params[spec.id] = p.getApvts().getRawParameterValue (spec.id);
     if (key == "vocoder")
         extra.assign (32, -100.0f);
+    else if (key == "unmask")
+        extra.assign (24, 0.0f);
+    else if (key == "imager")
+        extra.assign (2, 0.0f);
 }
 
 bool DeviceScreen::hasScreen (const String& k)
@@ -255,9 +259,12 @@ void DeviceScreen::update (float meterValue)
         if (auto* d = processor.getModuleDsp (moduleIndex))
         {
             const int n = d->getExtraData (extra.data(), (int) extra.size());
-            extra.resize ((size_t) jmax (8, n));
-            if (extra.size() < 32)
-                extra.resize (32, -100.0f);
+            if (key == "vocoder")
+            {
+                extra.resize ((size_t) jmax (8, n));
+                if (extra.size() < 32)
+                    extra.resize (32, -100.0f);
+            }
             changed = true;
         }
 
@@ -682,17 +689,26 @@ void DeviceScreen::drawModule (Graphics& g, Rectangle<float> r)
     else if (key == "imager")
     {
         const float width = val ("imager_width") / 100.0f;
+        const float corr = extra.size() >= 2 ? extra[0] : 1.0f;
+        const float anti = extra.size() >= 2 ? extra[1] : 0.0f;
         head ("WIDTH " + String (width * 100.0f, 0) + "%" + (val ("imager_bass_mono") > 0.5f ? "  BASS MONO " + String ((int) val ("imager_mono_freq")) + " Hz" : String()));
+        right ("CORR " + String (corr, 2) + "  ANTI " + String ((int) std::lround (anti)) + "%");
         const Point<float> c (r.getCentreX(), r.getBottom());
         const float R = jmin (r.getWidth() * 0.48f, r.getHeight() * 0.95f);
+        // Red anti-phase danger sectors on outer wings
+        Path antiL, antiR;
+        antiL.addPieSegment (c.x - R, c.y - R, R * 2.0f, R * 2.0f, -MathConstants<float>::halfPi, -MathConstants<float>::pi * 0.25f, 0.0f);
+        antiR.addPieSegment (c.x - R, c.y - R, R * 2.0f, R * 2.0f, MathConstants<float>::pi * 0.25f, MathConstants<float>::halfPi, 0.0f);
+        g.setColour (colours::hot.withAlpha (0.14f));
+        g.fillPath (antiL); g.fillPath (antiR);
         const float spread = jlimit (0.05f, 1.0f, width * 0.5f) * MathConstants<float>::halfPi;
         Path fan;
         fan.startNewSubPath (c);
         fan.addCentredArc (c.x, c.y, R, R, 0.0f, -spread, spread, false);
         fan.closeSubPath();
-        g.setColour (hud.withAlpha (0.18f));
+        g.setColour ((anti > 20.0f ? colours::hot : hud).withAlpha (0.20f));
         g.fillPath (fan);
-        strokeGlow (g, fan, hud, 1.4f, 0.2f);
+        strokeGlow (g, fan, anti > 20.0f ? colours::hot : hud, 1.4f, 0.2f);
         Path half;
         half.addCentredArc (c.x, c.y, R, R, 0.0f, -MathConstants<float>::halfPi, MathConstants<float>::halfPi, true);
         g.setColour (hud.withAlpha (0.3f));
@@ -702,12 +718,33 @@ void DeviceScreen::drawModule (Graphics& g, Rectangle<float> r)
     {
         const float amount = val ("unmask_amount") / 100.0f;
         const bool presence = choice ("unmask_focus") == 1;
-        head (String ("UNMASK ") + String (amount * 100.0f, 0) + "%  " + (presence ? "PRESENCE" : "FULL"));
-        freqCurve (g, r, [&] (float hz)
+        const bool barkCast = choice ("unmask_mode") == 1;
+        head (String (barkCast ? "24 BARK CAST  " : "6 BAND UNMASK  ") + String (amount * 100.0f, 0) + "%");
+        right (presence ? "PRESENCE" : "FULL");
+        if (barkCast)
         {
-            const float lo = presence ? 1500.0f : 250.0f;
-            return -8.0f * amount * (hz > lo && hz < 8000.0f ? 1.0f : 0.0f) * std::exp (-std::pow (std::log2 (hz / (presence ? 3000.0f : 1500.0f)) * 0.5f, 2.0f));
-        }, -12.0f, 2.0f);
+            const auto barBox = r.withTrimmedTop (18.0f);
+            const float bw = barBox.getWidth() / 24.0f;
+            for (int b = 0; b < 24; ++b)
+            {
+                const float dipDb = b < (int) extra.size() ? std::abs (extra[(size_t) b]) : 0.0f;
+                const float frac = jlimit (0.05f, 1.0f, dipDb / 10.0f);
+                auto col = Rectangle<float> (barBox.getX() + (float) b * bw + 1.0f, barBox.getY(), jmax (2.0f, bw - 2.0f), barBox.getHeight());
+                g.setColour (Colour (0xff0c141c));
+                g.fillRoundedRectangle (col, 2.0f);
+                auto dip = col.withHeight (col.getHeight() * frac);
+                g.setGradientFill (ColourGradient (amber, dip.getX(), dip.getY(), amber.withAlpha (0.25f), dip.getX(), dip.getBottom(), false));
+                g.fillRoundedRectangle (dip, 2.0f);
+            }
+        }
+        else
+        {
+            freqCurve (g, r, [&] (float hz)
+            {
+                const float lo = presence ? 1500.0f : 250.0f;
+                return -8.0f * amount * (hz > lo && hz < 8000.0f ? 1.0f : 0.0f) * std::exp (-std::pow (std::log2 (hz / (presence ? 3000.0f : 1500.0f)) * 0.5f, 2.0f));
+            }, -12.0f, 2.0f);
+        }
     }
     else if (key == "mband")
     {
@@ -750,8 +787,32 @@ void DeviceScreen::drawModule (Graphics& g, Rectangle<float> r)
     else if (key == "dither")
     {
         const auto bits = StringArray { "24", "20", "16", "12", "8" }[jlimit (0, 4, choice ("dither_bits"))];
-        head (val ("dither_shaping") > 0.5f ? "NOISE SHAPING ON" : "FLAT");
+        const auto curve = StringArray { "BASIC", "WEIGHTED", "OPTIMIZED" }[jlimit (0, 2, choice ("dither_curve"))];
+        head (val ("dither_shaping") > 0.5f ? ("NOISE SHAPING · " + curve) : "FLAT TPDF");
         text (g, bits + " BIT", r, Justification::centred, jmin (54.0f, r.getHeight() * 0.5f));
+    }
+    else if (key == "denoise")
+    {
+        const float rec = val ("denoise_recover_highs");
+        const float hHz = val ("denoise_highs_freq");
+        head ("REDUCE -" + String (val ("denoise_reduction"), 0) + " dB  RECOVER HIGHS +" + String (rec, 0) + "%");
+        right (val ("denoise_delta") > 0.5f ? "DELTA" : (val ("denoise_declip") > 0.5f ? "DE-CLIP ON" : "STFT"));
+        freqCurve (g, r.withTrimmedTop (14.0f), [rec, hHz] (float hz)
+        {
+            return shelfDb (hz, hHz, rec * 0.06f, true);
+        }, -6.0f, 9.0f, true, amber);
+    }
+    else if (key == "deplosive")
+    {
+        const float amt = val ("deplosive_amount");
+        const float fc = val ("deplosive_freq");
+        const bool autoPh = val ("deplosive_phase_auto") > 0.5f;
+        head ("DE-PLOSIVE " + String (amt, 0) + "% <" + String ((int) fc) + " Hz");
+        right (autoPh ? "AUTO PHASE ROTATION" : ("PHASE " + String ((int) val ("deplosive_phase_deg")) + " deg"));
+        freqCurve (g, r.withTrimmedTop (14.0f), [amt, fc] (float hz)
+        {
+            return hz < fc ? -amt * 0.14f * (1.0f - hz / fc) : 0.0f;
+        }, -15.0f, 3.0f, true, amber);
     }
     else if (key == "rider")
     {

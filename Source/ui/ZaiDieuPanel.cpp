@@ -69,8 +69,25 @@ ZaiDieuPanel::ZaiDieuPanel (TTMixProcessor& p) : processor (p)
     brushBtn.setClickingTogglesState (true);
     brushBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff4c1d95));
     brushBtn.setColour (juce::TextButton::textColourOnId, juce::Colour (0xffddd6fe));
-    brushBtn.onClick = [this] { brushMode = brushBtn.getToggleState(); brushDeltaBtn.setVisible (brushMode); brushClearBtn.setVisible (brushMode); resized(); repaint(); };
+    brushBtn.onClick = [this] {
+        brushMode = brushBtn.getToggleState();
+        brushModeBtn.setVisible (brushMode);
+        brushDeltaBtn.setVisible (brushMode);
+        brushClearBtn.setVisible (brushMode);
+        resized();
+        repaint();
+    };
     addAndMakeVisible (brushBtn);
+
+    brushModeBtn.setButtonText (utf8 ("GI\xe1\xba\xa2M -18"));
+    brushModeBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffc4b5fd));
+    brushModeBtn.onClick = [this] {
+        brushActionMode = (brushActionMode + 1) % 3;
+        brushModeBtn.setButtonText (brushActionMode == 0 ? utf8 ("GI\xe1\xba\xa2M -18")
+                                  : (brushActionMode == 1 ? utf8 ("N\xe1\xbb\x98I SUY")
+                                                          : utf8 ("T\xc4\x82NG +6")));
+    };
+    addChildComponent (brushModeBtn);
 
     brushDeltaBtn.setButtonText (utf8 ("\xce\x94 C\xe1\xbb\x8c"));
     brushDeltaBtn.setColour (juce::TextButton::textColourOffId, colours::warn);
@@ -926,6 +943,25 @@ void ZaiDieuPanel::paint (juce::Graphics& g)
         g.drawRoundedRectangle (box, 7.0f, sel ? 2.0f : 1.3f);
     }
 
+    // Top-right legend badges (Loi Cao Do | Am Xi / Hoi) matching v6 preview
+    {
+        auto legR = juce::Rectangle<float> (r.getRight() - 252.0f, r.getY() + 6.0f, 246.0f, 18.0f);
+        auto b1 = legR.removeFromLeft (98.0f);
+        g.setColour (juce::Colour (0xd80a131c));
+        g.fillRoundedRectangle (b1, 4.0f);
+        g.setColour (colours::accent.withAlpha (0.75f));
+        g.drawRoundedRectangle (b1, 4.0f, 1.0f);
+        g.setFont (hudFont (8.5f, true));
+        g.drawText (utf8 ("\xe2\x96\xa0 L\xc3\x95I CAO \xc4\x90\xe1\xbb\x98"), b1, juce::Justification::centred);
+
+        legR.removeFromLeft (6.0f);
+        g.setColour (juce::Colour (0xd80a131c));
+        g.fillRoundedRectangle (legR, 4.0f);
+        g.setColour (colours::warn.withAlpha (0.75f));
+        g.drawRoundedRectangle (legR, 4.0f, 1.0f);
+        g.drawText (utf8 ("\xe2\x96\xa8 \xc3\x82M X\xc3\x8c / H\xc6\xa0I (GI\xe1\xbb\xae)"), legR, juce::Justification::centred);
+    }
+
     // Scrub cursor & live playhead line
     if (editor.getNumSamples() > 0)
     {
@@ -971,8 +1007,9 @@ void ZaiDieuPanel::resized()
     if (brushMode)
     {
         top.removeFromLeft (2);
-        brushDeltaBtn.setBounds (top.removeFromLeft (42).reduced (1));
-        brushClearBtn.setBounds (top.removeFromLeft (50).reduced (1));
+        brushModeBtn.setBounds (top.removeFromLeft (64).reduced (1));
+        brushDeltaBtn.setBounds (top.removeFromLeft (40).reduced (1));
+        brushClearBtn.setBounds (top.removeFromLeft (48).reduced (1));
     }
     top.removeFromLeft (2);
     splitBtn.setBounds (top.removeFromLeft (38).reduced (1));
@@ -1041,8 +1078,8 @@ void ZaiDieuPanel::mouseDown (const juce::MouseEvent& e)
         st.endSec = (float) (tSec + 0.06);
         st.minHz = std::max (60.0f, fc * 0.78f);
         st.maxHz = std::min (16000.0f, fc * 1.28f);
-        st.gainDb = -18.0f;
-        st.heal = e.mods.isShiftDown();
+        st.gainDb = (brushActionMode == 2) ? 6.0f : -18.0f;
+        st.heal = (brushActionMode == 1) || e.mods.isShiftDown();
         editor.addSpectralBrush (st);
         commitToProcessorIfSynced();
         repaint();

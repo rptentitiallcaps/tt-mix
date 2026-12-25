@@ -1849,6 +1849,17 @@ SongBar::SongBar (SamplerEditor& e) : editor (e)
         editor.proc.kit.setSong (sg);
     };
     addAndMakeVisible (keyBox);
+    relKeyBtn.setColour (juce::TextButton::textColourOffId, colours::brass);
+    relKeyBtn.setTooltip (juce::String::fromUTF8 ("Chuy\xe1\xbb\x83n nhanh sang \xc3\xa2m giai song song (Relative Major / Minor)"));
+    relKeyBtn.onClick = [this] {
+        auto sg = editor.proc.kit.getSong();
+        if (sg.key < 0) return;
+        sg.key = (sg.key + (sg.minor ? 3 : 9)) % 12;
+        sg.minor = ! sg.minor;
+        editor.proc.kit.setSong (sg);
+        refresh();
+    };
+    addAndMakeVisible (relKeyBtn);
     refresh();
 }
 
@@ -1862,6 +1873,17 @@ void SongBar::refresh()
         tempo.setValue (host > 0.0 ? host : sg.tempo, juce::dontSendNotification);
     shownHost = host;
     keyBox.setSelectedId (sg.key < 0 ? 1 : 2 + sg.key * 2 + (sg.minor ? 1 : 0), juce::dontSendNotification);
+    if (sg.key >= 0)
+    {
+        const int rk = (sg.key + (sg.minor ? 3 : 9)) % 12;
+        relKeyBtn.setVisible (true);
+        relKeyBtn.setButtonText (juce::String::fromUTF8 ("\xe2\x86\x94 ") + String (pitchClassName (rk)) + (sg.minor ? "" : "m"));
+    }
+    else
+    {
+        relKeyBtn.setVisible (false);
+    }
+    resized();
 }
 
 void SongBar::poll()
@@ -1873,8 +1895,13 @@ void SongBar::poll()
 void SongBar::resized()
 {
     auto r = getLocalBounds();
-    tempo.setBounds (r.removeFromLeft (r.getWidth() * 52 / 100).reduced (0, 2));
-    r.removeFromLeft (6);
+    tempo.setBounds (r.removeFromLeft (r.getWidth() * 46 / 100).reduced (0, 2));
+    r.removeFromLeft (4);
+    if (relKeyBtn.isVisible() && r.getWidth() > 92)
+    {
+        relKeyBtn.setBounds (r.removeFromRight (46).reduced (0, 2));
+        r.removeFromRight (3);
+    }
     keyBox.setBounds (r.reduced (0, 2));
 }
 
@@ -3345,13 +3372,94 @@ DrawView::DrawView (SamplerEditor& e) : editor (e)
         editor.proc.kit.setKeys (ks);
     };
 
+    chordTypeBtn.setButtonText (juce::String::fromUTF8 ("3 N\xe1\xbb\x90T"));
+    chordTypeBtn.setTooltip (juce::String::fromUTF8 ("\xc4\x90\xe1\xbb\x95i lo\xe1\xba\xa1i h\xe1\xbb\xa3p \xc3\xa2m: 3 n\xe1\xbb\x91t / B\xe1\xba\xad" "c 7 / B\xe1\xba\xad" "c 9"));
+    chordTypeBtn.onClick = [this] {
+        chordType = chordType == 3 ? 7 : (chordType == 7 ? 9 : 3);
+        chordTypeBtn.setButtonText (chordType == 3 ? juce::String::fromUTF8 ("3 N\xe1\xbb\x90T")
+                                  : (chordType == 7 ? juce::String::fromUTF8 ("B\xe1\xba\xac" "C 7")
+                                                    : juce::String::fromUTF8 ("B\xe1\xba\xac" "C 9")));
+        updateDrawChords();
+    };
+
+    chordInvBtn.setButtonText (juce::String::fromUTF8 ("G\xe1\xbb\x90" "C"));
+    chordInvBtn.setTooltip (juce::String::fromUTF8 ("\xc4\x90\xe1\xba\xa3o th\xe1\xba\xbf h\xe1\xbb\xa3p \xc3\xa2m (Voice Leading): G\xe1\xbb\x91" "c / \xc4\x90\xe1\xba\xa3o 1 / \xc4\x90\xe1\xba\xa3o 2"));
+    chordInvBtn.onClick = [this] {
+        chordInv = (chordInv + 1) % 3;
+        chordInvBtn.setButtonText (chordInv == 0 ? juce::String::fromUTF8 ("G\xe1\xbb\x90" "C")
+                                 : (chordInv == 1 ? juce::String::fromUTF8 ("\xc4\x90\xe1\xba\xa2O 1")
+                                                  : juce::String::fromUTF8 ("\xc4\x90\xe1\xba\xa2O 2")));
+        updateDrawChords();
+    };
+
+    for (int i = 0; i < 7; ++i)
+    {
+        auto& b = chordBtns[(size_t) i];
+        b.setWantsKeyboardFocus (false);
+        b.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff0e1923));
+        b.setColour (juce::TextButton::textColourOffId, colours::text);
+        b.onStateChange = [this, i] {
+            if (chordBtns[(size_t) i].isDown())
+                triggerDrawChord (i);
+            else if (activeChordIdx == i)
+                releaseDrawChord();
+        };
+        addAndMakeVisible (b);
+    }
+
     juce::Component* controls[] = { &playBtn, &recBtn, &stepsBtn, &suggestBtn, &varyBtn, &addRowBtn, &clearBtn, &keepToGridBtn, &slideBtn,
+                                    &chordTypeBtn, &chordInvBtn,
                                     &bpmDownBtn, &bpmUpBtn, &bpmHalfBtn, &bpmDblBtn, &tapBtn,
                                     &swingBox, &keyInstBox, &densitySlider, &densityLabel, &bpmReadout, &keyLaneLabel,
                                     &dragAllBox, &dragRoleBox, &dragWavBox };
     for (auto* c : controls)
         addAndMakeVisible (c);
     refresh();
+}
+
+void DrawView::updateDrawChords()
+{
+    int sc = 0, sk = 0;
+    keysScaleFor (editor.proc.kit.getKeys(), editor.proc.kit.getSong().key, editor.proc.kit.getSong().minor, sc, sk);
+    const int oct = juce::jlimit (2, 6, editor.getKeyOctave());
+    for (int i = 0; i < 7; ++i)
+    {
+        const auto ch = buildDiatonicChord (sk, sc, i, chordType, chordInv, oct);
+        chordBtns[(size_t) i].setButtonText (String (ch.roman) + " " + String (ch.name));
+    }
+}
+
+void DrawView::triggerDrawChord (int degIndex)
+{
+    releaseDrawChord();
+    int sc = 0, sk = 0;
+    keysScaleFor (editor.proc.kit.getKeys(), editor.proc.kit.getSong().key, editor.proc.kit.getSong().minor, sc, sk);
+    const int oct = juce::jlimit (2, 6, editor.getKeyOctave());
+    const auto ch = buildDiatonicChord (sk, sc, degIndex, chordType, chordInv, oct);
+    activeChordIdx = degIndex;
+    activeChordCount = ch.noteCount;
+    for (int j = 0; j < ch.noteCount; ++j)
+    {
+        activeChordNotes[(size_t) j] = ch.midiNotes[(size_t) j];
+        editor.proc.playKey (ch.midiNotes[(size_t) j], 0.85f);
+    }
+    if (editor.proc.isPatternRecording())
+    {
+        auto pat = editor.proc.kit.getPattern();
+        const int st = juce::jlimit (0, pat.numSteps - 1, editor.proc.getPatternStep());
+        for (int j = 0; j < ch.noteCount && pat.numKeyEvents < maxPatternKeyEvents; ++j)
+            pat.keyEvents[(size_t) pat.numKeyEvents++] = { st, 4, ch.midiNotes[(size_t) j], 102 };
+        editor.proc.kit.setPattern (pat);
+        repaint (keyLaneArea());
+    }
+}
+
+void DrawView::releaseDrawChord()
+{
+    for (int j = 0; j < activeChordCount; ++j)
+        editor.proc.playKey (activeChordNotes[(size_t) j], 0.0f);
+    activeChordCount = 0;
+    activeChordIdx = -1;
 }
 
 void DrawView::changeTempo (double bpm)
@@ -3398,6 +3506,7 @@ void DrawView::refresh()
     if (keyInstBox.getNumItems() == 0)
         keyInstBox.addItem ("A1 - Pad 1", 1);
     keyInstBox.setSelectedId (ks.sourcePad + 1, juce::dontSendNotification);
+    updateDrawChords();
     repaint();
 }
 
@@ -3425,17 +3534,22 @@ void DrawView::poll()
 
 juce::Rectangle<int> DrawView::gridArea() const
 {
-    return getLocalBounds().reduced (12).withTrimmedTop (68).withTrimmedBottom (148);
+    return getLocalBounds().reduced (12).withTrimmedTop (68).withTrimmedBottom (172);
 }
 
 juce::Rectangle<int> DrawView::keyLaneArea() const
 {
-    return getLocalBounds().reduced (12).withTrimmedBottom (32).removeFromBottom (88);
+    return getLocalBounds().reduced (12).withTrimmedBottom (60).removeFromBottom (84);
+}
+
+juce::Rectangle<int> DrawView::chordStripArea() const
+{
+    return getLocalBounds().reduced (12).withTrimmedBottom (30).removeFromBottom (26);
 }
 
 juce::Rectangle<int> DrawView::miniKeyArea() const
 {
-    return getLocalBounds().reduced (12).removeFromBottom (28);
+    return getLocalBounds().reduced (12).removeFromBottom (26);
 }
 
 int DrawView::hitTestMiniKey (juce::Point<int> pt) const
@@ -3507,13 +3621,22 @@ void DrawView::resized()
     r2.removeFromRight (3);
     dragAllBox.setBounds (r2.removeFromRight (64).reduced (1));
 
-    // DUONG NOT compact instrument selector + LUOT bar right above keyLaneArea
+    // DUONG NOT compact instrument selector + LUOT + Smart Chord mode controls right above keyLaneArea
     const auto ka = keyLaneArea();
     auto klHdr = juce::Rectangle<int> (ka.getX(), ka.getY() - 24, ka.getWidth(), 22);
     keyLaneLabel.setBounds (klHdr.removeFromLeft (78));
     keyInstBox.setBounds (klHdr.removeFromLeft (180).reduced (1));
     klHdr.removeFromLeft (4);
     slideBtn.setBounds (klHdr.removeFromLeft (52).reduced (1));
+    chordInvBtn.setBounds (klHdr.removeFromRight (56).reduced (1));
+    klHdr.removeFromRight (3);
+    chordTypeBtn.setBounds (klHdr.removeFromRight (60).reduced (1));
+
+    // Smart Diatonic Chord I-VII Strip directly below keyLaneArea
+    auto ca = chordStripArea();
+    const int cbw = ca.getWidth() / 7;
+    for (int i = 0; i < 7; ++i)
+        chordBtns[(size_t) i].setBounds (ca.removeFromLeft (cbw).reduced (2, 1));
 }
 
 void DrawView::paint (juce::Graphics& g)

@@ -65,15 +65,18 @@ private:
 
     TTMixProcessor& processor;
     juce::dsp::FFT fft { fftOrder };
-    std::vector<float> ring, sideRing, window, work, fast, slow, sideSlow, refMemory;
+    std::vector<float> ring, sideRing, window, work, fast, slow, peakHold, sideSlow, refMemory;
     std::array<float, 32> vecAngleEnergy {};
-    float liveCorr = 1.0f, liveAntiPct = 0.0f;
-    bool barkMode = false, hasRefMemory = false;
+    float liveCorr = 1.0f, liveAntiPct = 0.0f, liveWidthPct = 100.0f;
+    int scaleMode = 0;   // 0 = 52 BARK, 1 = ERB, 2 = LOG FFT
+    int detectMode = 0;  // 0 = PEAK, 1 = RMS
+    int weightMode = 0;  // 0 = FLAT, 1 = A-WT, 2 = C-WT
+    bool hasRefMemory = false;
     int ringPos = 0, newSamples = 0, frames = 0, lastRole = -1, lastInstrument = -1, lastGenre = -1;
     dsp::rules::StereoIssue stereo = dsp::rules::StereoIssue::None;
     dsp::rules::ZoneAnalysis analysis;
     int hoverZone = -1;
-    juce::TextButton resetButton, barkButton, storeRefButton;
+    juce::TextButton resetButton, scaleBtn, detectBtn, weightBtn, storeRefButton;
     juce::ComboBox genreBox; // master only: which finished-song curve to judge against
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> genreAttachment;
 };

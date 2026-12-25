@@ -119,17 +119,43 @@ FrequencyMap::FrequencyMap (TTMixProcessor& p) : processor (p)
     work.assign ((size_t) fftSize * 2, 0.0f);
     fast.assign ((size_t) bins, 0.0f);
     slow.assign ((size_t) bins, 0.0f);
+    peakHold.assign ((size_t) bins, 0.0f);
     refMemory.assign ((size_t) bins, 0.0f);
 
-    resetButton.setButtonText ("Reset");
-    resetButton.setTooltip (utf8 ("\xc4\x90o l\xe1\xba\xa1i t\xe1\xbb\xab \xc4\x91\xe1\xba\xa7u"));
-    resetButton.onClick = [this] { frames = 0; analysis = {}; vecAngleEnergy.fill (0.0f); repaint(); };
+    resetButton.setButtonText (utf8 ("XO\xc3\x81 \xc4\x90\xe1\xbb\x88NH"));
+    resetButton.setTooltip (utf8 ("\xc4\x90\xe1\xba\xb7t l\xe1\xba\xa1i \xc4\x91\xe1\xbb\x89nh gi\xe1\xbb\xaf (Peak Hold) v\xc3\xa0 \xc4\x91o l\xe1\xba\xa1i"));
+    resetButton.onClick = [this] {
+        frames = 0; analysis = {}; vecAngleEnergy.fill (0.0f);
+        std::fill (peakHold.begin(), peakHold.end(), 0.0f);
+        repaint();
+    };
     addAndMakeVisible (resetButton);
 
-    barkButton.setButtonText ("52 BARK");
-    barkButton.setClickingTogglesState (true);
-    barkButton.onClick = [this] { barkMode = barkButton.getToggleState(); repaint(); };
-    addAndMakeVisible (barkButton);
+    scaleBtn.setButtonText ("52 BARK");
+    scaleBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff133447));
+    scaleBtn.setColour (juce::TextButton::textColourOffId, colours::accent);
+    scaleBtn.onClick = [this] {
+        scaleMode = (scaleMode + 1) % 3;
+        scaleBtn.setButtonText (scaleMode == 0 ? "52 BARK" : (scaleMode == 1 ? "ERB" : "LOG FFT"));
+        repaint();
+    };
+    addAndMakeVisible (scaleBtn);
+
+    detectBtn.setButtonText ("PEAK");
+    detectBtn.onClick = [this] {
+        detectMode = (detectMode + 1) % 2;
+        detectBtn.setButtonText (detectMode == 0 ? "PEAK" : "RMS");
+        repaint();
+    };
+    addAndMakeVisible (detectBtn);
+
+    weightBtn.setButtonText ("FLAT");
+    weightBtn.onClick = [this] {
+        weightMode = (weightMode + 1) % 3;
+        weightBtn.setButtonText (weightMode == 0 ? "FLAT" : (weightMode == 1 ? "A-WT" : "C-WT"));
+        repaint();
+    };
+    addAndMakeVisible (weightBtn);
 
     storeRefButton.setButtonText (utf8 ("L\xc6\xafU M\xe1\xba\xaaU"));
     storeRefButton.onClick = [this]
@@ -220,12 +246,13 @@ void FrequencyMap::analyse()
         const float p = work[(size_t) k] * work[(size_t) k];
         fast[(size_t) k] = frames == 0 ? p : 0.6f * fast[(size_t) k] + 0.4f * p;
         slow[(size_t) k] += a * (p - slow[(size_t) k]);
+        peakHold[(size_t) k] = std::max (peakHold[(size_t) k] * 0.996f, p);
     }
     ++frames;
 
-    // PAZ Position Vectorscope: compute L-C-R angular distribution + Anti-Phase energy percentage.
+    // PAZ Position Vectorscope: compute L-C-R angular distribution + Anti-Phase energy % + Stereo Width %.
     {
-        double lr = 0.0, ll = 0.0, rr = 0.0, antiE = 0.0, totE = 0.0;
+        double lr = 0.0, ll = 0.0, rr = 0.0, antiE = 0.0, totE = 0.0, midE = 0.0, sideE = 0.0;
         std::array<float, 32> curAngle {};
         for (int i = 0; i < fftSize; i += 4)
         {
@@ -235,11 +262,11 @@ void FrequencyMap::analyse()
             const double p = (double) l * r;
             const double e = (double) l * l + (double) r * r;
             lr += p; ll += (double) l * l; rr += (double) r * r;
+            midE += (double) m * m; sideE += (double) s * s;
             totE += e;
             if (p < 0.0) antiE += e;
             if (e > 1.0e-7)
             {
-                // Angle: 0 = full left-anti, pi/2 = center (Mid), pi = full right-anti.
                 const float ang = std::atan2 (std::abs (m), s); // 0..pi
                 const int bin = std::clamp ((int) (ang / juce::MathConstants<float>::pi * 31.99f), 0, 31);
                 curAngle[(size_t) bin] += (float) std::sqrt (e);
@@ -247,6 +274,7 @@ void FrequencyMap::analyse()
         }
         liveCorr = ll * rr > 1.0e-12 ? (float) (lr / std::sqrt (ll * rr)) : 1.0f;
         liveAntiPct = totE > 1.0e-12 ? (float) (100.0 * antiE / totE) : 0.0f;
+        liveWidthPct = (midE + sideE) > 1.0e-12 ? (float) std::clamp (200.0 * std::sqrt (sideE / (midE + sideE)), 0.0, 200.0) : 0.0f;
         float maxA = 1.0e-5f;
         for (float v : curAngle) maxA = std::max (maxA, v);
         for (size_t b = 0; b < 32; ++b)
@@ -308,13 +336,17 @@ int FrequencyMap::zoneAt (juce::Point<float> p) const
 void FrequencyMap::resized()
 {
     auto top = getLocalBounds().reduced (18, 12).removeFromTop (24);
-    resetButton.setBounds (top.removeFromRight (58));
+    resetButton.setBounds (top.removeFromRight (72));
+    top.removeFromRight (4);
+    storeRefButton.setBounds (top.removeFromRight (68));
     top.removeFromRight (6);
-    storeRefButton.setBounds (top.removeFromRight (74));
+    weightBtn.setBounds (top.removeFromRight (48));
+    top.removeFromRight (4);
+    detectBtn.setBounds (top.removeFromRight (46));
+    top.removeFromRight (4);
+    scaleBtn.setBounds (top.removeFromRight (68));
     top.removeFromRight (6);
-    barkButton.setBounds (top.removeFromRight (68));
-    top.removeFromRight (6);
-    genreBox.setBounds (top.removeFromRight (170));
+    genreBox.setBounds (top.removeFromRight (150));
 }
 
 void FrequencyMap::mouseMove (const juce::MouseEvent& e)
@@ -452,35 +484,69 @@ void FrequencyMap::paint (juce::Graphics& g)
                     Rectangle<float> (x - 20.0f, r.getBottom() + 2.0f, 40.0f, 14.0f), Justification::centred);
     }
 
-    // Spectrum, tilted +3 dB per octave so a balanced mix reads roughly flat.
+    // Spectrum with IEC 61672 A-Weighting / C-Weighting / Flat + Peak/RMS + 52 Bark / ERB / Log FFT.
     const double sr = processor.getSampleRateForUi();
     const double norm = 16.0 / (1.5 * (double) fftSize * (double) fftSize);
+    auto weightDb = [this] (float hz) -> float {
+        if (weightMode == 0) return 0.0f;
+        const double f2 = (double) hz * hz;
+        const double cNum = 12194.0 * 12194.0 * f2;
+        const double cDen = (f2 + 20.6 * 20.6) * (f2 + 12194.0 * 12194.0);
+        if (weightMode == 2)
+            return (float) (20.0 * std::log10 (std::max (1.0e-9, cNum / cDen)) + 0.06);
+        const double aNum = 12194.0 * 12194.0 * f2 * f2;
+        const double aDen = (f2 + 20.6 * 20.6) * std::sqrt ((f2 + 107.7 * 107.7) * (f2 + 737.9 * 737.9)) * (f2 + 12194.0 * 12194.0);
+        return (float) (20.0 * std::log10 (std::max (1.0e-9, aNum / aDen)) + 2.0);
+    };
     auto yFor = [&] (float p, float hz)
     {
-        const float db = 10.0f * std::log10 ((float) (p * norm * 0.5) + 1.0e-20f) + 3.0f * std::log2 (hz / 1000.0f);
+        const float db = 10.0f * std::log10 ((float) (p * norm * 0.5) + 1.0e-20f)
+                         + 3.0f * std::log2 (hz / 1000.0f) + weightDb (hz);
         return jmap (jlimit (floorDb, topDb, db), floorDb, topDb, r.getBottom(), r.getY() + 40.0f);
     };
     if (frames > 0)
     {
-        if (barkMode)
+        const auto& srcVec = (detectMode == 0) ? fast : slow;
+        if (scaleMode == 0 || scaleMode == 1)
         {
-            // PAZ 52 Critical Bands (Bark scale: 20 Hz .. 20 kHz spaced perceptually).
-            constexpr int numBark = 52;
-            const float bw = r.getWidth() / (float) numBark;
-            for (int b = 0; b < numBark; ++b)
+            // PAZ 52 Critical Bands (Bark) or 40 ERB Psychoacoustic Bands + Peak Hold caps.
+            const int numBands = (scaleMode == 0) ? 52 : 40;
+            const float bw = r.getWidth() / (float) numBands;
+            for (int b = 0; b < numBands; ++b)
             {
-                const float z0 = 24.0f * (float) b / (float) numBark;
-                const float z1 = 24.0f * (float) (b + 1) / (float) numBark;
-                auto barkToHz = [] (float z) { return 600.0f * std::sinh (z / 6.0f); };
-                const float fLo = std::max (25.0f, barkToHz (z0));
-                const float fHi = std::min ((float) (sr * 0.48), std::max (fLo + 20.0f, barkToHz (z1)));
+                float fLo = 25.0f, fHi = 20000.0f;
+                if (scaleMode == 0)
+                {
+                    auto barkToHz = [] (float z) { return 600.0f * std::sinh (z / 6.0f); };
+                    fLo = std::max (25.0f, barkToHz (24.0f * (float) b / (float) numBands));
+                    fHi = std::min ((float) (sr * 0.48), std::max (fLo + 20.0f, barkToHz (24.0f * (float) (b + 1) / (float) numBands)));
+                }
+                else
+                {
+                    auto erbToHz = [] (float e) { return (std::pow (10.0f, e / 21.4f) - 1.0f) / 0.00437f; };
+                    fLo = std::max (25.0f, erbToHz (41.0f * (float) b / (float) numBands));
+                    fHi = std::min ((float) (sr * 0.48), std::max (fLo + 20.0f, erbToHz (41.0f * (float) (b + 1) / (float) numBands)));
+                }
                 const int k0 = std::clamp ((int) std::floor (fLo * fftSize / sr), 1, bins - 1);
                 const int k1 = std::clamp ((int) std::ceil (fHi * fftSize / sr), k0, bins - 1);
-                float pSum = 0.0f;
-                for (int k = k0; k <= k1; ++k) pSum += fast[(size_t) k];
-                const float y = yFor (pSum / (float) std::max (1, k1 - k0 + 1), 0.5f * (fLo + fHi));
+                float pSum = 0.0f, pkMax = 0.0f;
+                for (int k = k0; k <= k1; ++k)
+                {
+                    pSum += srcVec[(size_t) k];
+                    pkMax = std::max (pkMax, peakHold[(size_t) k]);
+                }
+                const float fc = 0.5f * (fLo + fHi);
+                const float y = yFor (pSum / (float) std::max (1, k1 - k0 + 1), fc);
+                const float bx = r.getX() + (float) b * bw + 1.0f;
+                const float barW = std::max (2.0f, bw - 2.0f);
                 g.setColour (colours::accent.withAlpha (0.65f));
-                g.fillRect (r.getX() + (float) b * bw + 1.0f, y, std::max (2.0f, bw - 2.0f), r.getBottom() - y);
+                g.fillRect (bx, y, barW, r.getBottom() - y);
+                if (detectMode == 0)
+                {
+                    const float yPk = yFor (pkMax, fc);
+                    g.setColour (colours::warn.withAlpha (0.78f));
+                    g.fillRect (bx, yPk, barW, 2.0f);
+                }
             }
         }
         else
@@ -497,7 +563,7 @@ void FrequencyMap::paint (juce::Graphics& g)
                 if (x - lastX < 1.5f)
                     continue;
                 lastX = x;
-                const float ys = yFor (slow[(size_t) k], hz), yf = yFor (fast[(size_t) k], hz);
+                const float ys = yFor (slow[(size_t) k], hz), yf = yFor (srcVec[(size_t) k], hz);
                 if (! started)
                 {
                     area.startNewSubPath (x, r.getBottom());
@@ -579,15 +645,28 @@ void FrequencyMap::paint (juce::Graphics& g)
             g.setFont (hudFont (9.0f, true));
             g.setColour (colours::textDim);
             g.drawText ("C", (int) (cx - 8), (int) (cy - rad - 13), 16, 12, Justification::centred);
+            g.drawText ("L", (int) (cx - rad * 0.78f - 8), (int) (cy - rad * 0.74f - 6), 16, 12, Justification::centred);
+            g.drawText ("R", (int) (cx + rad * 0.78f - 8), (int) (cy - rad * 0.74f - 6), 16, 12, Justification::centred);
             g.setColour (colours::hot);
             g.drawText ("ANTI", (int) (vr.getX() + 4), (int) (cy - 14), 32, 12, Justification::centredLeft);
             g.drawText ("ANTI", (int) (vr.getRight() - 36), (int) (cy - 14), 32, 12, Justification::centredRight);
         }
-        g.setFont (hudFont (9.5f, true));
-        g.setColour (liveCorr < 0.0f ? colours::hot : (liveAntiPct > 15.0f ? colours::warn : colours::good));
-        g.drawText (String ("PHA ") + (liveCorr >= 0.0f ? "+" : "") + String (liveCorr, 2)
-                        + "  ANTI " + String ((int) std::lround (liveAntiPct)) + "%",
-                    vr.removeFromBottom (22.0f).toNearestInt(), Justification::centred);
+        auto foot = vr.removeFromBottom (26.0f).reduced (4.0f, 2.0f);
+        const float cw = foot.getWidth() / 3.0f;
+        auto drawCell = [&] (float x, const String& k, const String& v, Colour vc) {
+            auto cr = Rectangle<float> (x, foot.getY(), cw - 2.0f, foot.getHeight());
+            g.setColour (Colour (0xff0b1219));
+            g.fillRoundedRectangle (cr, 3.0f);
+            g.setFont (hudFont (7.5f, true));
+            g.setColour (colours::textDim);
+            g.drawText (k, cr.removeFromTop (10.0f), Justification::centred);
+            g.setFont (hudFont (9.0f, true));
+            g.setColour (vc);
+            g.drawText (v, cr, Justification::centred);
+        };
+        drawCell (foot.getX(), "CORR", (liveCorr >= 0.0f ? "+" : "") + String (liveCorr, 2), liveCorr < 0.0f ? colours::hot : colours::good);
+        drawCell (foot.getX() + cw, "ANTI", String ((int) std::lround (liveAntiPct)) + "%", liveAntiPct > 15.0f ? colours::hot : colours::warn);
+        drawCell (foot.getX() + cw * 2.0f, utf8 ("R\xe1\xbb\x98NG"), String ((int) std::lround (liveWidthPct)) + "%", colours::accent);
     }
 
     // One status line.

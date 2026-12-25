@@ -971,7 +971,10 @@ void TTMixProcessor::updateTrackProperties(const TrackProperties &properties) {
 // -------------------------------------------------------------------
 
 TTMixProcessor::Chain TTMixProcessor::defaultChain() {
-  return {moduleIndex("eq"), moduleIndex("comp"), moduleIndex("lim")};
+  return {moduleIndex("denoise"), moduleIndex("deplosive"), moduleIndex("tune"),
+          moduleIndex("rider"),   moduleIndex("eq"),        moduleIndex("comp"),
+          moduleIndex("deess"),   moduleIndex("sat"),       moduleIndex("reverb"),
+          moduleIndex("doubler"), moduleIndex("lim")};
 }
 
 TTMixProcessor::Chain TTMixProcessor::parseChain(const juce::String &text) {

@@ -584,7 +584,7 @@ private:
 
 ModuleInfo makeDeNoiseInfo()
 {
-    return { "denoise", "De-noise", "DeNoise", "Kh\xe1\xbb\xad \xe1\xbb\x93n STFT + Ph\xe1\xbb\xa5" "c h\xe1\xbb\x93i cao (Recover Highs) + De-Clip + Delta", Category::Vocal, "denoise_on", true,
+    return { "denoise", "De-Noise + Highs", "De-Noise + Highs", "Kh\xe1\xbb\xad \xe1\xbb\x93n STFT + Ph\xe1\xbb\xa5" "c h\xe1\xbb\x93i cao (Recover Highs) + De-Clip + Delta", Category::Vocal, "denoise_on", true,
              {
                  P::db ("denoise_reduction", "DeNoise Reduction", "Reduction", 0.0f, 40.0f, 12.0f),
                  P::db ("denoise_threshold", "DeNoise Threshold", "Threshold", -12.0f, 24.0f, 6.0f),
@@ -612,7 +612,7 @@ ModuleInfo makeDeReverbInfo()
 
 ModuleInfo makeDePlosiveInfo()
 {
-    return { "deplosive", "De-Plosive & Phase", "DePlosive", "Kh\xe1\xbb\xad b\xe1\xbb\xa5p P/B (<250 Hz) + Xoay pha t\xc4\x83ng headroom", Category::Vocal, "deplosive_on", true,
+    return { "deplosive", "De-Plosive / Pha", "De-Plosive / Pha", "Kh\xe1\xbb\xad b\xe1\xbb\xa5p P/B (<250 Hz) + Xoay pha t\xc4\x83ng headroom", Category::Vocal, "deplosive_on", true,
              {
                  P::pct ("deplosive_amount", "DePlosive Amount", "Kh\xe1\xbb\xad b\xe1\xbb\xa5p", 0.0f, 100.0f, 55.0f),
                  P::hz ("deplosive_freq", "DePlosive Freq", "C\xe1\xba\xaft d\xc6\xb0\xe1\xbb\x9bi", 80.0f, 320.0f, 220.0f),

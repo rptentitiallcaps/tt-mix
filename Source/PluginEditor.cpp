@@ -165,6 +165,17 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
         repaint();
     };
 
+    unityBtn.setButtonText (utf8 ("1:1 \xc4\x90\xe1\xbb\x92NG M\xe1\xbb\xa8" "C"));
+    unityBtn.setClickingTogglesState (true);
+    unityBtn.setToggleState (processor.getLevelMatch(), juce::dontSendNotification);
+    unityBtn.setColour (juce::TextButton::buttonOnColourId, ui::colours::warn.withAlpha (0.28f));
+    unityBtn.setColour (juce::TextButton::textColourOnId, ui::colours::warn);
+    unityBtn.setTooltip (utf8 ("B\xe1\xba\xadt/t\xe1\xba\xaft 1:1 Unity Gain \xc4\x91\xe1\xbb\x83 so s\xc3\xa1nh A/B \xc4\x91\xe1\xbb\x93ng \xc3\xa2m l\xc6\xb0\xe1\xbb\xa3ng"));
+    unityBtn.onClick = [this] {
+        processor.setLevelMatch (unityBtn.getToggleState());
+        levelMatch.refresh();
+    };
+
     addTrackBtn.setButtonText ("+ TRACK");
     addTrackBtn.setColour (juce::TextButton::textColourOffId, ui::colours::accent);
     addTrackBtn.onClick = [this] {
@@ -297,11 +308,16 @@ TTMixEditor::TTMixEditor (TTMixProcessor& p)
     smartFixBtn.setColour (juce::TextButton::buttonColourId, ui::colours::accent);
     smartFixBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff0b0d11));
     smartFixBtn.onClick = [this] { processor.applySmartAlertFix(); };
+    easyAutoMixBtn.setButtonText ("AUTO MIX");
+    easyAutoMixBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff133447));
+    easyAutoMixBtn.setColour (juce::TextButton::textColourOffId, ui::colours::accent);
+    easyAutoMixBtn.onClick = [this] { processor.autoMixChain(); };
     addChildComponent (smartAlertLbl);
     addChildComponent (smartFixBtn);
+    addChildComponent (easyAutoMixBtn);
 
     for (auto* c : std::initializer_list<juce::Component*> {
-             &easyModeBtn, &detailModeBtn, &trackColToggleBtn, &addTrackBtn,
+             &easyModeBtn, &detailModeBtn, &trackColToggleBtn, &unityBtn, &addTrackBtn,
              &tempoModeBtn, &bpmDownBtn, &bpmLabel, &bpmUpBtn, &bpmHalfBtn, &bpmDblBtn, &bpmTapBtn, &bpmDetectBtn,
              &tubeCollapseBtn, &phaseBtn, &monoBtn, &monSideBtn, &monPhoneBtn, &monSubBtn, &monRefBtn })
     {
@@ -1414,6 +1430,8 @@ void TTMixEditor::timerCallback()
 
     inputLight.update (meters.inPeakGuide.exchange (0.0f));
     levelMatch.refresh();
+    if (unityBtn.getToggleState() != processor.getLevelMatch())
+        unityBtn.setToggleState (processor.getLevelMatch(), juce::dontSendNotification);
     updateFxToggleVisual();
     updateTempoReadout();
     if (showTrackSidebar && ! trackSidebarBounds.isEmpty())
@@ -1643,6 +1661,21 @@ void TTMixEditor::paint (juce::Graphics& g)
     if (easyMode && ! easyCardBounds.isEmpty() && ! overview.isVisible() && ! frequencyMap.isVisible() && ! pitchViewOpen && ! spaceViewOpen)
     {
         drawHudPanel (g, easyCardBounds.toFloat(), false, 10.0f);
+        // 3-Color Status LED Badge on Easy Mode card header
+        const float pkDb = lastOutPeakVis > 1.0e-4f ? 20.0f * std::log10 (lastOutPeakVis) : -72.0f;
+        const int st = pkDb < -45.0f ? 0 : (pkDb > -0.8f ? 2 : 1);
+        const auto ledCol = st == 0 ? juce::Colour (0xff2c3b4a) : (st == 1 ? colours::warn : colours::hot);
+        const auto badge = juce::Rectangle<float> ((float) easyCardBounds.getRight() - 280.0f, (float) easyCardBounds.getY() + 20.0f, 98.0f, 22.0f);
+        g.setColour (juce::Colour (0xff080d12));
+        g.fillRoundedRectangle (badge, 4.0f);
+        g.setColour (colours::outline);
+        g.drawRoundedRectangle (badge, 4.0f, 1.0f);
+        g.setColour (ledCol);
+        g.fillEllipse (badge.getX() + 7.0f, badge.getCentreY() - 4.0f, 8.0f, 8.0f);
+        g.setFont (hudFont (9.0f, true));
+        g.setColour (st == 0 ? colours::textDim : ledCol);
+        g.drawText (st == 0 ? utf8 ("CH\xe1\xbb\x9c") : (st == 1 ? utf8 ("V\xc3\x99NG CHU\xe1\xba\xa8N") : utf8 ("QU\xc3\x81 NG\xc6\xaf\xe1\xbb\xa0NG")),
+                    badge.withTrimmedLeft (20.0f), juce::Justification::centredLeft);
     }
 
     if (! ioBayBounds.isEmpty())
@@ -1886,13 +1919,15 @@ void TTMixEditor::resized()
     phase.setBounds (0, 0, 0, 0);
     mono.setBounds (0, 0, 0, 0);
 
-    // Sub-Bar: Left = GON|CHI TIET + TRACKS | Right = Tempo Pill [DAW - 120 BPM + /2 x2 TAP DO]
+    // Sub-Bar: Left = GON|CHI TIET + TRACKS + 1:1 DONG MUC | Right = Tempo Pill [DAW - 120 BPM + /2 x2 TAP DO]
     {
         auto sb = area.removeFromTop (subBarHeight).reduced (6, 2);
         easyModeBtn.setBounds (sb.removeFromLeft (46).reduced (1));
         detailModeBtn.setBounds (sb.removeFromLeft (62).reduced (1));
         sb.removeFromLeft (4);
         trackColToggleBtn.setBounds (sb.removeFromLeft (58).reduced (1));
+        sb.removeFromLeft (4);
+        unityBtn.setBounds (sb.removeFromLeft (92).reduced (1));
 
         bpmPillBounds = sb.removeFromRight (252);
         auto bp = bpmPillBounds.reduced (3, 1);
@@ -1968,7 +2003,10 @@ void TTMixEditor::resized()
     {
         auto ec = easyCardBounds.reduced (18, 16);
         auto alertBar = ec.removeFromTop (32);
-        smartFixBtn.setBounds (alertBar.removeFromRight (74).reduced (2));
+        easyAutoMixBtn.setBounds (alertBar.removeFromRight (84).reduced (2));
+        alertBar.removeFromRight (4);
+        smartFixBtn.setBounds (alertBar.removeFromRight (64).reduced (2));
+        alertBar.removeFromRight (114); // space for 3-color status badge
         smartAlertLbl.setBounds (alertBar);
         ec.removeFromTop (12);
         const int cw = ec.getWidth() / 3;
@@ -2030,7 +2068,7 @@ void TTMixEditor::setEasyMode (bool easy)
     for (auto* c : std::initializer_list<juce::Component*> {
              &macroClarity, &macroWarmth, &macroFullness,
              &macroClarityLbl, &macroWarmthLbl, &macroFullnessLbl,
-             &smartAlertLbl, &smartFixBtn })
+             &smartAlertLbl, &smartFixBtn, &easyAutoMixBtn })
         c->setVisible (showEasy);
 
     repaint();

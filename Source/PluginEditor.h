@@ -90,8 +90,8 @@ private:
     juce::TextButton fxPowerBtn { "FX ON" };
     ui::Switch bypass;
 
-    // Stage I: Sub-bar (GON|CHI TIET, Left Track Sidebar toggle, Free Tempo DAW/TAY + DO, Parallel MIX %)
-    juce::TextButton easyModeBtn, detailModeBtn, trackColToggleBtn, addTrackBtn, allOnOffBtn;
+    // Stage I: Sub-bar (GON|CHI TIET, Left Track Sidebar toggle, 1:1 Unity Gain, Free Tempo DAW/TAY + DO)
+    juce::TextButton easyModeBtn, detailModeBtn, trackColToggleBtn, unityBtn, addTrackBtn, allOnOffBtn;
     juce::Slider chainMixSlider;
     juce::TextButton tempoModeBtn, bpmDownBtn, bpmUpBtn, bpmHalfBtn, bpmDblBtn, bpmTapBtn, bpmDetectBtn;
     juce::Label bpmLabel;
@@ -114,10 +114,10 @@ private:
     std::vector<LocalTrack> localTracks;
     int activeLocalTrack = 0;
 
-    // Stage I: Easy Mode 3-macro controls (RO / AM / DAY) + Smart Alert Fix
+    // Stage I: Easy Mode 3-macro controls (RO / AM / DAY) + Smart Alert Fix + AUTO MIX
     juce::Slider macroClarity, macroWarmth, macroFullness;
     juce::Label macroClarityLbl, macroWarmthLbl, macroFullnessLbl, smartAlertLbl;
-    juce::TextButton smartFixBtn;
+    juce::TextButton smartFixBtn, easyAutoMixBtn;
 
     // Chain and detail panels
     ui::ModuleStrip strip;

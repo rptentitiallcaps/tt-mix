@@ -22,6 +22,8 @@ class EqCurve : public juce::Component
 public:
     explicit EqCurve (TTMixProcessor& p) : processor (p) {}
     void refresh();
+    void setBarkAxis (bool useBark) { if (barkAxis != useBark) { barkAxis = useBark; repaint(); } }
+    bool isBarkAxis() const noexcept { return barkAxis; }
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
@@ -31,14 +33,17 @@ public:
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
 private:
-    static float xForFreq (double f, float width);
-    static double freqForX (float x, float width);
+    float xForFreq (double f, float width) const;
+    double freqForX (float x, float width) const;
     int hitBand (juce::Point<float> pt) const;
 
     TTMixProcessor& processor;
     dsp::EqModule::Settings shown {};
     bool eqOn = true;
     bool firstPaint = true;
+    bool barkAxis = false;
+    bool autoHpfOn = false;
+    float autoHpfHz = 80.0f;
     int dragBand = -1;
     int hoverBand = -1;
     std::array<float, InstanceHub::numZoneBands> specSmooth { -72.0f, -72.0f, -72.0f, -72.0f, -72.0f, -72.0f, -72.0f, -72.0f };
@@ -65,6 +70,7 @@ private:
     int activeBand = 2; // default Band 1 (280 Hz)
     TTMixProcessor& processor;
     EqCurve curve;
+    juce::TextButton axisBtn { "LOG" };
     juce::TextButton autoBtn { "AUTO" };
     juce::TextButton lockBtn { "KHOA" };
     std::array<BandColumn, dsp::EqModule::numBands> bands;
@@ -89,10 +95,12 @@ protected:
     juce::Rectangle<int> getControlArea() const;
     virtual int extraHeight() const { return 0; }
     virtual void layoutExtra (juce::Rectangle<int>) {}
+    void setGenericControlsVisible (bool visible);
 
     TTMixProcessor& processor;
     int moduleIndex;
     FamilyStyle style;
+    std::unique_ptr<DeviceScreen> screen;
 
 private:
     struct Group
@@ -105,7 +113,6 @@ private:
     std::vector<Group> groups;
     std::vector<std::unique_ptr<juce::Label>> groupLabels;
     std::unique_ptr<ModuleMeter> meter;
-    std::unique_ptr<DeviceScreen> screen;
     juce::String deviceName;
     juce::Label description;
     juce::TextButton autoBtn { "AUTO" };
@@ -113,6 +120,47 @@ private:
     int statusLevel = -1; // -1 = none, 0 = idle, 1 = optimal (yellow), 2 = over (red)
     bool columns = false;
     int firstColumnGroup = 0;
+};
+
+// PitchCorrection panel: adds Relative Key flip badge + interactive 12-note scale mask strip (Active / Bypass / Removed).
+class PitchPanel final : public GenericPanel
+{
+public:
+    PitchPanel (TTMixProcessor& p, int index);
+    void refresh() override;
+    void paint (juce::Graphics&) override;
+
+private:
+    int extraHeight() const override { return 52; }
+    void layoutExtra (juce::Rectangle<int>) override;
+    void syncFromScaleIfNeeded();
+    void pushNoteStatesToDsp();
+    void updateNoteButtons();
+
+    std::array<int, 12> noteStates { 1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1 };
+    std::array<juce::TextButton, 12> noteBtns;
+    juce::TextButton relKeyBtn;
+    int lastKey = -1, lastScale = -1;
+};
+
+// Compressor panel: adds 1-click switch to R-Vox 3-Slider Easy Mode (Gate | Comp Auto | Ceiling).
+class CompPanel final : public GenericPanel
+{
+public:
+    CompPanel (TTMixProcessor& p, int index);
+    void refresh() override;
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    void syncRvoxLayout();
+
+    juce::TextButton rvoxModeBtn;
+    juce::Slider rvGate, rvComp, rvCeil;
+    juce::Label rvGateLbl, rvCompLbl, rvCeilLbl;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> rvGateAtt, rvCompAtt, rvCeilAtt;
+    juce::Rectangle<int> rvoxArea;
+    bool rvoxActive = false;
 };
 
 std::unique_ptr<ModulePanel> createPanel (TTMixProcessor& p, int moduleIndex);
