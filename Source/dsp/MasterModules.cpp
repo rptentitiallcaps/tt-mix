@@ -58,6 +58,7 @@ public:
         }
 
         double lr = 0.0, ll = 0.0, rr = 0.0;
+        double antiEnergy = 0.0, totalEnergy = 0.0;
         for (int i = 0; i < n; ++i)
         {
             const float l = ch[0][i], r = ch[1][i];
@@ -71,11 +72,29 @@ public:
             const float outR = (mid - s) * std::min (1.0f, 1.0f + bal);
             ch[0][i] = outL;
             ch[1][i] = outR;
-            lr += (double) outL * outR;
+            const double prod = (double) outL * outR;
+            const double en = (double) outL * outL + (double) outR * outR;
+            lr += prod;
             ll += (double) outL * outL;
             rr += (double) outR * outR;
+            totalEnergy += en;
+            if (prod < 0.0)
+                antiEnergy += en;
         }
-        setMeter (ll * rr > 1.0e-12 ? (float) (lr / std::sqrt (ll * rr)) : 1.0f);
+        const float corr = ll * rr > 1.0e-12 ? (float) (lr / std::sqrt (ll * rr)) : 1.0f;
+        const float antiPct = totalEnergy > 1.0e-12 ? (float) (100.0 * antiEnergy / totalEnergy) : 0.0f;
+        lastCorr.store (corr, std::memory_order_relaxed);
+        lastAntiPct.store (antiPct, std::memory_order_relaxed);
+        setMeter (corr);
+    }
+
+    int getExtraData (float* out, int maxCount) const noexcept override
+    {
+        if (out == nullptr || maxCount < 2)
+            return 0;
+        out[0] = lastCorr.load (std::memory_order_relaxed);
+        out[1] = lastAntiPct.load (std::memory_order_relaxed);
+        return 2;
     }
 
 private:
@@ -83,17 +102,25 @@ private:
     Lr4 sideHp;
     Smooth widthS, balS, bassS;
     float lastFreq = -1.0f;
+    std::atomic<float> lastCorr { 1.0f }, lastAntiPct { 0.0f };
 };
 
 // ---- Unmask -------------------------------------------------------------------------
 // Dips this track (beat, bus) in the bands the linked vocal track is using right now.
+// Supports both classic 6-band and SpectraLayers-style 24-Bark Spectral Casting.
 
 class Unmask final : public ModuleDsp
 {
 public:
-    enum { amount, sensitivity, focus };
+    enum { amount, sensitivity, focus, mode };
     static constexpr int numBands = 6;
+    static constexpr int numBark = 24;
     static constexpr float centres[numBands] = { 250.0f, 500.0f, 1000.0f, 2000.0f, 4000.0f, 8000.0f };
+    static constexpr float barkCentres[numBark] = {
+        120.0f, 175.0f, 240.0f, 320.0f, 415.0f, 530.0f, 670.0f, 840.0f,
+        1040.0f, 1270.0f, 1550.0f, 1880.0f, 2260.0f, 2700.0f, 3200.0f, 3800.0f,
+        4500.0f, 5300.0f, 6200.0f, 7200.0f, 8400.0f, 9800.0f, 11500.0f, 13800.0f
+    };
 
     void prepare (double sr, int, int) override
     {
@@ -105,17 +132,87 @@ public:
         for (auto& b : filters)
             for (auto& f : b)
                 f.reset();
+        for (auto& b : barkFilters)
+            for (auto& f : b)
+                f.reset();
         gains.fill (0.0f);
         shown.fill (100.0f);
+        barkGains.fill (0.0f);
+        barkShown.fill (100.0f);
+        for (auto& d : liveBarkDips) d.store (0.0f, std::memory_order_relaxed);
+    }
+    int getExtraData (float* out, int maxCount) const noexcept override
+    {
+        const int n = std::min (numBark, maxCount);
+        for (int i = 0; i < n; ++i)
+            out[i] = liveBarkDips[(size_t) i].load (std::memory_order_relaxed);
+        return n;
     }
     void process (const float* v, const ProcessContext& ctx, float* const* ch, int nch, int n) noexcept override
     {
-        const float maxDip = v[amount] / 100.0f * 5.0f; // per band; neighbours overlap to ~8 dB
+        sanitizeBuffer (ch, nch, n);
         const float thr = -60.0f + (100.0f - v[sensitivity]) * 0.4f;
         const bool presence = choiceIndex (v[focus], 2) == 1;
-        const float coef = 1.0f - std::exp (-(float) n / (float) (sampleRate * 0.08));
+        const bool barkCast = choiceIndex (v[mode], 2) == 1;
+        const float coef = 1.0f - std::exp (-(float) n / (float) (sampleRate * 0.065));
+        const int nc = std::min (nch, 2);
         float deepest = 0.0f;
 
+        if (barkCast)
+        {
+            // 24-Bark Spectral Casting (interpolates vocal envelope across 24 critical bands).
+            const float maxDip = v[amount] / 100.0f * 2.4f; // smooth overlap across adjacent critical bands
+            for (int k = 0; k < numBark; ++k)
+            {
+                float target = 0.0f;
+                if (ctx.linkedVocalBands != nullptr && (! presence || (k >= 6 && k <= 19)))
+                {
+                    const float f = barkCentres[k];
+                    // Log-frequency linear interpolation between the 6 vocal hub anchors.
+                    float level = (*ctx.linkedVocalBands)[0];
+                    if (f >= centres[numBands - 1])
+                        level = (*ctx.linkedVocalBands)[numBands - 1];
+                    else if (f > centres[0])
+                    {
+                        for (int b = 0; b < numBands - 1; ++b)
+                        {
+                            if (f >= centres[b] && f <= centres[b + 1])
+                            {
+                                const float t = std::log2 (f / centres[b]) / std::log2 (centres[b + 1] / centres[b]);
+                                level = (*ctx.linkedVocalBands)[(size_t) b] * (1.0f - t)
+                                      + (*ctx.linkedVocalBands)[(size_t) (b + 1)] * t;
+                                break;
+                            }
+                        }
+                    }
+                    target = -maxDip * clampf ((level - thr) / 24.0f, 0.0f, 1.0f);
+                }
+                barkGains[(size_t) k] += coef * (target - barkGains[(size_t) k]);
+                liveBarkDips[(size_t) k].store (-barkGains[(size_t) k], std::memory_order_relaxed);
+                deepest = std::max (deepest, -barkGains[(size_t) k]);
+
+                if (std::abs (barkGains[(size_t) k] - barkShown[(size_t) k]) > 0.03f && barkCentres[k] < sampleRate * 0.45)
+                {
+                    barkShown[(size_t) k] = barkGains[(size_t) k];
+                    const auto c = BiquadCoeffs::peakMatched (sampleRate, barkCentres[k], 3.2, barkGains[(size_t) k]);
+                    for (auto& f : barkFilters[(size_t) k])
+                        f.set (c);
+                }
+            }
+            for (int c = 0; c < nc; ++c)
+                for (int k = 0; k < numBark; ++k)
+                {
+                    if (std::abs (barkShown[(size_t) k]) < 0.02f)
+                        continue;
+                    auto& f = barkFilters[(size_t) k][(size_t) c];
+                    for (int i = 0; i < n; ++i)
+                        ch[c][i] = f.process (ch[c][i]);
+                }
+            pushMeterMax (deepest);
+            return;
+        }
+
+        const float maxDip = v[amount] / 100.0f * 5.0f;
         for (int b = 0; b < numBands; ++b)
         {
             float target = 0.0f;
@@ -136,7 +233,6 @@ public:
             }
         }
 
-        const int nc = std::min (nch, 2);
         for (int c = 0; c < nc; ++c)
             for (int b = 0; b < numBands; ++b)
             {
@@ -150,20 +246,27 @@ public:
 private:
     double sampleRate = 44100.0;
     std::array<std::array<Biquad, 2>, numBands> filters;
+    std::array<std::array<Biquad, 2>, numBark> barkFilters;
     std::array<float, numBands> gains {}, shown {};
+    std::array<float, numBark> barkGains {}, barkShown {};
+    std::array<std::atomic<float>, numBark> liveBarkDips {};
 };
 
-// ---- Multiband dynamics (upward + downward, 3 bands) --------------------------------
+// ---- Multiband dynamics (3 bands: OTT + Waves LinMB Range/Adaptive/Opto/Linear-Phase) ---
 
 class Multiband final : public ModuleDsp
 {
 public:
     enum { depth, time, upward, downward, output, xLow, xHigh,
-           lowDown, lowUp, lowGain, midDown, midUp, midGain, highDown, highUp, highGain };
+           lowDown, lowUp, lowGain, midDown, midUp, midGain, highDown, highUp, highGain,
+           rangeDb, adaptiveThr, behavior, linearPhase };
+
+    static constexpr int firTaps = 127;
+    static constexpr int firHalf = firTaps / 2; // 63-sample symmetric linear-phase delay
 
     void prepare (double sr, int, int) override
     {
-        sampleRate = sr;
+        sampleRate = std::max (8000.0, sr);
         depthS.setTime (sr, 20.0);
         outS.setTime (sr, 20.0);
         reset();
@@ -171,14 +274,40 @@ public:
     void reset() noexcept override
     {
         for (auto& c : chans)
-            for (auto& f : c.f)
-                f.reset();
+        {
+            for (auto& f : c.f) f.reset();
+            c.firRing.fill (0.0f);
+            c.firPos = 0;
+        }
         envs.fill (0.0f);
         lastLow = lastHigh = -1.0f;
         depthS.snap (-1.0f);
     }
+    void rebuildLinearKernels (float f1, float f2) noexcept
+    {
+        auto makeLp = [this] (float fc, std::array<float, firTaps>& k) noexcept
+        {
+            const double normF = std::clamp ((double) fc / sampleRate, 0.001, 0.48);
+            double sum = 0.0;
+            for (int n = 0; n < firTaps; ++n)
+            {
+                const int m = n - firHalf;
+                const double sinc = (m == 0) ? (2.0 * normF) : (std::sin (2.0 * 3.14159265358979323846 * normF * m) / (3.14159265358979323846 * m));
+                // Blackman window (>74 dB stopband attenuation, zero ripple).
+                const double w = 0.42 - 0.5 * std::cos (2.0 * 3.14159265358979323846 * n / (firTaps - 1))
+                               + 0.08 * std::cos (4.0 * 3.14159265358979323846 * n / (firTaps - 1));
+                k[(size_t) n] = (float) (sinc * w);
+                sum += k[(size_t) n];
+            }
+            const float inv = sum > 1.0e-9 ? (float) (1.0 / sum) : 1.0f;
+            for (float& v : k) v *= inv;
+        };
+        makeLp (f1, lpLowFir);
+        makeLp (f2, lpHighFir);
+    }
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
+        sanitizeBuffer (ch, nch, n);
         const float f1 = clampf (v[xLow], 20.0f, 2000.0f);
         const float f2 = std::max (v[xHigh], f1 * 2.0f);
         if (std::abs (f1 - lastLow) > 0.5f || std::abs (f2 - lastHigh) > 0.5f)
@@ -189,13 +318,11 @@ public:
             const auto lp2 = BiquadCoeffs::lowPass (sampleRate, f2, 0.7071), hp2 = BiquadCoeffs::highPass (sampleRate, f2, 0.7071);
             for (auto& c : chans)
             {
-                c.f[0].set (lp1);
-                c.f[1].set (hp1);
-                c.f[2].set (lp2);
-                c.f[3].set (hp2);
-                c.f[4].set (lp2); // all-pass for the low band: LP + HP at f2
-                c.f[5].set (hp2);
+                c.f[0].set (lp1); c.f[1].set (hp1);
+                c.f[2].set (lp2); c.f[3].set (hp2);
+                c.f[4].set (lp2); c.f[5].set (hp2);
             }
+            rebuildLinearKernels (f1, f2);
         }
         if (depthS.cur < 0.0f)
         {
@@ -206,10 +333,15 @@ public:
         outS.set (dbToGain (v[output]));
 
         const float t = clampf (v[time] / 100.0f, 0.1f, 10.0f);
-        const float att = onePoleCoef (sampleRate, 3.0 * t), rel = onePoleCoef (sampleRate, 80.0 * t);
+        const float att = onePoleCoef (sampleRate, 3.0 * t);
+        const float baseRel = onePoleCoef (sampleRate, 80.0 * t);
         const float downRatio = 1.0f + v[downward] / 100.0f * 9.0f;
         const float upAmount = v[upward] / 100.0f;
         const float downSlope = 1.0f - 1.0f / downRatio;
+        const float maxRange = clampf (v[rangeDb], 0.0f, 24.0f);
+        const bool adaptive = isOn (v[adaptiveThr]);
+        const bool optoRel = choiceIndex (v[behavior], 2) == 1; // 0=Electro, 1=Opto
+        const bool useLin = isOn (v[linearPhase]);
         const float thrDown[3] = { v[lowDown], v[midDown], v[highDown] };
         const float thrUp[3] = { v[lowUp], v[midUp], v[highUp] };
         const float bandGain[3] = { dbToGain (v[lowGain]), dbToGain (v[midGain]), dbToGain (v[highGain]) };
@@ -224,32 +356,72 @@ public:
             {
                 auto& s = chans[(size_t) c];
                 const float x = ch[c][i];
-                const float low = s.f[0].process (x);
-                const float rest = s.f[1].process (x);
-                bands[c][1] = s.f[2].process (rest);
-                bands[c][2] = s.f[3].process (rest);
-                bands[c][0] = s.f[4].process (low) + s.f[5].process (low);
+                if (useLin)
+                {
+                    // Symmetric complementary FIR crossover: Low + Mid + High == exact delayed input!
+                    s.firRing[(size_t) s.firPos] = x;
+                    float yLow = 0.0f, yLowMid = 0.0f;
+                    int idx = s.firPos;
+                    for (int k = 0; k < firTaps; ++k)
+                    {
+                        const float sample = s.firRing[(size_t) idx];
+                        yLow += sample * lpLowFir[(size_t) k];
+                        yLowMid += sample * lpHighFir[(size_t) k];
+                        idx = (idx == 0) ? (firTaps - 1) : (idx - 1);
+                    }
+                    const float xDelayed = s.firRing[(size_t) ((s.firPos - firHalf + firTaps) % firTaps)];
+                    s.firPos = (s.firPos + 1) % firTaps;
+                    bands[c][0] = yLow;
+                    bands[c][1] = yLowMid - yLow;
+                    bands[c][2] = xDelayed - yLowMid;
+                }
+                else
+                {
+                    const float low = s.f[0].process (x);
+                    const float rest = s.f[1].process (x);
+                    bands[c][1] = s.f[2].process (rest);
+                    bands[c][2] = s.f[3].process (rest);
+                    bands[c][0] = s.f[4].process (low) + s.f[5].process (low);
+                }
                 for (int b = 0; b < 3; ++b)
                     peak[b] = std::max (peak[b], std::abs (bands[c][b]));
             }
 
             const float d = depthS.next();
             const float o = outS.next();
-            float gain[3];
+            float levels[3] {};
             for (int b = 0; b < 3; ++b)
             {
                 float& e = envs[(size_t) b];
+                // Waves LinMB Opto vs Electro release scaling:
+                // Opto slows release near low energy; Electro accelerates recovery.
+                const float relMod = optoRel ? (0.45f + 0.55f * std::min (1.0f, e * 4.0f))
+                                             : (1.35f - 0.35f * std::min (1.0f, e * 4.0f));
+                const float rel = clampf (baseRel * relMod, 1.0e-5f, 0.5f);
                 e += (peak[b] > e ? att : rel) * (peak[b] - e);
-                const float level = gainToDb (e);
-                float g = 0.0f;
-                if (level > thrDown[b])
+                levels[b] = gainToDb (e);
+            }
+
+            float gain[3];
+            for (int b = 0; b < 3; ++b)
+            {
+                // Waves LinMB Adaptive Threshold: shifts threshold gently with neighboring band energy.
+                float adaptOffset = 0.0f;
+                if (adaptive)
                 {
-                    g -= (level - thrDown[b]) * downSlope;
+                    const float neigh = (b == 0) ? levels[1] : ((b == 2) ? levels[1] : 0.5f * (levels[0] + levels[2]));
+                    adaptOffset = clampf ((neigh - levels[b]) * 0.25f, -6.0f, 6.0f);
+                }
+                const float effDown = thrDown[b] + adaptOffset;
+                float g = 0.0f;
+                if (levels[b] > effDown)
+                {
+                    g -= std::min (maxRange, (levels[b] - effDown) * downSlope);
                     maxGr = std::max (maxGr, -g);
                 }
-                else if (level < thrUp[b] && level > -70.0f)
+                else if (levels[b] < thrUp[b] && levels[b] > -70.0f)
                 {
-                    g += std::min (18.0f, (thrUp[b] - level) * upAmount * 0.75f);
+                    g += std::min (maxRange, (thrUp[b] - levels[b]) * upAmount * 0.75f);
                 }
                 gain[b] = dbToGain (g) * bandGain[b];
             }
@@ -268,10 +440,13 @@ private:
     struct Chan
     {
         std::array<Lr4, 6> f;
+        std::array<float, firTaps> firRing {};
+        int firPos = 0;
     };
 
     double sampleRate = 44100.0;
     std::array<Chan, 2> chans;
+    std::array<float, firTaps> lpLowFir {}, lpHighFir {};
     std::array<float, 3> envs {};
     Smooth depthS, outS;
     float lastLow = -1.0f, lastHigh = -1.0f;
@@ -358,7 +533,7 @@ private:
 class Dither final : public ModuleDsp
 {
 public:
-    enum { bits, shaping };
+    enum { bits, shaping, curve };
 
     void prepare (double, int, int) override { reset(); }
     void reset() noexcept override
@@ -368,34 +543,40 @@ public:
     }
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
+        sanitizeBuffer (ch, nch, n);
         static constexpr int depths[] = { 24, 20, 16, 12, 8 };
         const int b = depths[choiceIndex (v[bits], 5)];
         const float q = std::ldexp (1.0f, -(b - 1));
         const bool shape = isOn (v[shaping]);
+        const int cMode = choiceIndex (v[curve], 3); // 0=Basic, 1=Weighted (3rd), 2=Optimized (5th F-weighted)
         const int nc = std::min (nch, 2);
-        // Stage K1: 3rd-order Lipshitz/Wannamaker psychoacoustic noise-shaping coefficients
-        // H(z) = 1 - 1.623 z^-1 + 0.982 z^-2 - 0.109 z^-3 (pushes quantization noise > 14 kHz).
-        static constexpr float c1 = 1.623f, c2 = -0.982f, c3 = 0.109f;
-        for (int c = 0; c < nc; ++c)
+
+        // Psychoacoustic error-feedback curves (Pro-L 2 Basic / Weighted / Optimized).
+        static constexpr float coefs[3][5] = {
+            { 1.000f,  0.000f,  0.000f,  0.000f,  0.000f }, // Basic 1st-order high-pass
+            { 1.623f, -0.982f,  0.109f,  0.000f,  0.000f }, // Weighted 3rd-order Lipshitz
+            { 2.033f, -2.165f,  1.959f, -1.590f,  0.614f }, // Optimized 5th-order F-weighted (Wannamaker)
+        };
+        const auto& c = coefs[cMode];
+
+        for (int chIdx = 0; chIdx < nc; ++chIdx)
         {
-            auto& e = errHist[(size_t) c];
+            auto& e = errHist[(size_t) chIdx];
             for (int i = 0; i < n; ++i)
             {
-                const float fb = shape ? (c1 * e[0] + c2 * e[1] + c3 * e[2]) : 0.0f;
-                const float x = ch[c][i] - fb;
+                const float fb = shape ? (c[0] * e[0] + c[1] * e[1] + c[2] * e[2] + c[3] * e[3] + c[4] * e[4]) : 0.0f;
+                const float x = ch[chIdx][i] - fb;
                 const float d = (noise.next() - noise.next()) * 0.5f * q;
                 const float y = std::round ((x + d) / q) * q;
                 const float err = clampf (y - x, -2.0f * q, 2.0f * q);
-                e[2] = e[1];
-                e[1] = e[0];
-                e[0] = err;
-                ch[c][i] = clampf (y, -1.0f, 1.0f - q);
+                e[4] = e[3]; e[3] = e[2]; e[2] = e[1]; e[1] = e[0]; e[0] = err;
+                ch[chIdx][i] = clampf (y, -1.0f, 1.0f - q);
             }
         }
     }
 
 private:
-    std::array<std::array<float, 3>, 2> errHist {};
+    std::array<std::array<float, 5>, 2> errHist {};
     Noise noise;
 };
 
@@ -569,18 +750,19 @@ ModuleInfo makeImagerInfo()
 
 ModuleInfo makeUnmaskInfo()
 {
-    return { "unmask", "Unmask", "Unmask", "\xc4\x90\xe1\xba\xb7t tr\xc3\xaan beat ho\xe1\xba\xb7" "c bus: t\xe1\xbb\xb1 nh\xc6\xb0\xe1\xbb\x9dng ch\xe1\xbb\x97 cho vocal. C\xe1\xba\xa7n m\xe1\xbb\x99t B\xe1\xba\xbfp Anh Trung kh\xc3\xa1" "c \xe1\xbb\x9f vai tr\xc3\xb2 Vocal trong c\xc3\xb9ng project", Category::Master, "unmask_on", true,
+    return { "unmask", "Unmask", "Unmask", "T\xe1\xbb\xb1 nh\xc6\xb0\xe1\xbb\x9dng ch\xe1\xbb\x97 cho vocal: 6 b\xc4\x83ng ho\xe1\xba\xb7" "c 24 Bark Cast", Category::Master, "unmask_on", true,
              {
                  P::pct ("unmask_amount", "Unmask Amount", "Amount", 0.0f, 100.0f, 50.0f),
                  P::pct ("unmask_sensitivity", "Unmask Sensitivity", "Sensitivity", 0.0f, 100.0f, 50.0f),
                  P::choice ("unmask_focus", "Unmask Focus", "Focus", "Full|Presence", 0),
+                 P::choice ("unmask_mode", "Unmask Mode", "Mode", "6 B\xc4\x83ng|24 Bark Cast", 0),
              },
              [] { return std::make_unique<Unmask>(); }, MeterKind::GainReduction };
 }
 
 ModuleInfo makeMultibandInfo()
 {
-    return { "mband", "Multiband", "Multiband", "N\xc3\xa9n 3 d\xe1\xba\xa3i l\xc3\xaan v\xc3\xa0 xu\xe1\xbb\x91ng (ki\xe1\xbb\x83u OTT): k\xc3\xa9o chi ti\xe1\xba\xbft nh\xe1\xbb\x8f l\xc3\xaan, \xc4\x91\xc3\xa8 \xc4\x91\xe1\xbb\x89nh xu\xe1\xbb\x91ng", Category::Master, "mband_on", true,
+    return { "mband", "Multiband", "Multiband", "N\xc3\xa9n 3 d\xe1\xba\xa3i + Range + Adaptive + Opto/Electro + Linear-Phase", Category::Master, "mband_on", true,
              {
                  P::pct ("mband_depth", "Multiband Depth", "Depth", 0.0f, 100.0f, 50.0f).inGroup ("DYNAMICS"),
                  P::make ("mband_time", "Multiband Time", "Time", 10.0f, 1000.0f, 100.0f, Unit::Percent).skew (100.0f).inGroup ("DYNAMICS"),
@@ -598,6 +780,10 @@ ModuleInfo makeMultibandInfo()
                  P::db ("mband_high_down", "Multiband High Down Thr", "Down Thr", -60.0f, 0.0f, -28.0f).inGroup ("HIGH"),
                  P::db ("mband_high_up", "Multiband High Up Thr", "Up Thr", -80.0f, -10.0f, -44.0f).inGroup ("HIGH"),
                  P::db ("mband_high_gain", "Multiband High Gain", "Gain", -12.0f, 12.0f, 0.0f).inGroup ("HIGH"),
+                 P::db ("mband_range", "Multiband Range", "Range", 0.0f, 24.0f, 18.0f).inGroup ("LINMB"),
+                 P::toggle ("mband_adaptive", "Multiband Adaptive Thr", "Adaptive", false).inGroup ("LINMB"),
+                 P::choice ("mband_behavior", "Multiband Behavior", "Ki\xe1\xbb\x83u h\xe1\xbb\x93i", "Electro|Opto", 0).inGroup ("LINMB"),
+                 P::toggle ("mband_linear", "Multiband Linear Phase", "Linear", false).inGroup ("LINMB"),
              },
              [] { return std::make_unique<Multiband>(); }, MeterKind::GainReduction };
 }
@@ -623,10 +809,11 @@ ModuleInfo makeMsEqInfo()
 
 ModuleInfo makeDitherInfo()
 {
-    return { "dither", "Dither", "Dither", "Dither TPDF khi xu\xe1\xba\xa5t file 16/24 bit. \xc4\x90\xe1\xba\xb7t cu\xe1\xbb\x91i chu\xe1\xbb\x97i master", Category::Utility, "dither_on", true,
+    return { "dither", "Dither", "Dither", "Dither TPDF + 3 \xc4\x91\xc6\xb0\xe1\xbb\x9dng Noise Shaping (Basic/Weighted/Optimized)", Category::Utility, "dither_on", true,
              {
                  P::choice ("dither_bits", "Dither Bits", "Bits", "24|20|16|12|8", 2),
                  P::toggle ("dither_shaping", "Dither Noise Shaping", "Shaping", true),
+                 P::choice ("dither_curve", "Dither Shaping Curve", "Curve", "Basic|Weighted|Optimized", 1),
              },
              [] { return std::make_unique<Dither>(); }, MeterKind::None };
 }

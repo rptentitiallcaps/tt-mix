@@ -2,6 +2,7 @@
 
 #include "Biquad.h"
 #include <array>
+#include <atomic>
 #include <complex>
 #include <vector>
 
@@ -50,15 +51,17 @@ public:
         setExtraFull (hpfSlopeIndex, dyn, 0, false, useLinearPhase);
     }
 
-    // Full J1 overload: HPF slope, 6-band dynamic amounts, M/S routing (0=Stereo, 1=Mid, 2=Side),
-    // external sidechain trigger, and 2048-tap linear-phase FFT mode.
+    // Full J1+v6 overload: HPF slope, 6-band dynamic amounts, M/S routing, external sidechain,
+    // 4096-tap linear-phase FFT mode, and Pitch-Based Auto-HPF (tracks lowest vocal f0).
     void setExtraFull (int hpfSlopeIndex, const std::array<float, numDynBands>& dynDb,
-                       int msRouting, bool useExtSidechain, bool useLinearPhase) noexcept
+                       int msRouting, bool useExtSidechain, bool useLinearPhase,
+                       bool useAutoHpf = false) noexcept
     {
         hpfSlope = std::clamp (hpfSlopeIndex, 0, 2);
         dynAmount = dynDb;
         msMode = std::clamp (msRouting, 0, 2);
         extSc = useExtSidechain;
+        autoHpf = useAutoHpf;
         if (linearPhase != useLinearPhase)
         {
             linearPhase = useLinearPhase;
@@ -67,6 +70,8 @@ public:
                 resetLinearState();
         }
     }
+
+    float getAutoHpfHz() const noexcept { return autoHpfHz.load (std::memory_order_relaxed); }
 
     int getLatencySamples() const noexcept { return linearPhase ? (lpHalf + lpBlock) : 0; }
 
@@ -121,5 +126,15 @@ private:
     std::array<std::array<float, lpBlock>, maxChannels> outReady {};
     int accumPos = 0;
     bool lpPrepared = false;
+
+    // Pitch-Based Auto-HPF (tracks fundamental period via zero-crossing on <320 Hz band).
+    bool autoHpf = false;
+    BiquadCoeffs f0LpC {};
+    BiquadState f0LpS {};
+    float f0Prev = 0.0f;
+    int f0SamplesSinceZc = 0;
+    float f0TrackHz = 115.0f;
+    float f0MinHz = 115.0f;
+    std::atomic<float> autoHpfHz { 86.0f };
 };
 } // namespace ttmix::dsp

@@ -51,16 +51,41 @@ struct NoteBlob
     int renderEndSample = -1;    // -1 = use endSample; >= 0 = timing-edited end
 };
 
+struct SpectralBrushStroke
+{
+    float startSec = 0.0f;
+    float endSec = 0.0f;
+    float minHz = 200.0f;
+    float maxHz = 2000.0f;
+    float gainDb = -18.0f;
+    bool heal = false;
+};
+
 class VocalPitchEditor
 {
 public:
-    enum class Scale : int { Chromatic = 0, Major, Minor, Pentatonic };
+    // Indices 0..3 are permanent; 4..13 complete the 14-scale library.
+    enum class Scale : int
+    {
+        Chromatic = 0, Major, Minor, Pentatonic,
+        PentatonicMinor, HarmonicMinor, Blues, MelodicMinor,
+        Dorian, Phrygian, Lydian, Mixolydian, Diminished, NguCungBac,
+        NumScales
+    };
 
     void analyze (const float* monoAudio, int numSamples, double sampleRate);
     void clear() noexcept;
 
     // Snap every blob's targetMidi to the nearest note in the chosen key/scale.
     void snapAllToScale (int keyTonic, Scale scale) noexcept;
+
+    // Melodyne 5 Leveling Macro: lift quiet voiced notes toward median & tame loud notes.
+    void applyLevelingMacro (float liftQuiet01, float tameLoud01) noexcept;
+
+    // VoiceAssist / SpectraLayers Elliptical Spectral Brush (applied offline in render()).
+    void addSpectralBrush (const SpectralBrushStroke& stroke);
+    void clearSpectralBrushes() noexcept { brushes.clear(); }
+    const std::vector<SpectralBrushStroke>& getSpectralBrushes() const noexcept { return brushes; }
 
     // Quantize blob start/end timing to the nearest 1/subdivision beat grid (never overlapping neighbors).
     void quantizeTimingToGrid (double bpm, int subdivision = 16) noexcept;
@@ -75,6 +100,9 @@ public:
 
     // Render edited mono vocal into `output` (allocated on message/worker thread, never audio thread).
     void render (std::vector<float>& output) const;
+
+    // Audition ONLY the artifact removed/altered by Spectral Brushes (Delta).
+    void renderSpectralBrushDelta (std::vector<float>& output) const;
 
     // Render a short audition snippet (~0.35 s max) for a single blob (Audition on Drag).
     void renderBlobAudition (int blobIndex, std::vector<float>& output) const;
@@ -99,5 +127,7 @@ private:
     std::vector<float> source;
     std::vector<PitchFrame> frames;
     std::vector<NoteBlob> blobs;
+    std::vector<SpectralBrushStroke> brushes;
+    void applySpectralBrushesToBuffer (std::vector<float>& audio) const;
 };
 } // namespace ttmix::dsp

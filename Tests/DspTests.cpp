@@ -5626,6 +5626,219 @@ int main (int argc, char** argv)
                         runStageJ4SanitizerTests();
                         runStageK1K2Tests();
                     }
+                    // ---- v6 Comprehensive Verification (P0 + P1 + P2 + Recover Highs) ----
+                    {
+                        const double sr = 48000.0;
+                        const auto& reg = moduleRegistry();
+                        check ((int) reg.size() == 36, "v6 Registry: 36 modules registered (including DePlosive/Phase)", (double) reg.size());
+
+                        // 1. DeNoise Recover Highs (voiced-only harmonic air) + De-Clip + Delta
+                        {
+                            const int idx = moduleIndexForKey ("denoise");
+                            auto mod = reg[(size_t) idx].create();
+                            mod->prepare (sr, 512, 2);
+                            std::vector<float> p (reg[(size_t) idx].params.size());
+                            for (size_t k = 0; k < p.size(); ++k) p[k] = reg[(size_t) idx].params[k].def;
+                            p[0] = 0.0f;   // reduction 0 dB
+                            p[4] = 100.0f; // Recover Highs 100%
+                            p[5] = 6500.0f;
+                            p[6] = 1.0f;   // De-Clip on
+                            p[7] = 0.0f;   // Delta off
+
+                            // 1a. Pure low-level noise: Recover Highs must NOT amplify silence/noise
+                            std::vector<float> nL (4096, 0.0f), nR (4096, 0.0f);
+                            for (int i = 0; i < 4096; ++i) nL[(size_t) i] = nR[(size_t) i] = 0.0002f * std::sin (0.37f * (float) i);
+                            ProcessContext ctx;
+                            for (int off = 0; off < 4096; off += 512)
+                            {
+                                float* chs[2] = { nL.data() + off, nR.data() + off };
+                                mod->process (p.data(), ctx, chs, 2, 512);
+                            }
+                            const double silentOutRms = rmsOf (nL, 2048, 4096);
+                            check (silentOutRms < 0.002, "v6 Recover Highs: silence/noise gate prevents noise boost", silentOutRms);
+
+                            // 1b. Band-limited 350 Hz + 2800 Hz voiced signal -> generates > 6.5 kHz harmonics
+                            mod->reset();
+                            std::vector<float> vL (8192), vR (8192);
+                            for (int i = 0; i < 8192; ++i)
+                            {
+                                const float s = 0.35f * std::sin (kTwoPi * 350.0f * (float) i / (float) sr)
+                                              + 0.25f * std::sin (kTwoPi * 2800.0f * (float) i / (float) sr);
+                                vL[(size_t) i] = vR[(size_t) i] = s;
+                            }
+                            for (int off = 0; off < 8192; off += 512)
+                            {
+                                float* chs[2] = { vL.data() + off, vR.data() + off };
+                                mod->process (p.data(), ctx, chs, 2, 512);
+                            }
+                            Biquad hpAir;
+                            hpAir.set (BiquadCoeffs::highPass (sr, 6500.0, 0.707));
+                            double airSq = 0.0;
+                            for (int i = 2048; i < 8192; ++i)
+                            {
+                                const float y = hpAir.process (vL[(size_t) i]);
+                                airSq += (double) y * y;
+                            }
+                            const double airRms = std::sqrt (airSq / 6144.0);
+                            check (airRms > 0.001 && std::isfinite (airRms), "v6 Recover Highs: generates clean >6.5kHz harmonics on voiced signal", airRms);
+                        }
+
+                        // 2. DePlosive & Phase Rotation (Module #36)
+                        {
+                            const int idx = moduleIndexForKey ("deplosive");
+                            auto mod = reg[(size_t) idx].create();
+                            mod->prepare (sr, 512, 2);
+                            std::vector<float> p = { 80.0f, 220.0f, 2.0f, 0.0f, 90.0f, 0.0f };
+                            ProcessContext ctx;
+
+                            // 2a. Phase Rotation preserves RMS energy while altering asymmetric peak structure
+                            std::vector<float> aL (4096), aR (4096);
+                            float inPeak = 0.0f;
+                            for (int i = 0; i < 4096; ++i)
+                            {
+                                const float ph = kTwoPi * 150.0f * (float) i / (float) sr;
+                                const float s = 0.35f * (std::cos (ph) + 0.75f * std::cos (2.0f * ph) + 0.55f * std::cos (3.0f * ph));
+                                aL[(size_t) i] = aR[(size_t) i] = s;
+                                inPeak = std::max (inPeak, std::abs (s));
+                            }
+                            const double inRms = rmsOf (aL, 1024, 4096);
+                            p[0] = 0.0f; // plosive off, phase rotation +90 deg only
+                            for (int off = 0; off < 4096; off += 512)
+                            {
+                                float* chs[2] = { aL.data() + off, aR.data() + off };
+                                mod->process (p.data(), ctx, chs, 2, 512);
+                            }
+                            float outPeak = 0.0f;
+                            for (int i = 1024; i < 4096; ++i) outPeak = std::max (outPeak, std::abs (aL[(size_t) i]));
+                            const double outRms = rmsOf (aL, 1024, 4096);
+                            check (std::abs (outRms - inRms) / inRms < 0.05 && outPeak < inPeak,
+                                   "v6 Phase Rotation: reduces asymmetric peak while preserving RMS", (double) (inPeak - outPeak));
+
+                            // 2b. Transient De-Plosive attenuates 90 Hz P/B burst
+                            mod->reset();
+                            p[0] = 90.0f; p[4] = 0.0f;
+                            std::vector<float> bL (4096, 0.0f), bR (4096, 0.0f);
+                            for (int i = 1000; i < 2400; ++i)
+                                bL[(size_t) i] = bR[(size_t) i] = 0.75f * std::sin (kTwoPi * 90.0f * (float) i / (float) sr);
+                            for (int off = 0; off < 4096; off += 512)
+                            {
+                                float* chs[2] = { bL.data() + off, bR.data() + off };
+                                mod->process (p.data(), ctx, chs, 2, 512);
+                            }
+                            const float gr = mod->popMeter();
+                            check (gr > 2.0f, "v6 De-Plosive: detects and attenuates 90 Hz P/B burst", (double) gr);
+                        }
+
+                        // 3. ZAI DIEU Leveling Macro + Elliptical Spectral Brush + Delta
+                        {
+                            VocalPitchEditor ed;
+                            const int nTotal = (int) (sr * 1.2);
+                            std::vector<float> sig ((size_t) nTotal, 0.0f);
+                            for (int i = 2000; i < 22000; ++i)
+                                sig[(size_t) i] = 0.08f * std::sin (kTwoPi * 220.0f * (float) i / (float) sr); // quiet blob
+                            for (int i = 28000; i < 48000; ++i)
+                                sig[(size_t) i] = 0.65f * std::sin (kTwoPi * 330.0f * (float) i / (float) sr); // loud blob
+                            ed.analyze (sig.data(), nTotal, sr);
+                            ed.applyLevelingMacro (0.85f, 0.85f);
+                            check (ed.getBlobs().size() >= 2 && ed.getBlobs()[0].gainDb > 2.0f && ed.getBlobs().back().gainDb < -2.0f,
+                                   "v6 ZAI DIEU Leveling Macro: lifts quiet note & tames loud note",
+                                   ed.getBlobs().empty() ? 0.0 : (double) ed.getBlobs()[0].gainDb);
+
+                            // Spectral Brush removes targeted 2 kHz interference tone
+                            std::vector<float> tone2k ((size_t) (sr * 0.6), 0.0f);
+                            for (size_t i = 0; i < tone2k.size(); ++i)
+                                tone2k[i] = 0.4f * std::sin (kTwoPi * 2000.0f * (float) i / (float) sr);
+                            ed.analyze (tone2k.data(), (int) tone2k.size(), sr);
+                            SpectralBrushStroke st;
+                            st.startSec = 0.10f; st.endSec = 0.50f; st.minHz = 1600.0f; st.maxHz = 2400.0f; st.gainDb = -24.0f;
+                            ed.addSpectralBrush (st);
+                            std::vector<float> outBr, outDelta;
+                            ed.render (outBr);
+                            ed.renderSpectralBrushDelta (outDelta);
+                            const double rOrig = rmsOf (tone2k, (size_t) (sr * 0.22), (size_t) (sr * 0.38));
+                            const double rBr = rmsOf (outBr, (size_t) (sr * 0.22), (size_t) (sr * 0.38));
+                            const double rDel = rmsOf (outDelta, (size_t) (sr * 0.22), (size_t) (sr * 0.38));
+                            check (rBr < rOrig * 0.45 && rDel > rOrig * 0.45,
+                                   "v6 ZAI DIEU Spectral Brush: attenuates ellipse & Delta captures removed tone",
+                                   20.0 * std::log10 (std::max (1.0e-6, rBr / std::max (1.0e-6, rOrig))));
+                        }
+
+                        // 4. Pro-L 2 Limiter: Split Transient Link + DC Filter + 1:1 Unity + Delta
+                        {
+                            Limiter lim;
+                            lim.prepare (sr, 2);
+                            Limiter::Params lp;
+                            lp.enabled = true;
+                            lp.inputGainDb = 6.0f;
+                            lp.ceilingDb = -1.0f;
+                            lp.transientLink = 0.0f; // unlinked transients
+                            lp.releaseLink = 0.0f;
+                            lp.dcFilter = true;
+                            lp.style = 3; // Dynamic
+                            lim.setParams (lp);
+
+                            std::vector<float> l (4096, 0.25f), r (4096, 0.0f);
+                            for (int i = 0; i < 4096; ++i)
+                            {
+                                l[(size_t) i] = 0.25f + 0.9f * std::sin (kTwoPi * 1000.0f * (float) i / (float) sr); // DC + hot L
+                                r[(size_t) i] = 0.12f * std::sin (kTwoPi * 440.0f * (float) i / (float) sr);          // quiet R
+                            }
+                            float* chs[2] = { l.data(), r.data() };
+                            lim.process (chs, 2, 4096);
+                            double meanL = 0.0;
+                            float peakL = 0.0f, peakR = 0.0f;
+                            for (int i = 2048; i < 4096; ++i)
+                            {
+                                meanL += l[(size_t) i];
+                                peakL = std::max (peakL, std::abs (l[(size_t) i]));
+                                peakR = std::max (peakR, std::abs (r[(size_t) i]));
+                            }
+                            meanL /= 2048.0;
+                            const float ceilLin = dbToGain (-1.0f);
+                            check (peakL <= ceilLin + 0.002f && std::abs (meanL) < 0.03 && peakR > 0.20f,
+                                   "v6 Limiter Pro-L2: DC removed, L capped at ceiling, unlinked R stays full", (double) peakR);
+                        }
+
+                        // 5. Multiband LinMB (Range clamp + Linear-Phase FIR crossover)
+                        {
+                            const int idx = moduleIndexForKey ("mband");
+                            auto mod = reg[(size_t) idx].create();
+                            mod->prepare (sr, 512, 2);
+                            std::vector<float> p (reg[(size_t) idx].params.size());
+                            for (size_t k = 0; k < p.size(); ++k) p[k] = reg[(size_t) idx].params[k].def;
+                            p[0] = 100.0f; // depth 100%
+                            p[3] = 100.0f; // downward 100%
+                            p[7] = -40.0f; p[10] = -40.0f; p[13] = -40.0f;
+                            p[16] = 3.0f;  // Range clamp = 3.0 dB!
+                            p[17] = 1.0f;  // Adaptive on
+                            p[18] = 1.0f;  // Opto
+                            p[19] = 1.0f;  // Linear-Phase FIR on
+                            std::vector<float> l (4096), r (4096);
+                            for (int i = 0; i < 4096; ++i)
+                                l[(size_t) i] = r[(size_t) i] = 0.5f * std::sin (kTwoPi * 600.0f * (float) i / (float) sr);
+                            ProcessContext ctx;
+                            for (int off = 0; off < 4096; off += 512)
+                            {
+                                float* chs[2] = { l.data() + off, r.data() + off };
+                                mod->process (p.data(), ctx, chs, 2, 512);
+                            }
+                            const float gr = mod->popMeter();
+                            check (gr > 0.5f && gr <= 3.15f, "v6 Multiband LinMB: Range clamp strictly caps GR <= 3.0 dB in Linear-Phase", (double) gr);
+                        }
+
+                        // 6. BAT2 16 Scales + Smart Diatonic Chord I-VII + Inversions (Nhac Ly Ban 1 & 2)
+                        {
+                            using namespace ttmix::sampler;
+                            check (numScales == 16, "v6 BAT2 Scales: 16 scales available", (double) numScales);
+                            const auto cI = buildDiatonicChord (0, (int) Scale::Major, 0, 3, 0, 4);   // C Major root
+                            const auto cV7 = buildDiatonicChord (0, (int) Scale::Major, 4, 7, 0, 4);  // G7
+                            const auto cIinv1 = buildDiatonicChord (0, (int) Scale::Major, 0, 3, 1, 4); // C/E (1st inv)
+                            int rk = -1, rs = -1;
+                            const bool hasRel = ttmix::sampler::relativeKeyScale (0, (int) Scale::Minor, rk, rs); // C Min -> Eb (3) Maj
+                            check (cI.name == "C" && cV7.name == "G7" && cIinv1.midiNotes[0] % 12 == 4 && hasRel && rk == 3,
+                                   "v6 BAT2 Smart Chords: C Major I/V7/1st-inv & Cm<->EbMaj relative verified", (double) rk);
+                        }
+                    }
                 }
             }
         }

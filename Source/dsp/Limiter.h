@@ -26,7 +26,12 @@ public:
         float ceilingDb = -1.0f;
         float releaseMs = 50.0f;
         bool autoRelease = false;
-        int style = 0; // 0 = Transparent, 1 = Punchy, 2 = Modern Loud
+        int style = 0; // 0 = Transparent, 1 = Punchy, 2 = Modern Loud, 3 = Dynamic, 4 = Safe
+        float transientLink = 1.0f; // 0..1 Pro-L 2 transient stereo link
+        float releaseLink = 1.0f;   // 0..1 Pro-L 2 release stereo link
+        bool dcFilter = true;       // 10 Hz DC offset filter pre-detector
+        bool auditionDelta = false; // hear only peaks removed by limiting
+        bool unityGain = false;     // 1:1 loudness-matched audition
     };
 
     static constexpr double lookaheadMs = 1.5;
@@ -38,6 +43,7 @@ public:
 
     int getLatencySamples() const noexcept { return window - 1; }
     float popGainReductionDb() noexcept { return grMeter.exchange (0.0f); }
+    int getStatusLevel() const noexcept { return statusLevel.load (std::memory_order_relaxed); }
 
 private:
     struct MinQueue
@@ -67,16 +73,18 @@ private:
     std::vector<std::vector<float>> delay;
     int delayPos = 0;
 
-    MinQueue minQueue;
+    std::array<MinQueue, 2> minQueues;
     long long sampleIndex = 0;
 
-    std::vector<double> box;
-    double boxSum = 0.0;
+    std::array<std::vector<double>, 2> boxes;
+    std::array<double, 2> boxSums { 0.0, 0.0 };
     int boxPos = 0;
 
-    double env = 1.0;
-    double slowEnv = 1.0;
-    double transientEnv = 1.0;
+    std::array<double, 2> envCh { 1.0, 1.0 };
+    std::array<double, 2> slowEnvCh { 1.0, 1.0 };
+    std::array<double, 2> transientEnvCh { 1.0, 1.0 };
+    std::array<float, 2> dcX1 { 0.0f, 0.0f }, dcY1 { 0.0f, 0.0f };
+    float dcR = 0.9985f;
     double releaseCoef = 0.0;
     double autoFastCoef = 0.0, autoSlowCoef = 0.0;
     std::array<Oversampler4x, 2> tpOs;
@@ -85,5 +93,6 @@ private:
     float smoothStep = 0.001f;
 
     std::atomic<float> grMeter { 0.0f };
+    std::atomic<int> statusLevel { 0 };
 };
 } // namespace ttmix::dsp

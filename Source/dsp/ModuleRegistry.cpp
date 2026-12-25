@@ -45,6 +45,7 @@ const std::vector<ModuleInfo>& moduleRegistry()
         m.push_back (makeAirInfo());
         m.push_back (makeClipperInfo());
         m.push_back (makeDeReverbInfo());
+        m.push_back (makeDePlosiveInfo());
         return m;
     }();
     return modules;

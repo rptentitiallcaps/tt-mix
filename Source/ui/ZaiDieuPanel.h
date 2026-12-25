@@ -87,12 +87,17 @@ private:
 
     // Top bar
     juce::Label keyTag;
+    juce::ComboBox scaleBox;
+    juce::TextButton relKeyBtn, brushBtn, brushDeltaBtn, brushClearBtn;
     juce::TextButton autoPitchBtn, lockScaleBtn, gridSnapBtn, splitBtn, joinBtn, resetBtn, zoomOutBtn, zoomInBtn, hostSyncBtn, toMixBtn, recBtn, playBtn, loadBtn, unloadBtn, exportBtn;
 
-    // Bottom bar: 3 style presets + 6 simplified Vietnamese sliders
+    // Bottom bar: 3 style presets + 6 sliders + Melodyne 5 Leveling Macro (Lift Quiet / Tame Loud)
     juce::TextButton guNatBtn, guFirmBtn, guRobBtn;
-    juce::Slider slCenter, slDrift, slVib, slGain, slFormant, slTrans;
-    juce::Label lbCenter, lbDrift, lbVib, lbGain, lbFormant, lbTrans;
+    juce::Slider slCenter, slDrift, slVib, slGain, slFormant, slTrans, slLiftQuiet, slTameLoud;
+    juce::Label lbCenter, lbDrift, lbVib, lbGain, lbFormant, lbTrans, lbLiftQuiet, lbTameLoud;
+    bool brushMode = false;
+    void updateRelativeKeyBadge();
+    void applyLevelingFromSliders();
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ZaiDieuPanel)
 };

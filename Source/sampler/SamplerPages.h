@@ -213,7 +213,18 @@ private:
     juce::Slider rootKnob, glideKnob, bendKnob;
     juce::Label rootLabel, glideLabel, bendLabel, scaleLabel, keyLabel, modeLabel, outLabel;
     juce::ComboBox scaleBox, keyBox, outBox;
-    juce::TextButton detectButton, followSong;
+    juce::TextButton detectButton, followSong, relKeyBtn;
+    // Smart Diatonic Chord I-VII bar (Nhac Ly Co Ban 1 & 2)
+    juce::TextButton chordTypeBtn, chordInvBtn;
+    std::array<juce::TextButton, 7> chordBtns;
+    int chordType = 3; // 3 = Triad, 7 = 7th, 9 = 9th
+    int chordInv = 0;  // 0 = Root, 1 = 1st inv, 2 = 2nd inv
+    int activeChordIdx = -1;
+    std::array<int, 5> activeChordNotes {};
+    int activeChordCount = 0;
+    void updateSmartChords();
+    void triggerSmartChord (int degIndex);
+    void releaseSmartChord();
     OctaveSelector octave;
     ScaleKeyboard keyboard;
     ui::DeviceLookAndFeel knobLook;

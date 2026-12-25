@@ -84,7 +84,7 @@ private:
 class DeEsser final : public ModuleDsp
 {
 public:
-    enum { frequency, threshold, range, mode, scMode, listen, relative };
+    enum { frequency, threshold, range, mode, scMode, listen, relative, spectral, delta };
 
     void prepare (double sr, int, int) override
     {
@@ -100,6 +100,8 @@ public:
     {
         for (auto& f : split)
             f.reset();
+        for (auto& f : specPeak)
+            f.reset();
         detect.reset();
         env.env = 0.0f;
         broadEnv.env = 0.0f;
@@ -108,6 +110,7 @@ public:
     }
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
+        sanitizeBuffer (ch, nch, n);
         if (freq.cur < 0.0f)
             freq.snap (v[frequency]);
         freq.set (v[frequency]);
@@ -115,6 +118,8 @@ public:
         const bool bp = choiceIndex (v[scMode], 2) == 1;
         const bool listenSc = isOn (v[listen]);
         const bool relMode = isOn (v[relative]);
+        const float specAmt = clampf (v[spectral] / 100.0f, 0.0f, 1.0f);
+        const bool deltaMode = isOn (v[delta]);
         float maxGr = 0.0f;
 
         for (int start = 0; start < n; start += 32)
@@ -125,6 +130,14 @@ public:
             for (auto& s : split)
                 s.set (lp);
             detect.set (bp ? BiquadCoeffs::bandPass (sampleRate, f, 1.4) : BiquadCoeffs::highPass (sampleRate, f, 0.707));
+            // Narrowband spectral resonance notch centered at sibilance peak (VoiceAssist Spectral Sensitivity).
+            if (specAmt > 0.01f)
+            {
+                const float notchDb = -std::min (12.0f, gr * specAmt * 0.85f);
+                const auto nc = BiquadCoeffs::peakMatched (sampleRate, f * 1.08, 3.8, notchDb);
+                for (auto& sp : specPeak)
+                    sp.set (nc);
+            }
 
             for (int i = start; i < end; ++i)
             {
@@ -140,20 +153,20 @@ public:
 
                 for (int c = 0; c < nch && c < 2; ++c)
                 {
+                    const float dry = ch[c][i];
                     if (listenSc)
                     {
                         ch[c][i] = sc;
                     }
-                    else if (wide)
-                    {
-                        ch[c][i] = ch[c][i] * g;
-                    }
                     else
                     {
-                        // Complementary split: low + high == input when g == 1.
-                        const float x = ch[c][i];
-                        const float low = split[(size_t) c].process (x);
-                        ch[c][i] = low + (x - low) * g;
+                        float wet = wide ? (dry * g) : ([&] {
+                            const float low = split[(size_t) c].process (dry);
+                            return low + (dry - low) * g;
+                        }());
+                        if (specAmt > 0.01f)
+                            wet = specPeak[(size_t) c].process (wet);
+                        ch[c][i] = deltaMode ? (dry - wet) : wet;
                     }
                 }
                 maxGr = std::max (maxGr, gr);
@@ -165,6 +178,7 @@ public:
 private:
     double sampleRate = 44100.0;
     std::array<Biquad, 2> split;
+    std::array<Biquad, 2> specPeak;
     Biquad detect;
     EnvFollower env, broadEnv;
     Smooth freq;
@@ -179,7 +193,7 @@ private:
 class BreathControl final : public ModuleDsp
 {
 public:
-    enum { threshold, reduction, sensitivity };
+    enum { threshold, reduction, sensitivity, delta };
 
     void prepare (double sr, int, int) override
     {
@@ -200,8 +214,10 @@ public:
     }
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
+        sanitizeBuffer (ch, nch, n);
         const float floorGain = dbToGain (-v[reduction]);
         const float ratioThreshold = 0.85f - 0.6f * clampf (v[sensitivity] / 100.0f, 0.0f, 1.0f);
+        const bool deltaMode = isOn (v[delta]);
         float maxGr = 0.0f;
 
         for (int i = 0; i < n; ++i)
@@ -220,7 +236,11 @@ public:
             const float target = breath ? floorGain : 1.0f;
             gain += (target < gain ? attack : release) * (target - gain);
             for (int c = 0; c < nch; ++c)
-                ch[c][i] *= gain;
+            {
+                const float dry = ch[c][i];
+                const float wet = dry * gain;
+                ch[c][i] = deltaMode ? (dry - wet) : wet;
+            }
             maxGr = std::max (maxGr, -gainToDb (gain));
         }
         pushMeterMax (maxGr);
@@ -476,7 +496,7 @@ ModuleInfo makeGateInfo()
 
 ModuleInfo makeDeEsserInfo()
 {
-    return { "deess", "De-esser", "DeEsser", "Gi\xe1\xba\xa3m \xc3\xa2m x\xc3\xac (s, x, ch). Split ch\xe1\xbb\x89 n\xc3\xa9n d\xe1\xba\xa3i cao, Wide n\xc3\xa9n c\xe1\xba\xa3 t\xc3\xadn hi\xe1\xbb\x87u", Category::Vocal, "deess_on", true,
+    return { "deess", "De-esser", "DeEsser", "Gi\xe1\xba\xa3m \xc3\xa2m x\xc3\xac (s, x, ch) + Nh\xe1\xba\xa1y ph\xe1\xbb\x95 & Delta", Category::Vocal, "deess_on", true,
              {
                  P::hz ("deess_freq", "DeEsser Freq", "Freq", 2000.0f, 12000.0f, 6500.0f),
                  P::db ("deess_threshold", "DeEsser Threshold", "Threshold", -60.0f, 0.0f, -30.0f),
@@ -485,17 +505,20 @@ ModuleInfo makeDeEsserInfo()
                  P::choice ("deess_sc", "DeEsser Sidechain", "Detect", "HP|BP", 0),
                  P::toggle ("deess_listen", "DeEsser Listen", "Nghe x\xc3\xac", false),
                  P::toggle ("deess_rel", "DeEsser Relative", "T\xc6\xb0\xc6\xa1ng \xc4\x91\xe1\xbb\x91i", false),
+                 P::pct ("deess_spectral", "DeEsser Spectral", "Nh\xe1\xba\xa1y ph\xe1\xbb\x95", 0.0f, 100.0f, 35.0f),
+                 P::toggle ("deess_delta", "DeEsser Delta", "Delta", false),
              },
              [] { return std::make_unique<DeEsser>(); }, MeterKind::GainReduction };
 }
 
 ModuleInfo makeBreathInfo()
 {
-    return { "breath", "Breath Control", "Breath", "T\xe1\xbb\xb1 h\xe1\xba\xa1 ti\xe1\xba\xbfng th\xe1\xbb\x9f gi\xe1\xbb\xaf" "a c\xc3\xa1" "c c\xc3\xa2u h\xc3\xa1t", Category::Vocal, "breath_on", true,
+    return { "breath", "Breath Control", "Breath", "T\xe1\xbb\xb1 h\xe1\xba\xa1 ti\xe1\xba\xbfng th\xe1\xbb\x9f gi\xe1\xbb\xaf" "a c\xc3\xa1" "c c\xc3\xa2u h\xc3\xa1t + Delta", Category::Vocal, "breath_on", true,
              {
                  P::db ("breath_threshold", "Breath Threshold", "Threshold", -70.0f, -10.0f, -35.0f),
                  P::db ("breath_reduction", "Breath Reduction", "Reduction", 0.0f, 30.0f, 12.0f),
                  P::pct ("breath_sensitivity", "Breath Sensitivity", "Sensitivity", 0.0f, 100.0f, 50.0f),
+                 P::toggle ("breath_delta", "Breath Delta", "Delta", false),
              },
              [] { return std::make_unique<BreathControl>(); }, MeterKind::GainReduction };
 }
@@ -548,7 +571,7 @@ namespace
 class VocalRider final : public ModuleDsp
 {
 public:
-    enum { target, range, speed, floorDb, extSc };
+    enum { target, range, speed, floorDb, extSc, catchPeaks };
 
     void prepare (double sr, int, int) override
     {
@@ -558,6 +581,8 @@ public:
         rmsFast = onePoleCoef (sr, 45.0);
         rmsSlow = onePoleCoef (sr, 120.0);
         scCoef = onePoleCoef (sr, 150.0);
+        peakAtt = onePoleCoef (sr, 1.5);
+        peakRel = onePoleCoef (sr, 38.0);
         reset();
     }
     void reset() noexcept override
@@ -566,14 +591,17 @@ public:
         lp.reset();
         voxSq = scSq = 0.0f;
         gainDb = 0.0f;
+        peakGrDb = 0.0f;
     }
     void process (const float* v, const ProcessContext& ctx, float* const* ch, int nch, int n) noexcept override
     {
+        sanitizeBuffer (ch, nch, n);
         const bool fast = choiceIndex (v[speed], 2) == 1;
         const float detCoef = fast ? rmsFast : rmsSlow;
         const float rideCoef = onePoleCoef (sampleRate, fast ? 35.0 : 120.0);
         const float returnCoef = onePoleCoef (sampleRate, 280.0);
         const float maxRide = v[range];
+        const float catchAmt = clampf (v[catchPeaks] / 100.0f, 0.0f, 1.0f);
         const bool useSc = isOn (v[extSc]) && ctx.sidechain != nullptr && ctx.sidechainChannels > 0;
         float maxMove = 0.0f;
 
@@ -604,10 +632,26 @@ public:
                 coef = rideCoef;
             }
             gainDb += coef * (desired - gainDb);
-            const float g = dbToGain (gainDb);
+
+            // VoiceAssist Catch Peaks: fast transient grab above target+5 dB without dragging the slow fader.
+            float peakCut = 0.0f;
+            if (catchAmt > 0.01f)
+            {
+                const float pkDb = gainToDb (std::abs (mono)) + gainDb;
+                const float over = pkDb - (targetDb + 5.0f);
+                const float tgtCut = over > 0.0f ? std::min (10.0f, over * 0.75f * catchAmt) : 0.0f;
+                peakGrDb += (tgtCut > peakGrDb ? peakAtt : peakRel) * (tgtCut - peakGrDb);
+                peakCut = peakGrDb;
+            }
+            else
+            {
+                peakGrDb = 0.0f;
+            }
+
+            const float g = dbToGain (gainDb - peakCut);
             for (int c = 0; c < nch; ++c)
                 ch[c][i] *= g;
-            maxMove = std::max (maxMove, std::abs (gainDb));
+            maxMove = std::max (maxMove, std::abs (gainDb) + peakCut);
         }
         pushMeterMax (maxMove);
     }
@@ -616,7 +660,8 @@ private:
     double sampleRate = 44100.0;
     Biquad hp, lp;
     float rmsFast = 0.001f, rmsSlow = 0.0005f, scCoef = 0.0005f;
-    float voxSq = 0.0f, scSq = 0.0f, gainDb = 0.0f;
+    float peakAtt = 0.01f, peakRel = 0.001f;
+    float voxSq = 0.0f, scSq = 0.0f, gainDb = 0.0f, peakGrDb = 0.0f;
 };
 
 // ---- Opto Compressor (LA-2A style two-stage release + HF emphasis) ------------------
@@ -705,7 +750,7 @@ private:
 
 ModuleInfo makeRiderInfo()
 {
-    return { "rider", "Vocal Rider", "Rider", "T\xe1\xbb\xb1 k\xc3\xa9o m\xe1\xbb\xa9" "c \xc2\xb1" "12 dB tr\xc6\xb0\xe1\xbb\x9b" "c n\xc3\xa9n, gi\xe1\xbb\xaf gi\xe1\xbb\x8dng \xc4\x91\xe1\xbb\x81u theo nh\xe1\xba\xa1" "c",
+    return { "rider", "Vocal Rider", "Rider", "T\xe1\xbb\xb1 k\xc3\xa9o m\xe1\xbb\xa9" "c \xc2\xb1" "12 dB tr\xc6\xb0\xe1\xbb\x9b" "c n\xc3\xa9n + B\xe1\xba\xaft \xc4\x91\xe1\xbb\x89nh",
              Category::Vocal, "rider_on", true,
              {
                  P::db ("rider_target", "Rider Target", "Target", -36.0f, -2.0f, -18.0f),
@@ -713,6 +758,7 @@ ModuleInfo makeRiderInfo()
                  P::choice ("rider_speed", "Rider Speed", "Speed", "Ch\xe1\xba\xadm|Nhanh", 0),
                  P::db ("rider_floor", "Rider Floor", "Ng\xc6\xb0\xe1\xbb\xa1ng im", -70.0f, -25.0f, -52.0f),
                  P::toggle ("rider_ext", "Rider Ext SC", "Ext SC", false),
+                 P::pct ("rider_catch_peaks", "Rider Catch Peaks", "B\xe1\xba\xaft \xc4\x91\xe1\xbb\x89nh", 0.0f, 100.0f, 35.0f),
              },
              [] { return std::make_unique<VocalRider>(); }, MeterKind::GainReduction };
 }

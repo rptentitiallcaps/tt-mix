@@ -38,6 +38,58 @@ ZaiDieuPanel::ZaiDieuPanel (TTMixProcessor& p) : processor (p)
     keyTag.setFont (hudFont (11.5f, true));
     addAndMakeVisible (keyTag);
 
+    scaleBox.addItemList (juce::StringArray::fromTokens (dsp::scaleChoices, "|", ""), 1);
+    scaleBox.setSelectedId ((int) keyScale + 1, juce::dontSendNotification);
+    scaleBox.onChange = [this]
+    {
+        keyScale = (dsp::VocalPitchEditor::Scale) juce::jlimit (0, dsp::numScaleChoices - 1, scaleBox.getSelectedId() - 1);
+        keyTag.setText (keyLabelText (keyTonic, keyScale), juce::dontSendNotification);
+        updateRelativeKeyBadge();
+        repaint();
+    };
+    addAndMakeVisible (scaleBox);
+
+    relKeyBtn.setColour (juce::TextButton::textColourOffId, colours::brass);
+    relKeyBtn.onClick = [this]
+    {
+        int rk = 0, rs = 0;
+        if (dsp::relativeKeyScale (keyTonic, (int) keyScale, rk, rs))
+        {
+            keyTonic = rk;
+            keyScale = (dsp::VocalPitchEditor::Scale) rs;
+            scaleBox.setSelectedId (rs + 1, juce::dontSendNotification);
+            keyTag.setText (keyLabelText (keyTonic, keyScale), juce::dontSendNotification);
+            updateRelativeKeyBadge();
+            repaint();
+        }
+    };
+    addAndMakeVisible (relKeyBtn);
+
+    brushBtn.setButtonText (utf8 ("C\xe1\xbb\x8c PH\xe1\xbb\x94"));
+    brushBtn.setClickingTogglesState (true);
+    brushBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff4c1d95));
+    brushBtn.setColour (juce::TextButton::textColourOnId, juce::Colour (0xffddd6fe));
+    brushBtn.onClick = [this] { brushMode = brushBtn.getToggleState(); brushDeltaBtn.setVisible (brushMode); brushClearBtn.setVisible (brushMode); resized(); repaint(); };
+    addAndMakeVisible (brushBtn);
+
+    brushDeltaBtn.setButtonText (utf8 ("\xce\x94 C\xe1\xbb\x8c"));
+    brushDeltaBtn.setColour (juce::TextButton::textColourOffId, colours::warn);
+    brushDeltaBtn.onClick = [this]
+    {
+        if (editor.getNumSamples() <= 0 || editor.getSpectralBrushes().empty())
+            return;
+        std::vector<float> delta;
+        editor.renderSpectralBrushDelta (delta);
+        if (! delta.empty())
+            processor.startZaiPreview (delta, 0);
+    };
+    addChildComponent (brushDeltaBtn);
+
+    brushClearBtn.setButtonText (utf8 ("XO\xc3\x81 C\xe1\xbb\x8c"));
+    brushClearBtn.onClick = [this] { editor.clearSpectralBrushes(); commitToProcessorIfSynced(); repaint(); };
+    addChildComponent (brushClearBtn);
+    updateRelativeKeyBadge();
+
     autoPitchBtn.setButtonText ("AUTO PITCH");
     autoPitchBtn.setColour (juce::TextButton::buttonColourId, colours::accent);
     autoPitchBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff0b0d11));
@@ -164,6 +216,23 @@ ZaiDieuPanel::ZaiDieuPanel (TTMixProcessor& p) : processor (p)
     initSl (slGain,    lbGain,    "TO / NH\xe1\xbb\x8e",       -12.0, 6.0, 0.0, " dB");
     initSl (slFormant, lbFormant, "FORMANT",                  -12.0, 12.0, 0.0, " st");
     initSl (slTrans,   lbTrans,   "M\xe1\xbb\x80M N\xe1\xbb\x90I", 0.0, 200.0, 100.0, "%");
+
+    auto initMacro = [this] (juce::Slider& s, juce::Label& l, const char* name)
+    {
+        s.setSliderStyle (juce::Slider::LinearHorizontal);
+        s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 40, 18);
+        s.setRange (0.0, 100.0, 1.0);
+        s.setValue (0.0, juce::dontSendNotification);
+        s.setTextValueSuffix ("%");
+        s.onValueChange = [this] { applyLevelingFromSliders(); };
+        addAndMakeVisible (s);
+        l.setText (utf8 (name), juce::dontSendNotification);
+        l.setFont (hudFont (9.5f, true));
+        l.setColour (juce::Label::textColourId, colours::brass);
+        addAndMakeVisible (l);
+    };
+    initMacro (slLiftQuiet, lbLiftQuiet, "N\xc3\x82NG NH\xe1\xbb\x8e");
+    initMacro (slTameLoud,  lbTameLoud,  "H\xe1\xba\xa0 TO");
     startTimerHz (20);
 }
 
@@ -377,14 +446,34 @@ void ZaiDieuPanel::timerCallback()
         repaint();
 }
 
+void ZaiDieuPanel::updateRelativeKeyBadge()
+{
+    static const char* names[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    int rk = 0, rs = 0;
+    if (dsp::relativeKeyScale (keyTonic, (int) keyScale, rk, rs))
+    {
+        relKeyBtn.setVisible (true);
+        relKeyBtn.setButtonText (utf8 ("\xe2\x86\x94 ") + juce::String (names[rk]) + (rs == 1 || rs == 3 ? " Maj" : " Min"));
+    }
+    else
+    {
+        relKeyBtn.setVisible (false);
+    }
+}
+
+void ZaiDieuPanel::applyLevelingFromSliders()
+{
+    if (editor.getBlobs().empty())
+        return;
+    editor.applyLevelingMacro ((float) slLiftQuiet.getValue() / 100.0f,
+                               (float) slTameLoud.getValue() / 100.0f);
+    commitToProcessorIfSynced();
+    repaint();
+}
+
 bool ZaiDieuPanel::inScale (int midi) const noexcept
 {
-    const int rel = (((midi - keyTonic) % 12) + 12) % 12;
-    if (keyScale == dsp::VocalPitchEditor::Scale::Major)
-        return rel == 0 || rel == 2 || rel == 4 || rel == 5 || rel == 7 || rel == 9 || rel == 11;
-    if (keyScale == dsp::VocalPitchEditor::Scale::Minor)
-        return rel == 0 || rel == 2 || rel == 3 || rel == 5 || rel == 7 || rel == 8 || rel == 10;
-    return true;
+    return dsp::noteInScale (midi, keyTonic, dsp::scaleMask ((int) keyScale));
 }
 
 int ZaiDieuPanel::snapNote (float midi) const noexcept
@@ -706,6 +795,22 @@ void ZaiDieuPanel::paint (juce::Graphics& g)
         }
     }
 
+    // Render Elliptical Spectral Brush strokes (VoiceAssist / SpectraLayers style).
+    for (const auto& br : editor.getSpectralBrushes())
+    {
+        const float x0 = xOfTime (br.startSec, r);
+        const float x1 = std::max (x0 + 18.0f, xOfTime (br.endSec, r));
+        const float normLo = std::clamp (std::log10 (std::max (100.0f, br.minHz) / 100.0f) / 2.0f, 0.0f, 1.0f);
+        const float normHi = std::clamp (std::log10 (std::max (100.0f, br.maxHz) / 100.0f) / 2.0f, 0.0f, 1.0f);
+        const float yTop = r.getBottom() - normHi * r.getHeight();
+        const float yBot = std::max (yTop + 16.0f, r.getBottom() - normLo * r.getHeight());
+        auto el = juce::Rectangle<float> (x0, yTop, x1 - x0, yBot - yTop);
+        g.setColour ((br.heal ? colours::accent : juce::Colour (0xffef4444)).withAlpha (0.24f));
+        g.fillEllipse (el);
+        g.setColour (juce::Colour (0xffa78bfa));
+        g.drawEllipse (el, 1.5f);
+    }
+
     // Track peak for clear waveform scaling inside blobs.
     float srcPeak = 0.05f;
     if (! src.empty())
@@ -847,22 +952,34 @@ void ZaiDieuPanel::resized()
 {
     auto top = getLocalBounds().reduced (10, 8).removeFromTop (28);
     top.removeFromLeft (74);
-    keyTag.setBounds (top.removeFromLeft (64).reduced (1));
-    top.removeFromLeft (3);
-    autoPitchBtn.setBounds (top.removeFromLeft (82).reduced (1));
-    top.removeFromLeft (3);
-    lockScaleBtn.setBounds (top.removeFromLeft (64).reduced (1));
+    keyTag.setBounds (top.removeFromLeft (56).reduced (1));
     top.removeFromLeft (2);
-    gridSnapBtn.setBounds (top.removeFromLeft (64).reduced (1));
+    scaleBox.setBounds (top.removeFromLeft (106).reduced (1));
     top.removeFromLeft (2);
-    splitBtn.setBounds (top.removeFromLeft (44).reduced (1));
+    if (relKeyBtn.isVisible())
+    {
+        relKeyBtn.setBounds (top.removeFromLeft (56).reduced (1));
+        top.removeFromLeft (2);
+    }
+    autoPitchBtn.setBounds (top.removeFromLeft (72).reduced (1));
     top.removeFromLeft (2);
-    joinBtn.setBounds (top.removeFromLeft (38).reduced (1));
+    lockScaleBtn.setBounds (top.removeFromLeft (58).reduced (1));
     top.removeFromLeft (2);
-    resetBtn.setBounds (top.removeFromLeft (40).reduced (1));
-    top.removeFromLeft (4);
-    zoomOutBtn.setBounds (top.removeFromLeft (24).reduced (1));
-    zoomInBtn.setBounds (top.removeFromLeft (24).reduced (1));
+    gridSnapBtn.setBounds (top.removeFromLeft (56).reduced (1));
+    top.removeFromLeft (2);
+    brushBtn.setBounds (top.removeFromLeft (56).reduced (1));
+    if (brushMode)
+    {
+        top.removeFromLeft (2);
+        brushDeltaBtn.setBounds (top.removeFromLeft (42).reduced (1));
+        brushClearBtn.setBounds (top.removeFromLeft (50).reduced (1));
+    }
+    top.removeFromLeft (2);
+    splitBtn.setBounds (top.removeFromLeft (38).reduced (1));
+    joinBtn.setBounds (top.removeFromLeft (34).reduced (1));
+    resetBtn.setBounds (top.removeFromLeft (34).reduced (1));
+    zoomOutBtn.setBounds (top.removeFromLeft (22).reduced (1));
+    zoomInBtn.setBounds (top.removeFromLeft (22).reduced (1));
 
     exportBtn.setBounds (top.removeFromRight (52).reduced (1));
     top.removeFromRight (2);
@@ -885,32 +1002,52 @@ void ZaiDieuPanel::resized()
     recBtn.setBounds (top.removeFromRight (56).reduced (1));
 
     auto bot = getLocalBounds().reduced (10, 8).removeFromBottom (54);
-    auto guArea = bot.removeFromLeft (210).reduced (2, 12);
+    auto guArea = bot.removeFromLeft (186).reduced (2, 12);
     const int gw = guArea.getWidth() / 3;
     guNatBtn.setBounds (guArea.removeFromLeft (gw).reduced (1));
     guFirmBtn.setBounds (guArea.removeFromLeft (gw).reduced (1));
     guRobBtn.setBounds (guArea.reduced (1));
 
-    bot.removeFromLeft (6);
-    const int sw = bot.getWidth() / 6;
+    bot.removeFromLeft (4);
+    const int sw = bot.getWidth() / 8;
     auto placeSl = [&] (juce::Slider& s, juce::Label& l)
     {
-        auto cell = bot.removeFromLeft (sw).reduced (3, 2);
+        auto cell = bot.removeFromLeft (sw).reduced (2, 2);
         l.setBounds (cell.removeFromTop (14));
         s.setBounds (cell);
     };
-    placeSl (slCenter,  lbCenter);
-    placeSl (slDrift,   lbDrift);
-    placeSl (slVib,     lbVib);
-    placeSl (slGain,    lbGain);
-    placeSl (slFormant, lbFormant);
-    placeSl (slTrans,   lbTrans);
+    placeSl (slCenter,    lbCenter);
+    placeSl (slDrift,     lbDrift);
+    placeSl (slVib,       lbVib);
+    placeSl (slGain,      lbGain);
+    placeSl (slFormant,   lbFormant);
+    placeSl (slTrans,     lbTrans);
+    placeSl (slLiftQuiet, lbLiftQuiet);
+    placeSl (slTameLoud,  lbTameLoud);
 }
 
 void ZaiDieuPanel::mouseDown (const juce::MouseEvent& e)
 {
     grabKeyboardFocus();
     const auto r = rollBounds();
+    if (brushMode && r.contains (e.position) && editor.getNumSamples() > 0)
+    {
+        // Elliptical Spectral Brush stroke centered at click position (120 ms x 240 Hz, -18 dB).
+        const double tSec = std::max (0.0, timeOfX (e.position.x, r));
+        const float normY = std::clamp ((r.getBottom() - e.position.y) / std::max (1.0f, r.getHeight()), 0.0f, 1.0f);
+        const float fc = 100.0f * std::pow (100.0f, normY); // 100 Hz .. 10 kHz log mapping
+        dsp::SpectralBrushStroke st;
+        st.startSec = (float) std::max (0.0, tSec - 0.06);
+        st.endSec = (float) (tSec + 0.06);
+        st.minHz = std::max (60.0f, fc * 0.78f);
+        st.maxHz = std::min (16000.0f, fc * 1.28f);
+        st.gainDb = -18.0f;
+        st.heal = e.mods.isShiftDown();
+        editor.addSpectralBrush (st);
+        commitToProcessorIfSynced();
+        repaint();
+        return;
+    }
     const int idx = hitTestBlob (e.position);
     if (idx < 0)
     {

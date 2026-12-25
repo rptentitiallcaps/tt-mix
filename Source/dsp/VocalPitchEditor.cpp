@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstdio>
 #include <sstream>
 #include <numeric>
@@ -12,17 +13,61 @@ namespace
 {
 constexpr float kPi = 3.14159265358979323846f;
 
+void fftRadix2Complex (std::vector<std::complex<float>>& a, bool inverse)
+{
+    const int n = (int) a.size();
+    for (int i = 1, j = 0; i < n; ++i)
+    {
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap (a[(size_t) i], a[(size_t) j]);
+    }
+    for (int len = 2; len <= n; len <<= 1)
+    {
+        const float ang = (inverse ? 2.0f : -2.0f) * kPi / (float) len;
+        const std::complex<float> wlen (std::cos (ang), std::sin (ang));
+        for (int i = 0; i < n; i += len)
+        {
+            std::complex<float> w (1.0f, 0.0f);
+            for (int j = 0; j < len / 2; ++j)
+            {
+                const auto u = a[(size_t) (i + j)];
+                const auto v = a[(size_t) (i + j + len / 2)] * w;
+                a[(size_t) (i + j)] = u + v;
+                a[(size_t) (i + j + len / 2)] = u - v;
+                w *= wlen;
+            }
+        }
+    }
+    if (inverse)
+    {
+        const float invN = 1.0f / (float) n;
+        for (auto& x : a) x *= invN;
+    }
+}
+
 bool noteInScale (int pc, int tonic, VocalPitchEditor::Scale scale) noexcept
 {
     const int rel = ((pc - tonic) % 12 + 12) % 12;
     switch (scale)
     {
-        case VocalPitchEditor::Scale::Chromatic:  return true;
-        case VocalPitchEditor::Scale::Major:      return rel == 0 || rel == 2 || rel == 4 || rel == 5 || rel == 7 || rel == 9 || rel == 11;
-        case VocalPitchEditor::Scale::Minor:      return rel == 0 || rel == 2 || rel == 3 || rel == 5 || rel == 7 || rel == 8 || rel == 10;
-        case VocalPitchEditor::Scale::Pentatonic: return rel == 0 || rel == 2 || rel == 4 || rel == 7 || rel == 9;
+        case VocalPitchEditor::Scale::Chromatic:       return true;
+        case VocalPitchEditor::Scale::Major:           return rel == 0 || rel == 2 || rel == 4 || rel == 5 || rel == 7 || rel == 9 || rel == 11;
+        case VocalPitchEditor::Scale::Minor:           return rel == 0 || rel == 2 || rel == 3 || rel == 5 || rel == 7 || rel == 8 || rel == 10;
+        case VocalPitchEditor::Scale::Pentatonic:      return rel == 0 || rel == 2 || rel == 4 || rel == 7 || rel == 9;
+        case VocalPitchEditor::Scale::PentatonicMinor: return rel == 0 || rel == 3 || rel == 5 || rel == 7 || rel == 10;
+        case VocalPitchEditor::Scale::HarmonicMinor:   return rel == 0 || rel == 2 || rel == 3 || rel == 5 || rel == 7 || rel == 8 || rel == 11;
+        case VocalPitchEditor::Scale::Blues:           return rel == 0 || rel == 3 || rel == 5 || rel == 6 || rel == 7 || rel == 10;
+        case VocalPitchEditor::Scale::MelodicMinor:    return rel == 0 || rel == 2 || rel == 3 || rel == 5 || rel == 7 || rel == 9 || rel == 11;
+        case VocalPitchEditor::Scale::Dorian:          return rel == 0 || rel == 2 || rel == 3 || rel == 5 || rel == 7 || rel == 9 || rel == 10;
+        case VocalPitchEditor::Scale::Phrygian:        return rel == 0 || rel == 1 || rel == 3 || rel == 5 || rel == 7 || rel == 8 || rel == 10;
+        case VocalPitchEditor::Scale::Lydian:          return rel == 0 || rel == 2 || rel == 4 || rel == 6 || rel == 7 || rel == 9 || rel == 11;
+        case VocalPitchEditor::Scale::Mixolydian:      return rel == 0 || rel == 2 || rel == 4 || rel == 5 || rel == 7 || rel == 9 || rel == 10;
+        case VocalPitchEditor::Scale::Diminished:      return rel == 0 || rel == 2 || rel == 3 || rel == 5 || rel == 6 || rel == 8 || rel == 9 || rel == 11;
+        case VocalPitchEditor::Scale::NguCungBac:      return rel == 0 || rel == 2 || rel == 5 || rel == 7 || rel == 9;
+        default: return true;
     }
-    return true;
 }
 
 float nearestScaleMidi (float midi, int tonic, VocalPitchEditor::Scale scale) noexcept
@@ -132,6 +177,7 @@ void VocalPitchEditor::clear() noexcept
     source.clear();
     frames.clear();
     blobs.clear();
+    brushes.clear();
     sr = 48000.0;
 }
 
@@ -442,8 +488,14 @@ void VocalPitchEditor::render (std::vector<float>& output) const
 {
     // Start with an exact copy of the dry vocal so all Unvoiced & Sibilant regions stay 100% untouched.
     output = source;
-    if (source.empty() || blobs.empty() || frames.empty())
+    if (source.empty())
         return;
+    if (blobs.empty() || frames.empty())
+    {
+        if (! brushes.empty())
+            applySpectralBrushesToBuffer (output);
+        return;
+    }
 
     const int nTotal = (int) source.size();
     const int fadeSamples = std::max (64, (int) std::lround (sr * 0.015)); // 15 ms smooth Hann crossfade
@@ -642,6 +694,173 @@ void VocalPitchEditor::render (std::vector<float>& output) const
             output[(size_t) outIdx] = output[(size_t) outIdx] * (1.0f - w) + y * w;
         }
     }
+
+    if (! brushes.empty())
+        applySpectralBrushesToBuffer (output);
+}
+
+void VocalPitchEditor::applyLevelingMacro (float liftQuiet01, float tameLoud01) noexcept
+{
+    if (blobs.empty() || source.empty())
+        return;
+    liftQuiet01 = std::clamp (liftQuiet01, 0.0f, 1.0f);
+    tameLoud01 = std::clamp (tameLoud01, 0.0f, 1.0f);
+
+    std::vector<float> blobDb (blobs.size(), -30.0f);
+    std::vector<float> valid;
+    valid.reserve (blobs.size());
+    const int nTotal = (int) source.size();
+    for (size_t i = 0; i < blobs.size(); ++i)
+    {
+        const int s0 = std::clamp (blobs[i].startSample, 0, nTotal - 1);
+        const int s1 = std::clamp (blobs[i].endSample, s0 + 1, nTotal);
+        double sq = 0.0;
+        for (int s = s0; s < s1; ++s)
+            sq += (double) source[(size_t) s] * (double) source[(size_t) s];
+        const float rms = (float) std::sqrt (sq / (double) std::max (1, s1 - s0));
+        blobDb[i] = 20.0f * std::log10 (std::max (rms, 1.0e-5f));
+        if (blobDb[i] > -55.0f)
+            valid.push_back (blobDb[i]);
+    }
+    if (valid.empty())
+        return;
+    std::sort (valid.begin(), valid.end());
+    const size_t vn = valid.size();
+    const float medianDb = (vn % 2 == 1) ? valid[vn / 2] : 0.5f * (valid[vn / 2 - 1] + valid[vn / 2]);
+
+    for (size_t i = 0; i < blobs.size(); ++i)
+    {
+        const float diff = medianDb - blobDb[i];
+        float deltaDb = 0.0f;
+        if (diff > 0.0f)
+            deltaDb = diff * liftQuiet01;
+        else
+            deltaDb = diff * tameLoud01;
+        blobs[i].gainDb = std::clamp (deltaDb, -12.0f, 12.0f);
+    }
+}
+
+void VocalPitchEditor::addSpectralBrush (const SpectralBrushStroke& stroke)
+{
+    SpectralBrushStroke s = stroke;
+    if (s.endSec < s.startSec) std::swap (s.startSec, s.endSec);
+    if (s.maxHz < s.minHz) std::swap (s.minHz, s.maxHz);
+    s.endSec = std::max (s.endSec, s.startSec + 0.015f);
+    s.maxHz = std::max (s.maxHz, s.minHz + 40.0f);
+    s.gainDb = std::clamp (s.gainDb, -36.0f, 12.0f);
+    brushes.push_back (s);
+}
+
+void VocalPitchEditor::applySpectralBrushesToBuffer (std::vector<float>& audio) const
+{
+    const int nTotal = (int) audio.size();
+    if (brushes.empty() || nTotal < 1024 || sr <= 0.0)
+        return;
+
+    constexpr int kFft = 1024;
+    constexpr int kHop = 256;
+    constexpr int kBins = kFft / 2 + 1;
+    std::vector<float> win (kFft);
+    for (int i = 0; i < kFft; ++i)
+        win[(size_t) i] = 0.5f - 0.5f * std::cos (2.0f * kPi * (float) i / (float) kFft);
+
+    std::vector<float> out ((size_t) nTotal, 0.0f);
+    std::vector<float> norm ((size_t) nTotal, 0.0f);
+    std::vector<std::complex<float>> spec (kFft);
+    const float binHz = (float) (sr / (double) kFft);
+
+    for (int pos = 0; pos + kFft <= nTotal; pos += kHop)
+    {
+        const float tSec = (float) (pos + kFft / 2) / (float) sr;
+        bool anyActive = false;
+        for (const auto& br : brushes)
+            if (tSec >= br.startSec && tSec <= br.endSec) { anyActive = true; break; }
+
+        if (! anyActive)
+        {
+            for (int i = 0; i < kFft; ++i)
+            {
+                const float w = win[(size_t) i];
+                out[(size_t) (pos + i)] += audio[(size_t) (pos + i)] * w * w;
+                norm[(size_t) (pos + i)] += w * w;
+            }
+            continue;
+        }
+
+        for (int i = 0; i < kFft; ++i)
+            spec[(size_t) i] = { audio[(size_t) (pos + i)] * win[(size_t) i], 0.0f };
+        fftRadix2Complex (spec, false);
+
+        for (const auto& br : brushes)
+        {
+            if (tSec < br.startSec || tSec > br.endSec)
+                continue;
+            const float tc = 0.5f * (br.startSec + br.endSec);
+            const float tr = std::max (0.005f, 0.5f * (br.endSec - br.startSec));
+            const float fc = 0.5f * (br.minHz + br.maxHz);
+            const float fr = std::max (20.0f, 0.5f * (br.maxHz - br.minHz));
+            const float dt = (tSec - tc) / tr;
+            const float gLin = std::pow (10.0f, br.gainDb / 20.0f);
+
+            const int kLo = std::clamp ((int) std::floor (br.minHz / binHz), 1, kBins - 2);
+            const int kHi = std::clamp ((int) std::ceil (br.maxHz / binHz), kLo, kBins - 2);
+            const float edgeMagLo = std::abs (spec[(size_t) std::max (1, kLo - 1)]);
+            const float edgeMagHi = std::abs (spec[(size_t) std::min (kBins - 1, kHi + 1)]);
+
+            for (int k = kLo; k <= kHi; ++k)
+            {
+                const float f = (float) k * binHz;
+                const float df = (f - fc) / fr;
+                const float r2 = dt * dt + df * df;
+                if (r2 >= 1.0f)
+                    continue;
+                // Smooth cosine-tapered elliptical mask (zero ringing).
+                const float mask = 0.5f * (1.0f + std::cos (kPi * std::sqrt (r2)));
+                float mult = 1.0f + (gLin - 1.0f) * mask;
+                if (br.heal)
+                {
+                    const float curMag = std::abs (spec[(size_t) k]);
+                    const float frac = (float) (k - kLo) / (float) std::max (1, kHi - kLo);
+                    const float interpMag = edgeMagLo * (1.0f - frac) + edgeMagHi * frac;
+                    const float healMult = curMag > 1.0e-7f ? std::clamp (interpMag / curMag, 0.05f, 1.5f) : 1.0f;
+                    mult = 1.0f + (healMult - 1.0f) * mask;
+                }
+                spec[(size_t) k] *= mult;
+                spec[(size_t) (kFft - k)] = std::conj (spec[(size_t) k]);
+            }
+        }
+
+        fftRadix2Complex (spec, true);
+        for (int i = 0; i < kFft; ++i)
+        {
+            const float w = win[(size_t) i];
+            out[(size_t) (pos + i)] += spec[(size_t) i].real() * w;
+            norm[(size_t) (pos + i)] += w * w;
+        }
+    }
+
+    for (int i = 0; i < nTotal; ++i)
+        if (norm[(size_t) i] > 1.0e-4f)
+            audio[(size_t) i] = out[(size_t) i] / norm[(size_t) i];
+}
+
+void VocalPitchEditor::renderSpectralBrushDelta (std::vector<float>& output) const
+{
+    output.clear();
+    if (source.empty())
+        return;
+    std::vector<float> withBrushes;
+    render (withBrushes);
+    // Compute pre-brush render by temporarily copying & rendering without brushes.
+    VocalPitchEditor copy = *this;
+    copy.clearSpectralBrushes();
+    std::vector<float> withoutBrushes;
+    copy.render (withoutBrushes);
+
+    const size_t n = std::min (withBrushes.size(), withoutBrushes.size());
+    output.resize (n);
+    for (size_t i = 0; i < n; ++i)
+        output[i] = withoutBrushes[i] - withBrushes[i];
 }
 
 bool VocalPitchEditor::splitBlobAt (int blobIndex, int samplePos)
