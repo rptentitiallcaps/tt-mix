@@ -502,11 +502,20 @@ void TTMixProcessor::processBlock(juce::AudioBuffer<float> &buffer,
     ctx.bpm = manualBpm.load(std::memory_order_relaxed);
   pushOnsetEnergy(channels, numChannels, numSamples);
 
+  const float *scPtrs[2] = {nullptr, nullptr};
   if (getBusCount(true) > 1 && getBus(true, 1)->isEnabled()) {
-    auto sc = getBusBuffer(buffer, true, 1);
-    if (sc.getNumChannels() > 0) {
-      ctx.sidechain = sc.getArrayOfReadPointers();
-      ctx.sidechainChannels = juce::jmin(2, sc.getNumChannels());
+    const auto sc = getBusBuffer(buffer, true, 1);
+    const int scCh = juce::jmin(2, sc.getNumChannels());
+    if (scCh > 0 && sc.getNumSamples() >= numSamples) {
+      int validCh = 0;
+      for (int c = 0; c < scCh; ++c) {
+        if (const float *p = sc.getReadPointer(c))
+          scPtrs[validCh++] = p;
+      }
+      if (validCh > 0) {
+        ctx.sidechain = scPtrs;
+        ctx.sidechainChannels = validCh;
+      }
     }
   }
   for (size_t n = 0; n < 128; ++n)
@@ -663,9 +672,10 @@ void TTMixProcessor::processBlock(juce::AudioBuffer<float> &buffer,
     auto subCtx = ctx;
     if (start > 0) {
       subCtx.ppqAtStart += (double)start / currentSampleRate * ctx.bpm / 60.0;
-      if (ctx.sidechain != nullptr)
-        subCtx.sidechain =
-            nullptr; // sidechain pointers are block-relative; rare case
+      if (ctx.sidechain != nullptr) {
+        subCtx.sidechain = nullptr;
+        subCtx.sidechainChannels = 0;
+      }
     }
     for (int i = 0; i < safetyStart; ++i) {
       const int modId = active.ids[(size_t)i];
