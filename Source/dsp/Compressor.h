@@ -32,6 +32,10 @@ public:
         float mix = 1.0f; // 0..1
         bool fetMode = false; // legacy flag; forces Circuit::FET when true
         Circuit circuit = Circuit::VCA;
+        bool autoRatio = false;   // R-Axx dynamic ratio escalation with overshoot
+        bool autoMakeup = false;  // analytical makeup compensation
+        bool rvoxMode = false;    // R-Vox 1-slider mode (soft-knee gate + comp + auto-makeup + ceiling)
+        float rvoxGateDb = -60.0f;
     };
 
     // Static gain reduction in dB (positive number) for an input level in dBFS.
@@ -44,6 +48,8 @@ public:
 
     // Largest gain reduction since the last call (dB, positive). Safe from any thread.
     float popGainReductionDb() noexcept { return grMeter.exchange (0.0f); }
+    // 3-color status indicator (R-Axx style): 0 = idle, 1 = optimal (yellow), 2 = over-compressed (red).
+    int getStatusLevel() const noexcept { return statusLevel.load (std::memory_order_relaxed); }
 
 private:
     Circuit effectiveCircuit (const Params& p) const noexcept
@@ -64,6 +70,8 @@ private:
     float smoothStep = 0.001f;
     std::array<float, 2> dcX1 { 0.0f, 0.0f }, dcY1 { 0.0f, 0.0f };
     float dcR = 0.995f;
+    float gateEnv = 1.0f, gateAttCoef = 0.01f, gateRelCoef = 0.001f;
     std::atomic<float> grMeter { 0.0f };
+    std::atomic<int> statusLevel { 0 };
 };
 } // namespace ttmix::dsp

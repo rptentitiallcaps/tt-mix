@@ -41,8 +41,15 @@ public:
             0.0f,  // HS
         };
         eq.setExtraFull (choiceIndex (v[32], 3), dyn, choiceIndex (v[36], 3),
-                         isOn (v[39]), choiceIndex (v[35], 2) == 1);
+                         isOn (v[39]), choiceIndex (v[35], 2) == 1, isOn (v[40]));
         eq.process (ch, std::min (nch, EqModule::maxChannels), n, ctx.sidechain, ctx.sidechainChannels);
+    }
+    int getExtraData (float* out, int maxCount) const noexcept override
+    {
+        if (out == nullptr || maxCount < 1)
+            return 0;
+        out[0] = eq.getAutoHpfHz();
+        return 1;
     }
 
 private:
@@ -67,9 +74,20 @@ public:
         p.mix = v[6] / 100.0f;
         p.fetMode = (modeIdx == 1);
         p.circuit = (Compressor::Circuit) modeIdx;
+        p.autoRatio = isOn (v[8]);
+        p.autoMakeup = isOn (v[9]);
+        p.rvoxMode = isOn (v[10]);
+        p.rvoxGateDb = v[11];
         comp.setParams (p);
         comp.process (ch, nch, n);
         pushMeterMax (comp.popGainReductionDb());
+    }
+    int getExtraData (float* out, int maxCount) const noexcept override
+    {
+        if (out == nullptr || maxCount < 1)
+            return 0;
+        out[0] = (float) comp.getStatusLevel();
+        return 1;
     }
 
 private:
@@ -84,9 +102,28 @@ public:
     int getLatencySamples() const noexcept override { return lim.getLatencySamples(); }
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
-        lim.setParams ({ true, v[0], v[1], v[2], isOn (v[3]), choiceIndex (v[4], 3) });
+        Limiter::Params p;
+        p.enabled = true;
+        p.inputGainDb = v[0];
+        p.ceilingDb = v[1];
+        p.releaseMs = v[2];
+        p.autoRelease = isOn (v[3]);
+        p.style = choiceIndex (v[4], 5);
+        p.transientLink = v[5] / 100.0f;
+        p.releaseLink = v[6] / 100.0f;
+        p.dcFilter = isOn (v[7]);
+        p.auditionDelta = isOn (v[8]);
+        p.unityGain = isOn (v[9]);
+        lim.setParams (p);
         lim.process (ch, std::min (nch, 2), n);
         pushMeterMax (lim.popGainReductionDb());
+    }
+    int getExtraData (float* out, int maxCount) const noexcept override
+    {
+        if (out == nullptr || maxCount < 1)
+            return 0;
+        out[0] = (float) lim.getStatusLevel();
+        return 1;
     }
 
 private:
@@ -130,6 +167,7 @@ ModuleInfo makeEqInfo()
     params.push_back (P::db ("eq_dyn_ls", "EQ Dyn LS", "Dyn LS", -12.0f, 12.0f, 0.0f).inGroup ("LS"));
     params.push_back (P::db ("eq_dyn_2", "EQ Dyn Band 2", "Dyn 1kHz", -12.0f, 12.0f, 0.0f).inGroup ("2"));
     params.push_back (P::toggle ("eq_dyn_sc", "EQ External Sidechain", "Ext SC", false));
+    params.push_back (P::toggle ("eq_auto_hpf", "EQ Pitch Auto-HPF", "Auto HPF", false).inGroup ("HP"));
 
     return { "eq", "EQ", "EQ", "EQ 8 b\xc4\x83ng: c\xe1\xba\xaft tr\xe1\xba\xa7m, shelf, 4 peak, l\xe1\xbb\x8d" "c cao", Category::Core,
              "eq_on", true, std::move (params), [] { return std::make_unique<EqAdapter>(); }, MeterKind::None };
@@ -137,7 +175,7 @@ ModuleInfo makeEqInfo()
 
 ModuleInfo makeCompressorInfo()
 {
-    return { "comp", "Compressor", "Comp", "N\xc3\xa9n d\xe1\xba\xa3i \xc4\x91\xe1\xbb\x99ng, knee m\xe1\xbb\x81m, mix song song",
+    return { "comp", "Compressor", "Comp", "N\xc3\xa9n d\xe1\xba\xa3i \xc4\x91\xe1\xbb\x99ng 4 m\xe1\xba\xa1" "ch + Auto-Ratio + 1-Num R-Vox",
              Category::Core, "comp_on", true,
              {
                  P::db ("comp_threshold", "Comp Threshold", "Threshold", -60.0f, 0.0f, -18.0f),
@@ -148,20 +186,29 @@ ModuleInfo makeCompressorInfo()
                  P::db ("comp_makeup", "Comp Makeup", "Makeup", -12.0f, 24.0f, 0.0f),
                  P::pct ("comp_mix", "Comp Mix", "Mix", 0.0f, 100.0f, 100.0f),
                  P::choice ("comp_mode", "Comp Mode", "Mode", "Classic|FET|Opto|Vari-Mu", 0),
+                 P::toggle ("comp_auto_ratio", "Comp Auto Ratio", "Auto Ratio", false),
+                 P::toggle ("comp_auto_gain", "Comp Auto Makeup", "Auto Gain", false),
+                 P::toggle ("comp_rvox", "Comp 1-Slider R-Vox", "1-Num R-Vox", false),
+                 P::db ("comp_rvox_gate", "Comp R-Vox Gate", "Gate", -80.0f, -20.0f, -60.0f),
              },
              [] { return std::make_unique<CompAdapter>(); }, MeterKind::GainReduction };
 }
 
 ModuleInfo makeLimiterInfo()
 {
-    return { "lim", "Limiter", "Limiter", "Limiter look-ahead 1,5 ms, ch\xe1\xba\xb7n \xc4\x91\xe1\xbb\x89nh tuy\xe1\xbb\x87t \xc4\x91\xe1\xbb\x91i",
+    return { "lim", "Limiter", "Limiter", "Limiter True-Peak 5 ki\xe1\xbb\x83u + T\xc3\xa1" "ch Link \xc4\x90\xe1\xbb\x89nh/H\xe1\xbb\x93i + 1:1 + Delta",
              Category::Core, "lim_on", true,
              {
                  P::db ("lim_input", "Limiter Input", "Input", 0.0f, 24.0f, 0.0f),
                  P::db ("lim_ceiling", "Limiter Ceiling", "Ceiling", -12.0f, 0.0f, -1.0f),
                  P::ms ("lim_release", "Limiter Release", "Release", 1.0f, 500.0f, 50.0f, 50.0f),
                  P::toggle ("lim_auto", "Limiter Auto Release", "Auto Rel", false),
-                 P::choice ("lim_style", "Limiter Style", "Style", "Trong|Punchy|Modern Loud", 0),
+                 P::choice ("lim_style", "Limiter Style", "Style", "Trong|Punchy|Modern Loud|Dynamic|Safe", 0),
+                 P::pct ("lim_trans_link", "Limiter Transient Link", "Link \xc4\x90\xe1\xbb\x89nh", 0.0f, 100.0f, 100.0f),
+                 P::pct ("lim_rel_link", "Limiter Release Link", "Link H\xe1\xbb\x93i", 0.0f, 100.0f, 100.0f),
+                 P::toggle ("lim_dc", "Limiter DC Filter", "DC Filter", true),
+                 P::toggle ("lim_delta", "Limiter Audition Delta", "Delta C\xe1\xba\xaft", false),
+                 P::toggle ("lim_unity", "Limiter 1:1 Unity Gain", "1:1 M\xe1\xbb\xa9" "c", false),
              },
              [] { return std::make_unique<LimAdapter>(); }, MeterKind::GainReduction };
 }

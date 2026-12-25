@@ -13,7 +13,7 @@ namespace
 class Doubler final : public ModuleDsp
 {
 public:
-    enum { amount, width, detune, delay };
+    enum { amount, width, detune, delay, mode };
 
     void prepare (double sr, int, int) override
     {
@@ -34,11 +34,14 @@ public:
     }
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
-        // Delay modulation depth that gives the requested pitch drift: rate * 2*pi*f*A = cents.
-        const double rateA = 0.31, rateB = 0.43;
-        const double ratio = std::pow (2.0, v[detune] / 1200.0) - 1.0;
+        sanitizeBuffer (ch, nch, n);
+        const int dMode = choiceIndex (v[mode], 3); // 0=Stereo, 1=Haas 5/20.3ms (Cooper Time Cube), 2=Dim-D
+        const double rateA = dMode == 2 ? 0.28 : 0.31;
+        const double rateB = dMode == 2 ? 0.28 : 0.43;
+        const double detCents = dMode == 1 ? 2.0 : (dMode == 2 ? 6.0 : (double) v[detune]);
+        const double ratio = std::pow (2.0, detCents / 1200.0) - 1.0;
         const float depth = (float) (ratio * sampleRate / (kTwoPi * rateA));
-        const float baseDelay = v[delay] * 0.001f * (float) sampleRate;
+        const float baseDelay = (dMode == 1 ? 5.0f : (dMode == 2 ? 9.5f : v[delay])) * 0.001f * (float) sampleRate;
 
         if (mixS.cur < 0.0f)
         {
@@ -53,6 +56,7 @@ public:
         depthS.set (depth);
 
         const double incA = rateA / sampleRate, incB = rateB / sampleRate;
+        const float haasRightSamples = 20.3f * 0.001f * (float) sampleRate;
         for (int i = 0; i < n; ++i)
         {
             const float mono = nch > 1 ? 0.5f * (ch[0][i] + ch[1][i]) : ch[0][i];
@@ -61,7 +65,9 @@ public:
             const float d = delayS.next();
             const float a = std::min (depthS.next(), d * 0.8f);
             const float tapA = line.read (d + a * (float) std::sin (kTwoPi * phaseA));
-            const float tapB = line.read (d * 1.37f + a * (float) std::sin (kTwoPi * phaseB));
+            const float dB = dMode == 1 ? haasRightSamples : (dMode == 2 ? (d * 1.12f) : (d * 1.37f));
+            const float modB = dMode == 2 ? (float) std::cos (kTwoPi * phaseB) : (float) std::sin (kTwoPi * phaseB);
+            const float tapB = line.read (dB + a * modB);
             phaseA += incA;
             phaseB += incB;
             if (phaseA >= 1.0) phaseA -= 1.0;
@@ -332,7 +338,7 @@ private:
 class Reverb final : public ModuleDsp
 {
 public:
-    enum { predelay, size, decay, damping, lowCut, width, wet, engine };
+    enum { predelay, size, decay, damping, lowCut, width, wet, engine, abbey, preDeEss, tailMod };
 
     static constexpr int numLines = 16;
     static constexpr float baseMs[numLines] = {
@@ -373,6 +379,11 @@ public:
         preS.setTime (sr, 100.0);
         wetS.setTime (sr, 20.0);
         widthS.setTime (sr, 20.0);
+        abbeyHp.set (BiquadCoeffs::highPass (sr, 600.0, 0.707));
+        abbeyLp.set (BiquadCoeffs::lowPass (sr, 6000.0, 0.707));
+        preSibDetect.set (BiquadCoeffs::highPass (sr, 6200.0, 0.707));
+        preSibSplit.set (BiquadCoeffs::lowPass (sr, 6200.0, 0.707));
+        preSibEnv.setTimes (sr, 0.5, 35.0);
         conv.prepare (sr, 2);
         convLoadedKind = -1;
         reset();
@@ -386,6 +397,11 @@ public:
             d.reset();
         damp.fill (0.0f);
         lowCutF.reset();
+        abbeyHp.reset();
+        abbeyLp.reset();
+        preSibDetect.reset();
+        preSibSplit.reset();
+        preSibEnv.env = 0.0f;
         sizeS.snap (-1.0f);
         lastLow = -1.0f;
         lfo = 0.0;
@@ -396,6 +412,25 @@ public:
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
         sanitizeBuffer (ch, nch, n);
+        const bool useAbbey = isOn (v[abbey]);
+        const bool usePreDeEss = isOn (v[preDeEss]);
+        const float modScale = clampf (v[tailMod] / 35.0f, 0.0f, 2.5f);
+        auto prepSend = [&] (float monoIn) noexcept -> float
+        {
+            float s = lowCutF.process (monoIn);
+            if (usePreDeEss)
+            {
+                const float sib = preSibDetect.process (s);
+                const float e = preSibEnv.process (sib);
+                const float gr = e > 0.035f ? std::clamp (0.035f / e, 0.22f, 1.0f) : 1.0f;
+                const float lo = preSibSplit.process (s);
+                s = lo + (s - lo) * gr;
+            }
+            if (useAbbey)
+                s = abbeyLp.process (abbeyHp.process (s));
+            return s;
+        };
+
         const int engMode = choiceIndex (v[engine], 4); // 0=FDN 16, 1=IR Plate, 2=IR Hall, 3=IR WoodRoom
         if (engMode > 0)
         {
@@ -427,7 +462,7 @@ public:
                 {
                     const float inL = ch[0][off + i];
                     const float inR = nch > 1 ? ch[1][off + i] : inL;
-                    pre.push (lowCutF.process (0.5f * (inL + inR)));
+                    pre.push (prepSend (0.5f * (inL + inR)));
                     const float px = pre.read (preS.next());
                     irL[(size_t) i] = px;
                     irR[(size_t) i] = px;
@@ -482,7 +517,7 @@ public:
             const float inL = ch[0][i];
             const float inR = nch > 1 ? ch[1][i] : inL;
 
-            pre.push (lowCutF.process (0.5f * (inL + inR)));
+            pre.push (prepSend (0.5f * (inL + inR)));
             float x = pre.read (preS.next());
 
             // Input diffusion: four short all-passes.
@@ -501,10 +536,10 @@ public:
             lfo2 += 0.89 / sampleRate;
             if (lfo >= 1.0) lfo -= 1.0;
             if (lfo2 >= 1.0) lfo2 -= 1.0;
-            const float s1 = 7.0f * (float) std::sin (kTwoPi * lfo);
-            const float c1 = 6.2f * (float) std::cos (kTwoPi * lfo);
-            const float s2 = 5.5f * (float) std::sin (kTwoPi * lfo2);
-            const float c2 = 5.0f * (float) std::cos (kTwoPi * lfo2);
+            const float s1 = 7.0f * modScale * (float) std::sin (kTwoPi * lfo);
+            const float c1 = 6.2f * modScale * (float) std::cos (kTwoPi * lfo);
+            const float s2 = 5.5f * modScale * (float) std::sin (kTwoPi * lfo2);
+            const float c2 = 5.0f * modScale * (float) std::cos (kTwoPi * lfo2);
 
             for (int k = 0; k < numLines; ++k)
             {
@@ -567,7 +602,8 @@ private:
     std::array<DelayLine, numLines> lines;
     std::array<DelayLine, 4> diff;
     std::array<float, numLines> damp {};
-    Biquad lowCutF;
+    Biquad lowCutF, abbeyHp, abbeyLp, preSibDetect, preSibSplit;
+    EnvFollower preSibEnv;
     Smooth sizeS, preS, wetS, widthS;
     float lastLow = -1.0f;
     double lfo = 0.0, lfo2 = 0.23;
@@ -579,12 +615,13 @@ private:
 
 ModuleInfo makeDoublerInfo()
 {
-    return { "doubler", "Doubler", "Doubler", "Nh\xc3\xa2n \xc4\x91\xc3\xb4i gi\xe1\xbb\x8dng h\xc3\xa1t: hai l\xe1\xbb\x9bp l\xe1\xbb\x87" "ch nh\xe1\xba\xb9 cao \xc4\x91\xe1\xbb\x99 v\xc3\xa0 th\xe1\xbb\x9di gian, m\xe1\xbb\x9f r\xe1\xbb\x99ng stereo", Category::Vocal, "doubler_on", true,
+    return { "doubler", "Doubler", "Doubler", "Nh\xc3\xa2n \xc4\x91\xc3\xb4i gi\xe1\xbb\x8dng h\xc3\xa1t + Haas 5/20.3ms & Dim-D", Category::Vocal, "doubler_on", true,
              {
                  P::pct ("doubler_amount", "Doubler Amount", "Amount", 0.0f, 100.0f, 50.0f),
                  P::pct ("doubler_width", "Doubler Width", "Width", 0.0f, 100.0f, 80.0f),
                  P::make ("doubler_detune", "Doubler Detune", "Detune", 0.0f, 30.0f, 8.0f, Unit::Cents).steps (0.1f),
                  P::ms ("doubler_delay", "Doubler Delay", "Delay", 5.0f, 40.0f, 18.0f, 18.0f),
+                 P::choice ("doubler_mode", "Doubler Mode", "Mode", "Stereo|Haas 5/20.3ms|Dim-D", 0),
              },
              [] { return std::make_unique<Doubler>(); }, MeterKind::None };
 }
@@ -635,6 +672,9 @@ ModuleInfo makeReverbInfo()
                  P::pct ("reverb_width", "Reverb Width", "Width", 0.0f, 100.0f, 100.0f),
                  P::pct ("reverb_wet", "Reverb Wet", "Wet", 0.0f, 100.0f, 20.0f),
                  P::choice ("reverb_engine", "Reverb Engine", "Ngu\xe1\xbb\x93n", "FDN 16|IR Plate|IR Hall|IR Ph\xc3\xb2ng", 0),
+                 P::toggle ("reverb_abbey", "Reverb Abbey Road EQ", "Abbey Rd", false),
+                 P::toggle ("reverb_deess", "Reverb Pre De-Esser", "Kh\xe1\xbb\xad x\xc3\xac", false),
+                 P::pct ("reverb_mod", "Reverb Tail Mod", "Tail Mod", 0.0f, 100.0f, 35.0f),
              },
              [] { return std::make_unique<Reverb>(); }, MeterKind::None };
 }

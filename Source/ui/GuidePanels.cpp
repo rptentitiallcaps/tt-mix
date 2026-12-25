@@ -119,11 +119,29 @@ FrequencyMap::FrequencyMap (TTMixProcessor& p) : processor (p)
     work.assign ((size_t) fftSize * 2, 0.0f);
     fast.assign ((size_t) bins, 0.0f);
     slow.assign ((size_t) bins, 0.0f);
+    refMemory.assign ((size_t) bins, 0.0f);
 
     resetButton.setButtonText ("Reset");
     resetButton.setTooltip (utf8 ("\xc4\x90o l\xe1\xba\xa1i t\xe1\xbb\xab \xc4\x91\xe1\xba\xa7u"));
-    resetButton.onClick = [this] { frames = 0; analysis = {}; repaint(); };
+    resetButton.onClick = [this] { frames = 0; analysis = {}; vecAngleEnergy.fill (0.0f); repaint(); };
     addAndMakeVisible (resetButton);
+
+    barkButton.setButtonText ("52 BARK");
+    barkButton.setClickingTogglesState (true);
+    barkButton.onClick = [this] { barkMode = barkButton.getToggleState(); repaint(); };
+    addAndMakeVisible (barkButton);
+
+    storeRefButton.setButtonText (utf8 ("L\xc6\xafU M\xe1\xba\xaaU"));
+    storeRefButton.onClick = [this]
+    {
+        if (frames > 0)
+        {
+            refMemory = slow;
+            hasRefMemory = true;
+            repaint();
+        }
+    };
+    addAndMakeVisible (storeRefButton);
 
     genreBox.addItemList (genreNames(), 1);
     genreBox.setTooltip (utf8 ("Th\xe1\xbb\x83 lo\xe1\xba\xa1i c\xe1\xbb\xa7" "a b\xc3\xa0i: master \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c so v\xe1\xbb\x9bi \xc4\x91\xc6\xb0\xe1\xbb\x9dng c\xc3\xa2n b\xe1\xba\xb1ng c\xe1\xbb\xa7" "a b\xc3\xa0i ph\xc3\xa1t h\xc3\xa0nh c\xc3\xb9ng th\xe1\xbb\x83 lo\xe1\xba\xa1i"));
@@ -205,6 +223,36 @@ void FrequencyMap::analyse()
     }
     ++frames;
 
+    // PAZ Position Vectorscope: compute L-C-R angular distribution + Anti-Phase energy percentage.
+    {
+        double lr = 0.0, ll = 0.0, rr = 0.0, antiE = 0.0, totE = 0.0;
+        std::array<float, 32> curAngle {};
+        for (int i = 0; i < fftSize; i += 4)
+        {
+            const float m = ring[(size_t) ((ringPos + i) % fftSize)];
+            const float s = sideRing[(size_t) ((ringPos + i) % fftSize)];
+            const float l = m + s, r = m - s;
+            const double p = (double) l * r;
+            const double e = (double) l * l + (double) r * r;
+            lr += p; ll += (double) l * l; rr += (double) r * r;
+            totE += e;
+            if (p < 0.0) antiE += e;
+            if (e > 1.0e-7)
+            {
+                // Angle: 0 = full left-anti, pi/2 = center (Mid), pi = full right-anti.
+                const float ang = std::atan2 (std::abs (m), s); // 0..pi
+                const int bin = std::clamp ((int) (ang / juce::MathConstants<float>::pi * 31.99f), 0, 31);
+                curAngle[(size_t) bin] += (float) std::sqrt (e);
+            }
+        }
+        liveCorr = ll * rr > 1.0e-12 ? (float) (lr / std::sqrt (ll * rr)) : 1.0f;
+        liveAntiPct = totE > 1.0e-12 ? (float) (100.0 * antiE / totE) : 0.0f;
+        float maxA = 1.0e-5f;
+        for (float v : curAngle) maxA = std::max (maxA, v);
+        for (size_t b = 0; b < 32; ++b)
+            vecAngleEnergy[b] = 0.72f * vecAngleEnergy[b] + 0.28f * (curAngle[b] / maxA);
+    }
+
     analysis = frames >= 20 ? dsp::rules::analyseZones (slow.data(), bins, processor.getSampleRateForUi(), fftSize, role, instrument, genre)
                             : dsp::rules::ZoneAnalysis {};
 
@@ -234,7 +282,10 @@ void FrequencyMap::analyse()
 
 juce::Rectangle<float> FrequencyMap::plotArea() const
 {
-    return getLocalBounds().toFloat().reduced (18.0f, 12.0f).withTrimmedTop (30.0f).withTrimmedBottom (40.0f);
+    auto r = getLocalBounds().toFloat().reduced (18.0f, 12.0f).withTrimmedTop (30.0f).withTrimmedBottom (40.0f);
+    if (r.getWidth() > 540.0f)
+        r.removeFromRight (214.0f); // reserve right column for PAZ Position Vectorscope
+    return r;
 }
 
 float FrequencyMap::xForFreq (float hz) const
@@ -257,9 +308,13 @@ int FrequencyMap::zoneAt (juce::Point<float> p) const
 void FrequencyMap::resized()
 {
     auto top = getLocalBounds().reduced (18, 12).removeFromTop (24);
-    resetButton.setBounds (top.removeFromRight (70));
-    top.removeFromRight (8);
-    genreBox.setBounds (top.removeFromRight (190));
+    resetButton.setBounds (top.removeFromRight (58));
+    top.removeFromRight (6);
+    storeRefButton.setBounds (top.removeFromRight (74));
+    top.removeFromRight (6);
+    barkButton.setBounds (top.removeFromRight (68));
+    top.removeFromRight (6);
+    genreBox.setBounds (top.removeFromRight (170));
 }
 
 void FrequencyMap::mouseMove (const juce::MouseEvent& e)
@@ -407,33 +462,132 @@ void FrequencyMap::paint (juce::Graphics& g)
     };
     if (frames > 0)
     {
-        Path area, line;
-        bool started = false;
-        float lastX = -1.0f;
-        for (int k = 1; k < bins; ++k)
+        if (barkMode)
         {
-            const float hz = (float) (k * sr / fftSize);
-            if (hz < minHz || hz > maxHz)
-                continue;
-            const float x = xForFreq (hz);
-            if (x - lastX < 1.5f)
-                continue;
-            lastX = x;
-            const float ys = yFor (slow[(size_t) k], hz), yf = yFor (fast[(size_t) k], hz);
-            if (! started)
+            // PAZ 52 Critical Bands (Bark scale: 20 Hz .. 20 kHz spaced perceptually).
+            constexpr int numBark = 52;
+            const float bw = r.getWidth() / (float) numBark;
+            for (int b = 0; b < numBark; ++b)
             {
-                area.startNewSubPath (x, r.getBottom());
-                line.startNewSubPath (x, yf);
-                started = true;
+                const float z0 = 24.0f * (float) b / (float) numBark;
+                const float z1 = 24.0f * (float) (b + 1) / (float) numBark;
+                auto barkToHz = [] (float z) { return 600.0f * std::sinh (z / 6.0f); };
+                const float fLo = std::max (25.0f, barkToHz (z0));
+                const float fHi = std::min ((float) (sr * 0.48), std::max (fLo + 20.0f, barkToHz (z1)));
+                const int k0 = std::clamp ((int) std::floor (fLo * fftSize / sr), 1, bins - 1);
+                const int k1 = std::clamp ((int) std::ceil (fHi * fftSize / sr), k0, bins - 1);
+                float pSum = 0.0f;
+                for (int k = k0; k <= k1; ++k) pSum += fast[(size_t) k];
+                const float y = yFor (pSum / (float) std::max (1, k1 - k0 + 1), 0.5f * (fLo + fHi));
+                g.setColour (colours::accent.withAlpha (0.65f));
+                g.fillRect (r.getX() + (float) b * bw + 1.0f, y, std::max (2.0f, bw - 2.0f), r.getBottom() - y);
             }
-            area.lineTo (x, ys);
-            line.lineTo (x, yf);
         }
-        area.lineTo (lastX, r.getBottom());
-        area.closeSubPath();
-        g.setColour (colours::accent.withAlpha (0.16f));
-        g.fillPath (area);
-        strokeGlow (g, line, colours::accent, 1.4f, 0.2f);
+        else
+        {
+            Path area, line;
+            bool started = false;
+            float lastX = -1.0f;
+            for (int k = 1; k < bins; ++k)
+            {
+                const float hz = (float) (k * sr / fftSize);
+                if (hz < minHz || hz > maxHz)
+                    continue;
+                const float x = xForFreq (hz);
+                if (x - lastX < 1.5f)
+                    continue;
+                lastX = x;
+                const float ys = yFor (slow[(size_t) k], hz), yf = yFor (fast[(size_t) k], hz);
+                if (! started)
+                {
+                    area.startNewSubPath (x, r.getBottom());
+                    line.startNewSubPath (x, yf);
+                    started = true;
+                }
+                area.lineTo (x, ys);
+                line.lineTo (x, yf);
+            }
+            area.lineTo (lastX, r.getBottom());
+            area.closeSubPath();
+            g.setColour (colours::accent.withAlpha (0.16f));
+            g.fillPath (area);
+            strokeGlow (g, line, colours::accent, 1.4f, 0.2f);
+        }
+
+        // PAZ Memory Reference Overlay curve (gold).
+        if (hasRefMemory)
+        {
+            Path refPath;
+            bool st = false;
+            float lx = -1.0f;
+            for (int k = 1; k < bins; ++k)
+            {
+                const float hz = (float) (k * sr / fftSize);
+                if (hz < minHz || hz > maxHz) continue;
+                const float x = xForFreq (hz);
+                if (x - lx < 2.0f) continue;
+                lx = x;
+                const float yr = yFor (refMemory[(size_t) k], hz);
+                if (! st) { refPath.startNewSubPath (x, yr); st = true; }
+                else refPath.lineTo (x, yr);
+            }
+            g.setColour (colours::brass.withAlpha (0.85f));
+            g.strokePath (refPath, PathStrokeType (1.6f));
+        }
+    }
+
+    // PAZ Position Vectorscope (L-C-R fan + Red Anti-Phase danger wings).
+    auto fullPlot = getLocalBounds().toFloat().reduced (18.0f, 12.0f).withTrimmedTop (30.0f).withTrimmedBottom (40.0f);
+    if (fullPlot.getWidth() > 540.0f)
+    {
+        auto vr = fullPlot.removeFromRight (202.0f);
+        g.setColour (Colour (0xff070c11));
+        g.fillRoundedRectangle (vr, 7.0f);
+        g.setColour (colours::grid);
+        g.drawRoundedRectangle (vr, 7.0f, 1.0f);
+
+        const float cx = vr.getCentreX();
+        const float cy = vr.getBottom() - 34.0f;
+        const float rad = std::min (vr.getWidth() * 0.43f, vr.getHeight() - 62.0f);
+        if (rad > 20.0f)
+        {
+            // Red anti-phase danger sectors (outer 45 deg wings).
+            Path antiL, antiR, safeFan;
+            antiL.addPieSegment (cx - rad, cy - rad, rad * 2.0f, rad * 2.0f, -MathConstants<float>::halfPi, -MathConstants<float>::pi * 0.25f, 0.0f);
+            antiR.addPieSegment (cx - rad, cy - rad, rad * 2.0f, rad * 2.0f, MathConstants<float>::pi * 0.25f, MathConstants<float>::halfPi, 0.0f);
+            safeFan.addPieSegment (cx - rad, cy - rad, rad * 2.0f, rad * 2.0f, -MathConstants<float>::pi * 0.25f, MathConstants<float>::pi * 0.25f, 0.0f);
+            g.setColour (colours::hot.withAlpha (0.14f));
+            g.fillPath (antiL); g.fillPath (antiR);
+            g.setColour (colours::accent.withAlpha (0.08f));
+            g.fillPath (safeFan);
+
+            // Live energy polygon.
+            Path blob;
+            blob.startNewSubPath (cx, cy);
+            for (int i = 0; i < 32; ++i)
+            {
+                const float ang = -MathConstants<float>::pi + (float) i / 31.0f * MathConstants<float>::pi;
+                const float rVal = rad * (0.08f + 0.88f * vecAngleEnergy[(size_t) i]);
+                blob.lineTo (cx + std::cos (ang) * rVal, cy + std::sin (ang) * rVal);
+            }
+            blob.closeSubPath();
+            g.setColour ((liveAntiPct > 20.0f ? colours::hot : colours::accent).withAlpha (0.35f));
+            g.fillPath (blob);
+            g.setColour (liveAntiPct > 20.0f ? colours::hot : colours::accent);
+            g.strokePath (blob, PathStrokeType (1.5f));
+
+            g.setFont (hudFont (9.0f, true));
+            g.setColour (colours::textDim);
+            g.drawText ("C", (int) (cx - 8), (int) (cy - rad - 13), 16, 12, Justification::centred);
+            g.setColour (colours::hot);
+            g.drawText ("ANTI", (int) (vr.getX() + 4), (int) (cy - 14), 32, 12, Justification::centredLeft);
+            g.drawText ("ANTI", (int) (vr.getRight() - 36), (int) (cy - 14), 32, 12, Justification::centredRight);
+        }
+        g.setFont (hudFont (9.5f, true));
+        g.setColour (liveCorr < 0.0f ? colours::hot : (liveAntiPct > 15.0f ? colours::warn : colours::good));
+        g.drawText (String ("PHA ") + (liveCorr >= 0.0f ? "+" : "") + String (liveCorr, 2)
+                        + "  ANTI " + String ((int) std::lround (liveAntiPct)) + "%",
+                    vr.removeFromBottom (22.0f).toNearestInt(), Justification::centred);
     }
 
     // One status line.

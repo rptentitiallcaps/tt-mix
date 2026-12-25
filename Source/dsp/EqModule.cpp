@@ -139,6 +139,8 @@ void EqModule::prepare (double newSampleRate) noexcept
     smoothCoef = 1.0 - std::exp (-(double) chunk / (sampleRate * 0.02));
     dynAtt = (float) (1.0 - std::exp (-1.0 / (sampleRate * 0.010)));
     dynRel = (float) (1.0 - std::exp (-1.0 / (sampleRate * 0.120)));
+    f0LpC = BiquadCoeffs::lowPass (sampleRate, 320.0, 0.707);
+    f0LpS.reset();
 
     // Pre-allocate all partitioned FFT buffers here (strictly 0 heap allocation in process()).
     if (! lpPrepared)
@@ -181,6 +183,12 @@ void EqModule::reset() noexcept
     for (auto& st : dynDetState)
         st.reset();
     dynEnv.fill (0.0f);
+    f0LpS.reset();
+    f0Prev = 0.0f;
+    f0SamplesSinceZc = 0;
+    f0TrackHz = 115.0f;
+    f0MinHz = 115.0f;
+    autoHpfHz.store (86.0f, std::memory_order_relaxed);
     resetLinearState();
     firDirty = true;
 }
@@ -369,6 +377,40 @@ void EqModule::process (float* const* channels, int numChannels, int numSamples,
                         const float* const* sidechain, int sidechainChannels) noexcept
 {
     numChannels = std::min (numChannels, maxChannels);
+
+    // Pitch-Based Auto-HPF (VoiceAssist style): estimate fundamental f0 on <320 Hz lowpassed mono
+    // and steer band 0 HPF smoothly to 0.75 * f0_min clamped to [60, 130] Hz (zero alloc).
+    if (autoHpf && numChannels > 0)
+    {
+        float rmsSq = 0.0f;
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float m = numChannels > 1 ? 0.5f * (channels[0][i] + channels[1][i]) : channels[0][i];
+            const float lp = f0LpS.process (std::isfinite (m) ? m : 0.0f, f0LpC);
+            rmsSq += lp * lp;
+            ++f0SamplesSinceZc;
+            if (f0Prev <= 0.0f && lp > 0.0f)
+            {
+                if (f0SamplesSinceZc > 0)
+                {
+                    const float instHz = (float) sampleRate / (float) f0SamplesSinceZc;
+                    if (instHz >= 75.0f && instHz <= 320.0f)
+                    {
+                        f0TrackHz += 0.08f * (instHz - f0TrackHz);
+                        if (rmsSq / (float) (i + 1) > 1.0e-5f)
+                            f0MinHz = std::min (f0MinHz * 1.0005f, std::max (75.0f, f0TrackHz));
+                    }
+                }
+                f0SamplesSinceZc = 0;
+            }
+            f0Prev = lp;
+        }
+        const float desiredHpf = std::clamp (0.75f * f0MinHz, 60.0f, 130.0f);
+        autoHpfHz.store (desiredHpf, std::memory_order_relaxed);
+        target[0].on = true;
+        target[0].freq = desiredHpf;
+    }
+
     const bool doMs = (msMode != 0 && numChannels == 2);
 
     // Optional Mid/Side encode (processed in-place, decoded cleanly at exit).

@@ -70,6 +70,7 @@ private:
     std::array<BandColumn, dsp::EqModule::numBands> bands;
     std::unique_ptr<ChoiceBox> hpfSlope;
     std::unique_ptr<ChoiceBox> phaseBox, msModeBox;
+    std::unique_ptr<Switch> autoHpfSwitch;
     std::unique_ptr<Knob> dyn1, dyn2;
 };
 
@@ -109,6 +110,7 @@ private:
     juce::Label description;
     juce::TextButton autoBtn { "AUTO" };
     juce::TextButton lockBtn { "KHOA" };
+    int statusLevel = -1; // -1 = none, 0 = idle, 1 = optimal (yellow), 2 = over (red)
     bool columns = false;
     int firstColumnGroup = 0;
 };

@@ -213,60 +213,70 @@ struct Adaa2
 class Saturation final : public ModuleDsp
 {
 public:
-    enum { drive, type, tone, mix, output, band };
+    enum { drive, type, tone, mix, output, band, multiband, lowDrive, highDrive, msMode, dynamics };
 
     void prepare (double sr, int, int) override
     {
         sampleRate = sr;
         driveS.setTime (sr, 30.0);
+        lowDriveS.setTime (sr, 30.0);
+        highDriveS.setTime (sr, 30.0);
         mixS.setTime (sr, 20.0);
         outS.setTime (sr, 20.0);
-        for (auto& d : dc)
-            d.prepare (sr);
-        for (auto& d : dc2)
-            d.prepare (sr);
-        for (auto& c : hfComp)
-            c.set (BiquadCoeffs::highShelfMatched (sr, 9500.0, 0.707, 1.8));
-        for (auto& f : bandSplit)
-            f.set (BiquadCoeffs::highPass (sr, 300.0, 0.707));
+        for (auto& d : dc) d.prepare (sr);
+        for (auto& d : dc2) d.prepare (sr);
+        for (auto& c : hfComp) c.set (BiquadCoeffs::highShelfMatched (sr, 9500.0, 0.707, 1.8));
+        for (auto& f : bandSplit) f.set (BiquadCoeffs::highPass (sr, 300.0, 0.707));
+        const auto lp1 = BiquadCoeffs::lowPass (sr, 250.0, 0.7071), hp1 = BiquadCoeffs::highPass (sr, 250.0, 0.7071);
+        const auto lp2 = BiquadCoeffs::lowPass (sr, 3500.0, 0.7071), hp2 = BiquadCoeffs::highPass (sr, 3500.0, 0.7071);
+        for (auto& mb : mbF)
+        {
+            mb[0].set (lp1); mb[1].set (hp1);
+            mb[2].set (lp2); mb[3].set (hp2);
+        }
+        for (auto& e : dynEnv) e.setTimes (sr, 6.0, 90.0);
         reset();
     }
     void reset() noexcept override
     {
-        for (auto& o : os)
-            o.reset();
-        for (auto& a : adaa)
-            a.reset (shape);
-        for (auto& a : adaa2)
-            a.reset (Shape::Tape);
-        for (auto& d : dc)
-            d.reset();
-        for (auto& d : dc2)
-            d.reset();
-        for (auto& f : low)
-            f.reset();
-        for (auto& f : high)
-            f.reset();
-        for (auto& c : hfComp)
-            c.reset();
-        for (auto& f : bandSplit)
-            f.reset();
+        for (auto& o : os) o.reset();
+        for (auto& a : adaa) a.reset (shape);
+        for (auto& a : adaa2) a.reset (Shape::Tape);
+        for (auto& a : adaaLow) a.reset (shape);
+        for (auto& a : adaaHigh) a.reset (shape);
+        for (auto& d : dc) d.reset();
+        for (auto& d : dc2) d.reset();
+        for (auto& f : low) f.reset();
+        for (auto& f : high) f.reset();
+        for (auto& c : hfComp) c.reset();
+        for (auto& f : bandSplit) f.reset();
+        for (auto& mb : mbF) for (auto& f : mb) f.reset();
+        for (auto& e : dynEnv) e.env = 0.0f;
         driveS.snap (-1.0f);
         lastTone = -1000.0f;
         lastBand = -1;
     }
     void process (const float* v, const ProcessContext&, float* const* ch, int nch, int n) noexcept override
     {
-        const int typeIdx = choiceIndex (v[type], 5);
-        const bool dualTube = typeIdx == 4;
-        const auto newShape = dualTube ? Shape::Tube : (Shape) typeIdx;
+        sanitizeBuffer (ch, nch, n);
+        const int typeIdx = choiceIndex (v[type], 7); // 0 Tape, 1 Tube, 2 Hard, 3 Fuzz, 4 2-Tube, 5 Transformer, 6 Subtle Tape
+        const bool dualTube = (typeIdx == 4);
+        const bool isTransformer = (typeIdx == 5);
+        const bool isSubtleTape = (typeIdx == 6);
+        const auto newShape = (dualTube || isTransformer) ? Shape::Tube
+                            : (isSubtleTape ? Shape::Tape : (Shape) std::min (typeIdx, 3));
         if (newShape != shape)
         {
             shape = newShape;
-            for (auto& a : adaa)
-                a.reset (shape);
+            for (auto& a : adaa) a.reset (shape);
+            for (auto& a : adaaLow) a.reset (shape);
+            for (auto& a : adaaHigh) a.reset (shape);
         }
-        const int bandMode = choiceIndex (v[band], 3); // 0 Full, 1 Mid+High (>300Hz), 2 High (>2.5kHz)
+        const int bandMode = choiceIndex (v[band], 3);
+        const bool mb3 = isOn (v[multiband]);
+        const int ms = choiceIndex (v[msMode], 3); // 0 Stereo, 1 Mid, 2 Side
+        const float dynAmt = clampf (v[dynamics] / 100.0f, -1.0f, 1.0f);
+
         if (bandMode != lastBand)
         {
             lastBand = bandMode;
@@ -280,10 +290,14 @@ public:
         if (driveS.cur < 0.0f)
         {
             driveS.snap (dbToGain (v[drive]));
+            lowDriveS.snap (dbToGain (v[lowDrive]));
+            highDriveS.snap (dbToGain (v[highDrive]));
             mixS.snap (v[mix] / 100.0f);
             outS.snap (dbToGain (v[output]));
         }
         driveS.set (dbToGain (v[drive]));
+        lowDriveS.set (dbToGain (v[lowDrive]));
+        highDriveS.set (dbToGain (v[highDrive]));
         mixS.set (v[mix] / 100.0f);
         outS.set (dbToGain (v[output]));
 
@@ -291,41 +305,108 @@ public:
         {
             lastTone = v[tone];
             const double tilt = lastTone / 100.0 * 6.0;
-            for (auto& f : low)
-                f.set (BiquadCoeffs::lowShelf (sampleRate, 300.0, 0.707, -tilt));
-            for (auto& f : high)
-                f.set (BiquadCoeffs::highShelfMatched (sampleRate, 3000.0, 0.707, tilt));
+            for (auto& f : low) f.set (BiquadCoeffs::lowShelf (sampleRate, 300.0, 0.707, -tilt));
+            for (auto& f : high) f.set (BiquadCoeffs::highShelfMatched (sampleRate, 3000.0, 0.707, tilt));
         }
 
-        const bool needsDc = shape == Shape::Tube || shape == Shape::Fuzz;
-        const float pre = shape == Shape::Fuzz ? 2.0f : 1.0f;
+        const bool needsDc = shape == Shape::Tube || shape == Shape::Fuzz || dualTube || isTransformer;
+        const float pre = shape == Shape::Fuzz ? 2.0f : (isSubtleTape ? 0.55f : (isTransformer ? 0.85f : 1.0f));
         const int nc = std::min (nch, 2);
+        const bool doMs = (ms != 0 && nc == 2);
+
+        if (doMs)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const float l = ch[0][i], r = ch[1][i];
+                ch[0][i] = 0.5f * (l + r);
+                ch[1][i] = 0.5f * (l - r);
+            }
+        }
+        const int cStart = (doMs && ms == 2) ? 1 : 0;
+        const int cEnd = (doMs && ms == 1) ? 1 : nc;
+
         for (int i = 0; i < n; ++i)
         {
-            const float g = driveS.next();
-            const float comp = 1.0f / std::pow (g * pre, 0.7f);
+            const float gMid = driveS.next();
+            const float gLow = lowDriveS.next();
+            const float gHigh = highDriveS.next();
             const float m = mixS.next();
             const float o = outS.next();
-            for (int c = 0; c < nc; ++c)
+
+            for (int c = cStart; c < cEnd; ++c)
             {
                 const float x = ch[c][i];
-                const float targetIn = bandMode > 0 ? bandSplit[(size_t) c].process (x) : x;
-                const float dryLow = x - targetIn;
+                float y = 0.0f;
 
-                const double gp = (double) (g * pre);
-                const double compD = (double) comp;
-                float y = (float) os[(size_t) c].processSample ((double) targetIn, [&] (double s) noexcept {
-                    double out = adaa[(size_t) c].process (shape, s * gp) * compD;
-                    if (dualTube)
-                        out = adaa2[(size_t) c].process (Shape::Tape, out * 1.45) / 1.35;
-                    return out;
-                });
-                if (needsDc || dualTube)
-                    y = dc[(size_t) c].process (y);
+                if (mb3)
+                {
+                    // Saturn 2 style 3-band independent Drive + Dynamics saturation.
+                    const float bLow = mbF[(size_t) c][0].process (x);
+                    const float rest = mbF[(size_t) c][1].process (x);
+                    const float bMid = mbF[(size_t) c][2].process (rest);
+                    const float bHigh = mbF[(size_t) c][3].process (rest);
+
+                    const double gpL = (double) (gLow * pre), compL = 1.0 / std::pow (gpL, 0.7);
+                    const double gpM = (double) (gMid * pre), compM = 1.0 / std::pow (gpM, 0.7);
+                    const double gpH = (double) (gHigh * pre), compH = 1.0 / std::pow (gpH, 0.7);
+
+                    const float yL = (float) (adaaLow[(size_t) c].process (shape, (double) bLow * gpL) * compL);
+                    const float yM = (float) os[(size_t) c].processSample ((double) bMid, [&] (double s) noexcept {
+                        double out = adaa[(size_t) c].process (shape, s * gpM) * compM;
+                        if (dualTube) out = adaa2[(size_t) c].process (Shape::Tape, out * 1.45) / 1.35;
+                        return out;
+                    });
+                    const float yH = (float) (adaaHigh[(size_t) c].process (shape, (double) bHigh * gpH) * compH);
+                    y = yL + yM + yH;
+                }
+                else
+                {
+                    const float comp = 1.0f / std::pow (gMid * pre, 0.7f);
+                    const float targetIn = bandMode > 0 ? bandSplit[(size_t) c].process (x) : x;
+                    const float dryLow = x - targetIn;
+                    const double gp = (double) (gMid * pre);
+                    const double compD = (double) comp;
+                    float satOut = (float) os[(size_t) c].processSample ((double) targetIn, [&] (double s) noexcept {
+                        double out = adaa[(size_t) c].process (shape, s * gp) * compD;
+                        if (dualTube) out = adaa2[(size_t) c].process (Shape::Tape, out * 1.45) / 1.35;
+                        else if (isTransformer) out = out + 0.08 * std::tanh (out * 2.2);
+                        return out;
+                    });
+                    y = dryLow + satOut;
+                }
+
+                // Saturn 2 Dynamics knob (-100% expand/gate .. +100% compress/glue).
+                if (std::abs (dynAmt) > 0.01f)
+                {
+                    const float e = dynEnv[(size_t) c].process (y);
+                    const float eDb = gainToDb (e);
+                    if (dynAmt > 0.0f)
+                    {
+                        const float gr = clampf ((eDb + 24.0f) * 0.35f * dynAmt, 0.0f, 12.0f);
+                        y *= dbToGain (-gr + gr * 0.55f);
+                    }
+                    else
+                    {
+                        const float att = clampf ((-24.0f - eDb) * 0.45f * (-dynAmt), 0.0f, 18.0f);
+                        y *= dbToGain (-att);
+                    }
+                }
+
+                if (needsDc) y = dc[(size_t) c].process (y);
                 y = hfComp[(size_t) c].process (y);
                 y = high[(size_t) c].process (low[(size_t) c].process (y));
-                const float wetOut = dryLow + y;
-                ch[c][i] = (x + (wetOut - x) * m) * o;
+                ch[c][i] = (x + (y - x) * m) * o;
+            }
+        }
+
+        if (doMs)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const float mVal = ch[0][i], sVal = ch[1][i];
+                ch[0][i] = mVal + sVal;
+                ch[1][i] = mVal - sVal;
             }
         }
     }
@@ -334,10 +415,12 @@ private:
     double sampleRate = 44100.0;
     Shape shape = Shape::Tape;
     std::array<Oversampler4x, 2> os;
-    std::array<Adaa2, 2> adaa, adaa2;
+    std::array<Adaa2, 2> adaa, adaa2, adaaLow, adaaHigh;
     std::array<DcBlocker, 2> dc, dc2;
     std::array<Biquad, 2> low, high, hfComp, bandSplit;
-    Smooth driveS, mixS, outS;
+    std::array<std::array<Biquad, 4>, 2> mbF;
+    std::array<EnvFollower, 2> dynEnv;
+    Smooth driveS, lowDriveS, highDriveS, mixS, outS;
     float lastTone = -1000.0f;
     int lastBand = -1;
 };
@@ -575,14 +658,19 @@ private:
 
 ModuleInfo makeSaturationInfo()
 {
-    return { "sat", "Saturation", "Saturation", "B\xc3\xa3o h\xc3\xb2" "a: Tape \xe1\xba\xa5m, Tube \xe1\xba\xa5m c\xc3\xb3 h\xc3\xa0i ch\xe1\xba\xb5n, Hard g\xe1\xba\xaft, Fuzz r\xc3\xa8 (808, vocal rap)", Category::Tone, "sat_on", true,
+    return { "sat", "Saturation", "Saturation", "B\xc3\xa3o h\xc3\xb2" "a 7 m\xe1\xba\xa1" "ch ADAA2 + 3-Band + M/S + Dynamics", Category::Tone, "sat_on", true,
              {
                  P::db ("sat_drive", "Sat Drive", "Drive", 0.0f, 36.0f, 6.0f),
-                 P::choice ("sat_type", "Sat Type", "Type", "Tape|Tube|Hard|Fuzz|2-Tube", 0),
+                 P::choice ("sat_type", "Sat Type", "Type", "Tape|Tube|Hard|Fuzz|2-Tube|Transformer|Subtle Tape", 0),
                  P::pct ("sat_tone", "Sat Tone", "Tone", -100.0f, 100.0f, 0.0f),
                  P::pct ("sat_mix", "Sat Mix", "Mix", 0.0f, 100.0f, 100.0f),
                  P::db ("sat_output", "Sat Output", "Output", -24.0f, 12.0f, 0.0f),
                  P::choice ("sat_band", "Sat Band", "D\xe1\xba\xa3i", "Full|Mid+|High", 0),
+                 P::toggle ("sat_multiband", "Sat 3-Band Mode", "3 B\xc4\x83ng", false),
+                 P::db ("sat_low_drive", "Sat Low Drive", "Drive Tr\xe1\xba\xa7m", 0.0f, 36.0f, 4.0f),
+                 P::db ("sat_high_drive", "Sat High Drive", "Drive Cao", 0.0f, 36.0f, 4.0f),
+                 P::choice ("sat_ms_mode", "Sat M/S Mode", "K\xc3\xaanh", "Stereo|Mid|Side", 0),
+                 P::pct ("sat_dynamics", "Sat Dynamics", "Dynamics", -100.0f, 100.0f, 0.0f),
              },
              [] { return std::make_unique<Saturation>(); }, MeterKind::None };
 }

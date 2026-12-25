@@ -196,21 +196,50 @@ inline double divisionBeats (int index) noexcept
 }
 inline constexpr int divisionCount = 14;
 
-// Musical scales as 12-bit masks (bit 0 = root).
+// Musical scales as 12-bit masks (bit 0 = root). Indices 0..6 are permanent for backward compatibility.
 inline constexpr const char* keyChoices = "C|C#|D|D#|E|F|F#|G|G#|A|A#|B";
-inline constexpr const char* scaleChoices = "Chromatic|Major|Minor|Pentatonic Major|Pentatonic Minor|Harmonic Minor|Blues";
+inline constexpr const char* scaleChoices =
+    "Chromatic|Major|Minor|Pentatonic Major|Pentatonic Minor|Harmonic Minor|Blues|"
+    "Melodic Minor|Dorian|Phrygian|Lydian|Mixolydian|Diminished|Ngu Cung Bac";
+inline constexpr int numScaleChoices = 14;
+
 inline int scaleMask (int scale) noexcept
 {
-    static constexpr int masks[] = {
-        0xfff,                                                   // chromatic
-        (1 << 0) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 9) | (1 << 11), // major
-        (1 << 0) | (1 << 2) | (1 << 3) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 10), // natural minor
-        (1 << 0) | (1 << 2) | (1 << 4) | (1 << 7) | (1 << 9),    // pentatonic major (ngu cung)
-        (1 << 0) | (1 << 3) | (1 << 5) | (1 << 7) | (1 << 10),   // pentatonic minor
-        (1 << 0) | (1 << 2) | (1 << 3) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 11), // harmonic minor
-        (1 << 0) | (1 << 3) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 10),           // blues
+    static constexpr int masks[numScaleChoices] = {
+        0xfff,                                                                       // 0 chromatic
+        (1 << 0) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 9) | (1 << 11), // 1 major
+        (1 << 0) | (1 << 2) | (1 << 3) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 10), // 2 natural minor
+        (1 << 0) | (1 << 2) | (1 << 4) | (1 << 7) | (1 << 9),                        // 3 pentatonic major
+        (1 << 0) | (1 << 3) | (1 << 5) | (1 << 7) | (1 << 10),                       // 4 pentatonic minor
+        (1 << 0) | (1 << 2) | (1 << 3) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 11), // 5 harmonic minor
+        (1 << 0) | (1 << 3) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 10),            // 6 blues
+        (1 << 0) | (1 << 2) | (1 << 3) | (1 << 5) | (1 << 7) | (1 << 9) | (1 << 11), // 7 melodic minor
+        (1 << 0) | (1 << 2) | (1 << 3) | (1 << 5) | (1 << 7) | (1 << 9) | (1 << 10), // 8 dorian
+        (1 << 0) | (1 << 1) | (1 << 3) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 10), // 9 phrygian
+        (1 << 0) | (1 << 2) | (1 << 4) | (1 << 6) | (1 << 7) | (1 << 9) | (1 << 11), // 10 lydian
+        (1 << 0) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 9) | (1 << 10), // 11 mixolydian
+        (1 << 0) | (1 << 2) | (1 << 3) | (1 << 5) | (1 << 6) | (1 << 8) | (1 << 9) | (1 << 11), // 12 diminished
+        (1 << 0) | (1 << 2) | (1 << 5) | (1 << 7) | (1 << 9),                        // 13 ngu cung Bac (VN)
     };
-    return masks[std::clamp (scale, 0, 6)];
+    return masks[std::clamp (scale, 0, numScaleChoices - 1)];
+}
+
+// Returns true if scale has a standard Relative Major/Minor pair (e.g. C Major <-> A Minor).
+inline bool relativeKeyScale (int key, int scale, int& outKey, int& outScale) noexcept
+{
+    if (scale == 1 || scale == 3) // Major / Pentatonic Major -> Minor (-3 st)
+    {
+        outKey = (key + 9) % 12;
+        outScale = (scale == 1) ? 2 : 4;
+        return true;
+    }
+    if (scale == 2 || scale == 4 || scale == 5 || scale == 6 || scale == 7) // Minor family -> Major (+3 st)
+    {
+        outKey = (key + 3) % 12;
+        outScale = (scale == 4) ? 3 : 1;
+        return true;
+    }
+    return false;
 }
 
 inline bool noteInScale (int midiNote, int key, int mask) noexcept

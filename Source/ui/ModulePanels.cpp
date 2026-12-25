@@ -339,11 +339,13 @@ EqPanel::EqPanel (TTMixProcessor& p) : processor (p), curve (p)
     hpfSlope = std::make_unique<ChoiceBox> (state, "eq_hpf_slope", "HPF");
     phaseBox = std::make_unique<ChoiceBox> (state, "eq_phase", "PHASE");
     msModeBox = std::make_unique<ChoiceBox> (state, "eq_ms_mode", utf8 ("K\xc3\x8aNH"));
+    autoHpfSwitch = std::make_unique<Switch> (state, "eq_auto_hpf", "AUTO HPF");
     dyn1 = std::make_unique<Knob> (state, "eq_dyn1", "DYN 250");
     dyn2 = std::make_unique<Knob> (state, "eq_dyn2", "DYN 3K");
     addAndMakeVisible (*hpfSlope);
     addAndMakeVisible (*phaseBox);
     addAndMakeVisible (*msModeBox);
+    addAndMakeVisible (*autoHpfSwitch);
     addAndMakeVisible (*dyn1);
     addAndMakeVisible (*dyn2);
 
@@ -392,6 +394,8 @@ void EqPanel::resized()
         phaseBox->setBounds (topBar.removeFromLeft (102).reduced (2, 1));
     if (msModeBox != nullptr)
         msModeBox->setBounds (topBar.removeFromLeft (86).reduced (2, 1));
+    if (autoHpfSwitch != nullptr)
+        autoHpfSwitch->setBounds (topBar.removeFromLeft (92).reduced (2, 2));
     autoBtn.setBounds (topBar.removeFromRight (56).reduced (2, 4));
     lockBtn.setBounds (topBar.removeFromRight (56).reduced (2, 4));
 
@@ -525,6 +529,22 @@ void GenericPanel::refresh()
         meter->setValue (m);
     if (screen != nullptr)
         screen->update (m);
+
+    const auto& key = dsp::moduleRegistry()[(size_t) moduleIndex].key;
+    if (std::strcmp (key, "comp") == 0 || std::strcmp (key, "lim") == 0)
+    {
+        float st = 0.0f;
+        if (auto* dspMod = processor.getModuleDsp (moduleIndex))
+            if (dspMod->getExtraData (&st, 1) >= 1)
+            {
+                const int next = juce::jlimit (0, 2, (int) std::lround (st));
+                if (next != statusLevel)
+                {
+                    statusLevel = next;
+                    repaint();
+                }
+            }
+    }
 }
 
 void GenericPanel::paint (juce::Graphics& g)
@@ -533,6 +553,25 @@ void GenericPanel::paint (juce::Graphics& g)
     g.setColour (style.ink);
     g.setFont (hudFont (17.0f, true));
     g.drawText (deviceName.toUpperCase(), getLocalBounds().reduced (24, 10).removeFromTop (24), juce::Justification::centredLeft);
+
+    // 3-color status indicator (R-Axx / Pro-L 2 style) for Comp & Limiter.
+    if (statusLevel >= 0)
+    {
+        auto badge = juce::Rectangle<float> ((float) getWidth() - 208.0f, 12.0f, 84.0f, 20.0f);
+        g.setColour (juce::Colour (0xff090e14));
+        g.fillRoundedRectangle (badge, 4.0f);
+        g.setColour (colours::grid);
+        g.drawRoundedRectangle (badge, 4.0f, 1.0f);
+        const auto dotCol = statusLevel == 0 ? juce::Colour (0xff2c3b4a)
+                          : (statusLevel == 1 ? colours::warn : colours::hot);
+        g.setColour (dotCol);
+        g.fillEllipse (badge.getX() + 6.0f, badge.getCentreY() - 4.0f, 8.0f, 8.0f);
+        g.setColour (statusLevel == 0 ? colours::textDim : dotCol);
+        g.setFont (hudFont (9.0f, true));
+        const juce::String txt = statusLevel == 0 ? utf8 ("CH\xe1\xbb\x9c")
+                               : (statusLevel == 1 ? utf8 ("CHU\xe1\xba\xa8N") : utf8 ("QU\xc3\x81 M\xe1\xbb\xa8" "C"));
+        g.drawText (txt, badge.withTrimmedLeft (18.0f), juce::Justification::centredLeft);
+    }
 
     // Dotted separators between column groups.
     if (! columns || firstColumnGroup >= (int) groups.size())

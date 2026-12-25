@@ -1176,18 +1176,8 @@ KeysView::KeysView (SamplerEditor& e) : editor (e), keyboard (keyState, e.proc.k
     for (auto* k : { &rootKnob, &glideKnob, &bendKnob })
         addAndMakeVisible (k);
 
-    const String scaleNames[] = {
-        juce::String::fromUTF8 ("T\xe1\xba\xaeT"),
-        juce::String::fromUTF8 ("NG\xc5\xa8 CUNG B\xe1\xba\xae" "C"),
-        juce::String::fromUTF8 ("NG\xc5\xa8 CUNG TR\xc6\xaf\xe1\xbb\x9eNG"),
-        juce::String::fromUTF8 ("NG\xc5\xa8 CUNG TH\xe1\xbb\xa8"),
-        juce::String::fromUTF8 ("TR\xc6\xaf\xe1\xbb\x9eNG"),
-        juce::String::fromUTF8 ("TH\xe1\xbb\xa8"),
-        juce::String::fromUTF8 ("NG\xc5\xa8 CUNG NAM"),
-        juce::String::fromUTF8 ("NG\xc5\xa8 CUNG O\xc3\x81N")
-    };
     for (int i = 0; i < numScales; ++i)
-        scaleBox.addItem (scaleNames[i], i + 1);
+        scaleBox.addItem (juce::String::fromUTF8 (scaleNameVi (i)), i + 1);
 
     folkPresetBtn.setButtonText (juce::String::fromUTF8 ("D\xc3\x82N T\xe1\xbb\x98" "C"));
     folkPresetBtn.setColour (juce::TextButton::buttonColourId, ui::colours::accent);
@@ -1231,6 +1221,48 @@ KeysView::KeysView (SamplerEditor& e) : editor (e), keyboard (keyState, e.proc.k
     keyBox.onChange = [this] { edit ([this] (KeysSettings& k) { k.scaleKey = keyBox.getSelectedId() - 1; }); };
     addAndMakeVisible (scaleBox);
     addAndMakeVisible (keyBox);
+
+    relKeyBtn.setColour (juce::TextButton::textColourOffId, ui::colours::brass);
+    relKeyBtn.onClick = [this] {
+        const auto k = editor.proc.kit.getKeys();
+        int rk = 0, rs = 0;
+        if (relativeKeyScale (k.scaleKey, k.scale, rk, rs))
+            edit ([rk, rs] (KeysSettings& ks) { ks.scaleKey = rk; ks.scale = rs; });
+    };
+    addAndMakeVisible (relKeyBtn);
+
+    chordTypeBtn.setButtonText (juce::String::fromUTF8 ("3 N\xe1\xbb\x90T"));
+    chordTypeBtn.onClick = [this] {
+        chordType = chordType == 3 ? 7 : (chordType == 7 ? 9 : 3);
+        chordTypeBtn.setButtonText (chordType == 3 ? juce::String::fromUTF8 ("3 N\xe1\xbb\x90T")
+                                  : (chordType == 7 ? juce::String::fromUTF8 ("B\xe1\xba\xac" "C 7")
+                                                    : juce::String::fromUTF8 ("B\xe1\xba\xac" "C 9")));
+        updateSmartChords();
+    };
+    addAndMakeVisible (chordTypeBtn);
+
+    chordInvBtn.setButtonText (juce::String::fromUTF8 ("G\xe1\xbb\x90" "C"));
+    chordInvBtn.onClick = [this] {
+        chordInv = (chordInv + 1) % 3;
+        chordInvBtn.setButtonText (chordInv == 0 ? juce::String::fromUTF8 ("G\xe1\xbb\x90" "C")
+                                 : (chordInv == 1 ? juce::String::fromUTF8 ("\xc4\x90\xe1\xba\xa2O 1")
+                                                  : juce::String::fromUTF8 ("\xc4\x90\xe1\xba\xa2O 2")));
+        updateSmartChords();
+    };
+    addAndMakeVisible (chordInvBtn);
+
+    for (int i = 0; i < 7; ++i)
+    {
+        auto& b = chordBtns[(size_t) i];
+        b.setWantsKeyboardFocus (false);
+        b.onStateChange = [this, i] {
+            if (chordBtns[(size_t) i].isDown())
+                triggerSmartChord (i);
+            else if (activeChordIdx == i)
+                releaseSmartChord();
+        };
+        addAndMakeVisible (b);
+    }
 
     for (int i = 0; i < numOutputs; ++i)
         outBox.addItem (i == 0 ? String ("1-2") : String (i * 2 + 1) + "-" + String (i * 2 + 2), i + 1);
@@ -1413,6 +1445,7 @@ void KeysView::refresh()
     scaleBox.setSelectedId (k.scale + 1, juce::dontSendNotification);
     keyBox.setSelectedId (k.scaleKey + 1, juce::dontSendNotification);
     keyBox.setEnabled (k.scale != 0 && ! k.followSong);
+    updateSmartChords();
     outBox.setSelectedId (juce::jlimit (0, numOutputs - 1, k.output) + 1, juce::dontSendNotification);
     const auto* smp = editor.proc.kit.getSample (soundSlot());
     detectButton.setEnabled (smp != nullptr && (smp->info.note >= 0.0f || smp->info.keyTonic >= 0));
@@ -1516,24 +1549,85 @@ void KeysView::resized()
     place (bendLabel, bendKnob, 2);
 
     right.removeFromTop (6);
-    right.setHeight (juce::jmin (right.getHeight(), 180));
+    right.setHeight (juce::jmin (right.getHeight(), 200));
     scaleLabel.setBounds (right.removeFromTop (18));
-    scaleBox.setBounds (right.removeFromTop (30).reduced (8, 1));
-    right.removeFromTop (14);
-    keyLabel.setBounds (right.removeFromTop (18));
-    keyBox.setBounds (right.removeFromTop (30).reduced (8, 1));
+    scaleBox.setBounds (right.removeFromTop (28).reduced (8, 1));
     right.removeFromTop (8);
-    followSong.setBounds (right.removeFromTop (28).reduced (8, 0));
+    keyLabel.setBounds (right.removeFromTop (18));
+    auto keyRow = right.removeFromTop (28).reduced (8, 1);
+    if (relKeyBtn.isVisible())
+    {
+        relKeyBtn.setBounds (keyRow.removeFromRight (66).reduced (1, 0));
+        keyRow.removeFromRight (4);
+    }
+    keyBox.setBounds (keyRow);
+    right.removeFromTop (6);
+    followSong.setBounds (right.removeFromTop (26).reduced (8, 0));
 
-    auto kb = juce::Rectangle<int> (0, (int) faceArea().getBottom() + 12, getWidth(), getHeight() - (int) faceArea().getBottom() - 12)
-                  .reduced (12, 10);
-    octave.setBounds (kb.removeFromLeft (136));
-    kb.removeFromLeft (8);
-    keyboard.setBounds (kb);
-    keyboard.setKeyWidth (juce::jmax (14.0f, (float) kb.getWidth() / 29.0f));
+    auto lower = juce::Rectangle<int> (0, (int) faceArea().getBottom() + 6, getWidth(), getHeight() - (int) faceArea().getBottom() - 6)
+                     .reduced (12, 6);
+    // Smart Diatonic Chord I-VII strip directly above the scale-locked keyboard.
+    auto chordRow = lower.removeFromTop (28);
+    chordTypeBtn.setBounds (chordRow.removeFromLeft (60).reduced (2, 1));
+    chordInvBtn.setBounds (chordRow.removeFromLeft (56).reduced (2, 1));
+    chordRow.removeFromLeft (4);
+    const int cbw = chordRow.getWidth() / 7;
+    for (int i = 0; i < 7; ++i)
+        chordBtns[(size_t) i].setBounds (chordRow.removeFromLeft (cbw).reduced (2, 1));
+    lower.removeFromTop (4);
+
+    octave.setBounds (lower.removeFromLeft (136));
+    lower.removeFromLeft (8);
+    keyboard.setBounds (lower);
+    keyboard.setKeyWidth (juce::jmax (14.0f, (float) lower.getWidth() / 29.0f));
     octaveChanged();
 
     applyInk (*this, styleOf (Family::Pitch).ink);
+}
+
+void KeysView::updateSmartChords()
+{
+    const auto k = editor.proc.kit.getKeys();
+    int rk = 0, rs = 0;
+    if (relativeKeyScale (k.scaleKey, k.scale, rk, rs))
+    {
+        relKeyBtn.setVisible (true);
+        relKeyBtn.setButtonText (juce::String::fromUTF8 ("\xe2\x86\x94 ") + juce::String (noteNameShort (rk))
+                                 + (rs == (int) Scale::Major || rs == (int) Scale::PentaMajor ? " Maj" : " Min"));
+    }
+    else
+    {
+        relKeyBtn.setVisible (false);
+    }
+    const int oct = juce::jlimit (2, 6, editor.getKeyOctave());
+    for (int i = 0; i < 7; ++i)
+    {
+        const auto ch = buildDiatonicChord (k.scaleKey, k.scale, i, chordType, chordInv, oct);
+        chordBtns[(size_t) i].setButtonText (juce::String (ch.roman) + " " + juce::String (ch.name));
+    }
+}
+
+void KeysView::triggerSmartChord (int degIndex)
+{
+    releaseSmartChord();
+    const auto k = editor.proc.kit.getKeys();
+    const int oct = juce::jlimit (2, 6, editor.getKeyOctave());
+    const auto ch = buildDiatonicChord (k.scaleKey, k.scale, degIndex, chordType, chordInv, oct);
+    activeChordIdx = degIndex;
+    activeChordCount = ch.noteCount;
+    for (int j = 0; j < ch.noteCount; ++j)
+    {
+        activeChordNotes[(size_t) j] = ch.midiNotes[(size_t) j];
+        keyState.noteOn (1, ch.midiNotes[(size_t) j], 0.85f);
+    }
+}
+
+void KeysView::releaseSmartChord()
+{
+    for (int j = 0; j < activeChordCount; ++j)
+        keyState.noteOff (1, activeChordNotes[(size_t) j], 0.0f);
+    activeChordCount = 0;
+    activeChordIdx = -1;
 }
 // ---- StretchView -------------------------------------------------------------------------------
 

@@ -240,6 +240,11 @@ const std::vector<ModulePresetSpec>& modulePresets()
         { "dereverb", "Ph\xc3\xb2ng nh\xe1\xbb\x8f nh\xe1\xba\xb9", { { "dereverb_amount", 30 }, { "dereverb_tail", 500 }, { "dereverb_smooth", 60 } } },
         { "dereverb", "Kh\xe1\xbb\xad vang vocal", { { "dereverb_amount", 55 }, { "dereverb_tail", 900 }, { "dereverb_smooth", 50 } } },
         { "dereverb", "C\xe1\xba\xaft \xc4\x91u\xc3\xb4i m\xe1\xba\xa1nh", { { "dereverb_amount", 80 }, { "dereverb_tail", 1400 }, { "dereverb_smooth", 40 } } },
+
+        // ---- De-Plosive & Phase ----
+        { "deplosive", "Vocal Pop/Ballad nh\xe1\xba\xb9", { { "deplosive_amount", 45 }, { "deplosive_freq", 200 }, { "deplosive_sub", 1.5f }, { "deplosive_phase_auto", 1 } } },
+        { "deplosive", "Rap / Podcast g\xe1\xba\xa7n mic", { { "deplosive_amount", 75 }, { "deplosive_freq", 240 }, { "deplosive_sub", 2.2f }, { "deplosive_phase_auto", 1 } } },
+        { "deplosive", "Ch\xe1\xbb\x89 c\xc3\xa2n pha headroom", { { "deplosive_amount", 0 }, { "deplosive_phase_auto", 1 } } },
     };
     return list;
 }

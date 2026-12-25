@@ -36,6 +36,7 @@ ModuleInfo makeDitherInfo();
 ModuleInfo makeRefMatchInfo();
 ModuleInfo makeDeNoiseInfo();
 ModuleInfo makeDeReverbInfo();
+ModuleInfo makeDePlosiveInfo();
 ModuleInfo makeVocoderInfo();
 ModuleInfo makeRiderInfo();
 ModuleInfo makeOptoInfo();
