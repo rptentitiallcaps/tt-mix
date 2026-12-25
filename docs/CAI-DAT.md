@@ -24,6 +24,24 @@ Windows có thể cảnh báo vì file chưa ký số. Bản này dùng cá nhâ
 
 ---
 
+## Cho Claude dùng BepAnhTrungMCP
+
+1. Đặt `BepAnhTrungMCP.exe` cố định, ví dụ `C:\Program Files\Bep Anh Trung\BepAnhTrungMCP.exe` (bộ cài 1 chạm tự chép vào đây).
+2. Claude Desktop: Settings > Developer > Edit Config, thêm vào `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "bep-anh-trung": {
+      "command": "C:\\Program Files\\Bep Anh Trung\\BepAnhTrungMCP.exe"
+    }
+  }
+}
+```
+
+3. Thoát hẳn Claude Desktop (cả icon khay hệ thống) rồi mở lại.
+4. Các lệnh điều khiển trực tiếp (bat_set_param, bat2_trigger_pad...) chỉ tác dụng khi plug-in đang mở trong DAW hoặc Standalone, cùng tài khoản Windows. Lệnh xử lý file (bat_render_mix, bat_analyze_audio...) chạy không cần DAW.
+
 # Cài đặt Bếp Anh Trung & Bếp Anh Trung 2 trên macOS (10.13+ Intel & Apple Silicon)
 
 1. Tải file `BepAnhTrung-macOS.zip` (và/hoặc `BepAnhTrung2-macOS.zip`) từ mục **Actions** của repo, giải nén toàn bộ vào một thư mục.

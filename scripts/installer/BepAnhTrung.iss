@@ -36,6 +36,9 @@ Source: "..\..\build\BepAnhTrung2_artefacts\Release\VST3\Bep Anh Trung 2.vst3\*"
 Source: "..\..\build\TTMix_artefacts\Release\Standalone\Bep Anh Trung.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\build\BepAnhTrung2_artefacts\Release\Standalone\Bep Anh Trung 2.exe"; DestDir: "{app}"; Flags: ignoreversion
 
+; MCP server cho Claude Desktop -> Program Files\Bep Anh Trung\BepAnhTrungMCP.exe
+Source: "..\..\build\BepAnhTrungMCP_artefacts\Release\BepAnhTrungMCP.exe"; DestDir: "{app}"; Flags: ignoreversion
+
 ; DAW Companion Scripts & Docs
 Source: "..\daw\*"; DestDir: "{app}\daw-scripts"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\docs\CAI-DAT.md"; DestDir: "{app}"; Flags: ignoreversion
